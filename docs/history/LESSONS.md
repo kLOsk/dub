@@ -213,6 +213,43 @@
   mode, not on the decoder's lock: the decoder cannot tell a record from a
   control record. Hold rather than reset, so a THRU visit costs TC nothing.
 
+- **A phasor decoder needs a second opinion on speed, and inertia on
+  direction (first set, 2026-11-28).** Both failures read wrong at full
+  confidence. A stylus in a fast back stroke delivers the channels 25°
+  apart for 10–20 ms, and an overloaded input (a spin back past ~5.3× on
+  the SL 3) delivers them in phase: the phasor's speed collapses, a
+  long-lag estimate lands a whole turn out, and above ~5.9× the signal no
+  longer says which way it turns at all. Each channel's own zero
+  crossings stay right through both (xwax and Serato read speed from
+  them). So: unwrap the fine estimate onto the turn the coarse one names;
+  let the crossings overrule the phasor where they disagree; and through
+  poor blocks let a fast platter keep the direction it had — but only
+  where a carrier is present (a stopped record's noise reads ±20× at 0.1
+  coherence, and holding *that* broke the juggle tests by 109 ms), and
+  only for blocks that are poor (held regardless, one bad block turned a
+  whole spin back round).
+- **A set recording beats every synthetic stroke.** `dub capture` of the
+  interface's inputs during a set, then `dub take-scan` / `take-cut` /
+  `deck-replay`: 252 real cue and scratch bursts through the real engine
+  in two minutes, before and after a change. None of the three decoder
+  failures above had shown on a generated carrier or a ten-second rig
+  take. Measure a moment only where the position code is held, and take
+  whole-turn jumps out first (deck A skipped 190 times).
+- **A heal that is inaudible while a tune plays is too slow while a hand
+  scratches.** 1 % could not keep up with ~6 ms a turnaround, and the
+  error sat there at the drop. Under the hand the cap is a share of the
+  record's own motion (so a held record never creeps). Before speeding a
+  heal up, check what it heals *toward*: the position read a cycle low
+  going backward, which 1 % never showed.
+- **A readout filter that adapts while the DJ is pitching writes what it
+  learned back onto the readout.** The LMS wobble tracker adapted through
+  fader moves and showed ±0.15 % of wobble for seconds on a record
+  sitting within 0.02 %. Measure the wobble a whole turn at a time and
+  keep a turn only if its mean agrees with the last one: no feedback
+  loop, nothing to un-learn. And re-measure a filter stack when the thing
+  under it changes: this one was 1,000 lines guarding against a decoder
+  that had been fixed.
+
 ## BPM / beat grid
 
 - **Which octave a tempo is counted in is not in the audio — so don't guess

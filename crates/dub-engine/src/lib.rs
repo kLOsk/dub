@@ -109,6 +109,13 @@ const TEST_TONE_FADE_SECS: f32 = 0.005;
 /// beat, still on the grid.
 const SIREN_SYNC_MAX_MS: f32 = 600.0;
 
+/// The siren bus's trim: −3 dB, so the bank sits at −17 LUFS, a little
+/// under the −14 LUFS tracks rather than level with them. On the big
+/// system it read too loud against the music (Daniel, 2026-11-28). Applied
+/// before the volume knob and the limiter, so every shot and every
+/// setting moves together.
+const SIREN_BUS_TRIM: f32 = 0.708;
+
 /// Where the siren bus starts to bend (linear, ≈ −4.4 dBFS) and the most
 /// it can reach (≈ −1 dBFS). The siren is added on top of a track already
 /// near full scale; pushed — Expert volume 2, feedback past
@@ -209,6 +216,26 @@ const DRIFT_HEAL_TAU_SECS: f64 = 0.5;
 /// step was audible as the track "jumping a little forward" at the
 /// first re-lock after a scratch.
 const DRIFT_HEAL_SLEW_MAX: f64 = 0.01;
+/// Record speeds a pitch fader reaches. Outside them a hand is moving
+/// the record — a scratch, a cue, a spin back — and what comes out is a
+/// scratch, not a tune at a pitch: the 1 % that protects a playing tune
+/// protects nothing there.
+const DRIFT_HEAL_PLAYING_RATES: std::ops::RangeInclusive<f64> = 0.5..=1.5;
+/// The heal's share of the record's own motion while a hand moves it:
+/// up to this much of the stroke is the track catching the record up.
+/// Scaled by the speed, so a record held still is never crept along.
+const DRIFT_HEAL_HAND_SHARE: f64 = 0.2;
+/// The heal's time constant under the hand. A turnaround's 6 ms is gone
+/// 100 ms into the next stroke.
+const DRIFT_HEAL_HAND_TAU_SECS: f64 = 0.04;
+
+/// Record speeds the pitch readout reads: what a fader reaches, ±50 % on
+/// the widest of them. Past it a hand is on the record, or there is no
+/// record moving at all — a stopped platter's mains hum decodes as a
+/// carrier at a twentieth of the speed, and PITCH blinked −95.5 % on
+/// every stopped deck through the first set (2026-11-28). The readout
+/// holds what the fader last said.
+const DISPLAY_PITCH_RATES: std::ops::RangeInclusive<f64> = 0.5..=1.5;
 
 /// Per-deck output routing for [`Engine::render_routed`].
 ///
@@ -1492,7 +1519,7 @@ impl Engine {
                     self.siren_echo_active[idx] = false;
                 }
             }
-            let vol = self.siren_volume[idx];
+            let vol = self.siren_volume[idx] * SIREN_BUS_TRIM;
             for f in 0..n {
                 let s = siren_limit(scratch[f * 2] * vol);
                 let o = (done + f) * num_channels + first_us;
@@ -1687,7 +1714,7 @@ impl Engine {
                     matches!(self.control_mode[idx], ControlMode::Thru | ControlMode::Fx);
                 if live_input {
                     // Hold.
-                } else if lock_state == 1 {
+                } else if lock_state == 1 && DISPLAY_PITCH_RATES.contains(&display_scale_rate) {
                     // The readout consumes the **played** rate (zero
                     // anchor only): the header BPM is the rate the
                     // groove actually moves at, so two decks matched to
@@ -2095,8 +2122,23 @@ impl Engine {
                             if let Some((groove, block_secs)) = groove_end {
                                 let block_end = deck.position_secs() + delta / track_sr;
                                 let drift_secs = self.tc_drift[idx].observe(groove, block_end);
-                                let max_step = block_secs * DRIFT_HEAL_SLEW_MAX;
-                                let pull = (block_secs / DRIFT_HEAL_TAU_SECS).min(1.0);
+                                // Under the hand the heal keeps up
+                                // with the scratch: on the first set
+                                // (2026-11-28) each turnaround cost
+                                // ~6 ms either way, a burst walked
+                                // 18–65 ms off at 1 %, and that is
+                                // where the tune then dropped.
+                                let (cap, tau) = if DRIFT_HEAL_PLAYING_RATES.contains(&rate) {
+                                    (DRIFT_HEAL_SLEW_MAX, DRIFT_HEAL_TAU_SECS)
+                                } else {
+                                    (
+                                        (DRIFT_HEAL_HAND_SHARE * rate.abs())
+                                            .max(DRIFT_HEAL_SLEW_MAX),
+                                        DRIFT_HEAL_HAND_TAU_SECS,
+                                    )
+                                };
+                                let max_step = block_secs * cap;
+                                let pull = (block_secs / tau).min(1.0);
                                 let step = (drift_secs * pull).clamp(-max_step, max_step);
                                 deck.advance_position_frames(step * track_sr);
                             }
@@ -9341,9 +9383,10 @@ mod siren_bank_tests {
     use super::*;
     use crate::realtime::RealtimeContext;
 
-    /// The bank's common level: the −14 LUFS track target the sampler's
-    /// auto-gain and the HK628's output trim both aim at.
-    const TARGET_LUFS: f64 = -14.0;
+    /// The bank's common level: 3 dB under the −14 LUFS track target the
+    /// sampler's auto-gain and the HK628's output trim aim at
+    /// (`SIREN_BUS_TRIM`).
+    const TARGET_LUFS: f64 = -17.0;
 
     struct Rendered {
         lufs: f64,

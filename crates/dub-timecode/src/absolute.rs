@@ -465,9 +465,11 @@ impl AbsoluteTracker {
         } else {
             0.0
         };
-        // Interpolate in the direction of travel: forward play advances
-        // past the last read, reverse play recedes from it.
-        let signed = if self.last_forward { frac } else { -frac };
+        // Interpolate in the direction of travel. `bit_index` is the
+        // cycle the needle is in: forward it came in at that cycle's
+        // start and advances from there; backward it came in at its end,
+        // a whole cycle further on, and recedes from there.
+        let signed = if self.last_forward { frac } else { 1.0 - frac };
         #[allow(clippy::cast_precision_loss)] // |bit_index| ≪ 2^52
         Some(self.bit_index as f64 + signed)
     }
@@ -1637,6 +1639,33 @@ mod tests {
             (delta - 500.0).abs() < 2.0,
             "reverse moved {delta}, expected ~500"
         );
+    }
+
+    /// One record, one position, whichever way it turns. Going backward
+    /// the tracker read a whole cycle low (−0.96 at −1×): `bit_index` is
+    /// the cycle the needle is *in*, and backward it enters that cycle
+    /// from its far end. A millisecond per change of direction — nothing
+    /// at a 1 % heal, a wobble on every stroke at a heal that keeps up
+    /// with a scratch.
+    #[test]
+    fn the_position_is_the_same_going_either_way() {
+        for rate in [1.0, 2.0, 4.0, -1.0, -2.0, -4.0] {
+            let mut g = modulated_generator();
+            let mut t = tracker();
+            run(&mut g, &mut t, 1.0, 4 * 48_000);
+            run(&mut g, &mut t, rate, 12_000);
+            for _ in 0..200 {
+                run(&mut g, &mut t, rate, 97);
+                let pos = t.position_cycles().expect("locked");
+                let off = pos - ground_truth(&g);
+                // The read's own delay is a few samples: 0.02–0.04 cycles
+                // per unit of speed.
+                assert!(
+                    off.abs() < 0.05 * rate.abs() + 0.02,
+                    "{rate:+.1}x: {off:+.3} cycles off"
+                );
+            }
+        }
     }
 
     #[test]

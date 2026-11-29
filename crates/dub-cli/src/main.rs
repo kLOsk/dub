@@ -28,6 +28,7 @@ mod analyze;
 mod audio_routing;
 mod calibrate;
 mod calibration;
+mod deck_replay;
 mod decode_timecode;
 mod device_profiles;
 mod diagnose;
@@ -44,6 +45,7 @@ mod rip_resplit;
 mod rip_tune;
 mod scope;
 mod stretch_bench;
+mod take_scan;
 mod thru;
 mod timecode_deck;
 mod timecode_gen;
@@ -74,6 +76,9 @@ fn main() -> ExitCode {
         "dropout-check" => rig_check::run_dropout_check(&args[2..]),
         "thru-tempo" => rig_check::run_thru_tempo(&args[2..]),
         "timecode-gen" => timecode_gen::run(&args[2..]),
+        "deck-replay" => deck_replay::run(&args[2..]),
+        "take-scan" => take_scan::run_scan(&args[2..]),
+        "take-cut" => take_scan::run_cut(&args[2..]),
         "draw-check" => draw_check::run(&args[2..]),
         "rip" => rip::run(&args[2..]),
         "rip-tune" => rip_tune::run(&args[2..]),
@@ -154,6 +159,24 @@ fn print_help() {
     eprintln!("                    the rig's turntable motions as a timecode WAV: a needle lifted");
     eprintln!("                    and dropped 60 s on, a hand stop, hard scratching, the fader");
     eprintln!("                    at -8 and +8 %. Play it through the loop with dub loopback.");
+    eprintln!(
+        "  take-scan <take.wav> [--pairs 3,4:5,6] [--from SECS] [--secs SECS] [--every SECS]"
+    );
+    eprintln!("                    a take too long to load (a whole set), second by second:");
+    eprintln!("                    each pair's level, whether it is control vinyl, the platter's");
+    eprintln!(
+        "                    speed and its reversals. Trusts the file's length, not its header."
+    );
+    eprintln!("  take-cut <take.wav> <out.wav> --pair L,R --from SECS --secs SECS");
+    eprintln!("                    a stretch of one pair of such a take, as a stereo WAV.");
+    eprintln!("  deck-replay <take.wav> --pair L,R (--stretch FROM,SECS)... [--stretches FILE] [--out rows.tsv]");
+    eprintln!(
+        "                    stretches of one pair of a take through the engine as a timecode"
+    );
+    eprintln!(
+        "                    deck: per block, the record's position, the playhead, the decoded"
+    );
+    eprintln!("                    and played rates and the pitch display.");
     eprintln!("  draw-check <draw.log> [--deck N] [--from SECS] [--to SECS] [--jump-ms MS]");
     eprintln!("                    what the waveform strips drew, from a Debug Dub started with");
     eprintln!("                    DUB_DRAW_LOG=<file>: playhead jumps, zoom changes, beat lines.");

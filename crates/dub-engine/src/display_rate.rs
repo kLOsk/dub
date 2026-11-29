@@ -1,69 +1,53 @@
-//! Rev-locked wobble canceller for the pitch / live-BPM **readout**.
+//! The pitch / live-BPM **readout**: the rate the record is playing at,
+//! shown as directly as a number can be read.
 //!
-//! The dominant residual in a cleanly decoded, de-spiked timecode rate
-//! is **once-per-revolution wobble**: an off-center pressing or a warp
-//! frequency-modulates the carrier at the platter's rotation rate,
-//! swinging the rate by ±0.1–0.3 %. On a 175 BPM track that's the
-//! readout flicking ±0.5 BPM even though the platter's *average* speed
-//! is rock steady.
+//! Rebuilt 2026-11-29 from the first set played on Dub. What it replaced
+//! had grown around a decoder that wandered: a wobble tracker that never
+//! stopped adapting, a nine-block median, a pole that waited 0.3 s to
+//! believe a move and took 2 s over a small one, a trend detector to
+//! short-circuit the wait. With the decoder reading true the record's own
+//! rate is steady to ±0.03 % over a fifth of a second (deck B, a clean
+//! pressing), and on that set the filter was the noisiest thing in the
+//! chain: after a fader move its wobble tracker, having adapted through
+//! the move, wrote ±0.15 % onto a readout whose record sat within 0.02 %
+//! — for seconds, which reads as "it is still moving after I let go".
 //!
-//! Generic low-passes can't give both steadiness and feel: an EMA (or
-//! a one-rev boxcar) heavy enough to hide 0.55 Hz wobble also makes a
-//! fine pitch-fader move — dialing in the last 0.1 BPM of a beatmatch —
-//! crawl onto the display over ~2 s. So instead of averaging the wobble
-//! away, this filter **cancels** it:
+//! Three things stand between the decoded rate and the digits, each for
+//! one measured reason:
 //!
-//! - The wobble is periodic in the *record's rotation angle*, and the
-//!   decoder's position output is a perfect phase reference: one
-//!   physical revolution always advances exactly [`REV_SECS`] of groove
-//!   time, at any pitch, in either direction.
-//! - An LMS quadrature tracker fits `a·cos φ + b·sin φ` (plus the 2nd
-//!   harmonic for warp) to the rate against that phase and subtracts
-//!   it. Adaptation converges within a few revolutions and then keeps
-//!   tracking continuously.
-//! - The cancelled value then passes a **median-of-[`MED_WIN`]
-//!   prefilter** (decode spikes from a dirty needle — 1–2 quanta, any
-//!   amplitude — never reach the readout) and a **persistence-scaled
-//!   pole**: slow ([`TAU_STEADY`]) while the value holds, opening
-//!   toward snappy ([`TAU_FAST`]) as a sign-consistent change sustains
-//!   [`MOVE_CONFIRM_SECS`] — a hand on the fader sustains, noise
-//!   doesn't. The opening is **continuous in the response-rate domain
-//!   (∝ urgency²)**, never a regime flip: a τ-domain cliff made the
-//!   digits stall through the confirmation window and then lunge.
-//!   Amplitude-based snap gates are deliberately gone: they passed
-//!   exactly the spikes they were meant to ignore.
-//! - A **trend detector** short-circuits that confirmation clock for
-//!   big deliberate moves (jumping the pitch to a target BPM): a
-//!   fast-minus-slow EMA pair over the median output measures *net
-//!   sustained displacement*. Real-capture data killed the obvious
-//!   slope detector: a dirty deck emits multi-quantum decode bursts
-//!   (0.5–1.5 % over 50–150 ms — too wide for the median, monotone,
-//!   steeper than a fader move's early phase), so the confirm
-//!   threshold sits **above** the burst scale ([`TREND_CONFIRM_DISP`],
-//!   measured 1.8× the worst steady-state excursion) — bursts revert
-//!   before accumulating that much, a hand on the fader doesn't.
-//!   Hard-confirm drops the pole to [`TAU_MOVE`] while the trend and
-//!   the catch-up gap last. A decaying peak-hold of the innovation
-//!   ([`CALM_MAX_INNOVATION`]) keeps the fast path exclusive to moves
-//!   that *start from steady tracking*: scratching saturates it, so
-//!   post-scratch settles glide in on the ordinary clock instead of
-//!   slamming onto every turntable transient.
-//! - After a lift/re-lock the display holds its frozen value until the
-//!   median window refills (~50 ms), then reseeds from the median —
-//!   never from a single block, whose first re-locked value is often
-//!   turnaround garbage.
+//! - **The record's own wobble, measured and divided out.** An off-centre
+//!   pressing or a warp swings the rate once a turn by ±0.1–0.3 % (deck
+//!   A's record: 0.22 %), and that is not the fader. It repeats with the
+//!   record's angle, and the groove position is that angle: one turn is
+//!   always [`REV_SECS`] of groove. So each whole turn is *measured* —
+//!   its mean rate and how the rate leans against the angle — and the
+//!   lean is kept only when the turn's mean agrees with the turn before
+//!   ([`TURNS_AGREE`]): a turn the fader moved in teaches nothing. No
+//!   feedback loop adapts while the DJ is pitching, so nothing learned
+//!   during a move can come back as wobble after it.
+//! - **A median of [`MED_WIN`] blocks**, for the block or two a dirty
+//!   needle reads wild, and a **[`TAU_SECS`] pole** for the decoder's
+//!   block-to-block grain.
+//! - **A dead band of [`DEAD_BAND`]** so the last digit holds still on a
+//!   still fader: the shown value stays put while the rate is inside the
+//!   band around it, follows the rate outright from the moment it is not
+//!   ([`FOLLOW_SECS`]), and meanwhile eases to the middle
+//!   ([`CENTRE_TAU_SECS`]) so it never rests half a digit out. A nudge
+//!   of a tenth of a percent is on the readout as the pole gets there;
+//!   one inside the band eases in.
 //!
-//! The first few revolutions after a fresh attach show the uncancelled
-//! wobble while the tracker learns; it fades over ~5 s (the published
-//! `settled` state dims the readout until then) and stays learned
-//! across needle lifts (the phase reference is groove position, which
-//! maps to the same physical record angle on every pass).
+//! On the set's own takes (ten minutes of steady play, eleven fader
+//! moves, both decks): a move is half shown 85 ms after the record,
+//! 224 at worst (171 and 661 before); the readout of a still record
+//! stays where it is; and the tenths digit turns over 35 times a minute
+//! where it was 24 — the price of following a nudge at once, and Daniel
+//! asked for the direct reading.
 //!
 //! Display-only — playback consumes the [`dub_timecode::RateSmoother`]
 //! output directly and is never delayed by this filter.
 //!
-//! **RT-safety**: a handful of scalar fields, O(1) per update, two
-//! `sin_cos` calls per block, no allocation, no locks.
+//! **RT-safety**: a handful of scalar fields and fixed arrays, O(1) per
+//! update, four `sin_cos` calls per block, no allocation, no locks.
 
 /// Groove time per physical revolution. Every control record is cut at
 /// 33⅓, so a turn holds 1.8 s of groove at either speed; the engine
@@ -71,397 +55,279 @@
 /// not the 45 rpm deck's track time.
 const REV_SECS: f64 = 1.8;
 
-/// LMS adaptation time constant — a few revolutions to learn a
-/// pressing's wobble, slow enough that noise doesn't shake the fit.
-const LMS_TAU: f64 = 1.5;
+/// Harmonics of the turn the wobble is measured in: once a turn for an
+/// off-centre hole, twice for a warp, two more for a warp's shape.
+const HARMONICS: usize = 4;
 
-/// Time constant of the slow mean tracker that anchors the LMS error.
-/// Long vs a revolution (so the wobble stays in the error term for the
-/// tracker to learn), short vs a set (so pitch drifts don't linger).
-const BASELINE_TAU: f64 = 2.0;
+/// Median prefilter length, in blocks. A decode spike from a dirty
+/// needle lasts a block or two; the median deletes it at any amplitude.
+const MED_WIN: usize = 5;
 
-/// Innovation beyond which the wobble fit pauses adapting (transient
-/// error must not corrupt the learned ellipse).
-const ADAPT_GUARD: f64 = 0.0075;
+/// The readout's pole. A tenth of a second: under it the decoder's grain
+/// reaches the digits, over it the number trails the hand.
+const TAU_SECS: f64 = 0.1;
 
-/// Display median prefilter length (render quanta, ~75 ms at 512
-/// frames). Decode spikes from a dirty needle last 1–3 quanta; the
-/// median removes them entirely, at any amplitude, before the pole
-/// ever sees them — amplitude-based snap gates let exactly those
-/// spikes through (the on-rig "jumps by a whole BPM and quickly
-/// back").
-const MED_WIN: usize = 9;
+/// Half-width of the band the shown value rests in. 0.05 % is 0.06 BPM
+/// at 128, half the last digit of either readout. At 0.04 % the tenths
+/// digit turned over 35 times a minute on the set's takes.
+const DEAD_BAND: f64 = 0.0005;
 
-/// Innovation below this is presence noise; above it, *sustained*, is
-/// a real fader move. 0.1 % ≈ 0.17 BPM at 175 — moves smaller than
-/// that ease in on the steady pole (jitter immunity wins, per the
-/// operator: "smoothen this much harder").
-///
-/// Was 0.2 % while the decoder's own reading wandered by that much. With
-/// the decoder reading true (2026-11-21) a 0.1–0.35 % nudge was the
-/// slow case: half shown 0.9 s after the platter, on four captures of
-/// Daniel's rig. Halving the band, halving [`MOVE_CONFIRM_SECS`] and
-/// slowing [`TAU_STEADY`] to pay for it brought that to 0.45 s, and the
-/// time to within 0.05 % from 1.05 s to 0.2 s, for the same flicker on
-/// a still fader (0.1-digit flips per minute: pitch 9.7 → 10.3, BPM at
-/// 174 24 → 25). Tighter (0.05 %) doubles the flicker.
-const MOVE_NOISE_BAND: f64 = 0.001;
+/// Once the rate has left the band the shown value follows it outright
+/// for this long: the pole is still arriving, and a value that stopped
+/// at the band's edge would show half of a 0.1 % nudge and ease the rest
+/// in over a second.
+const FOLLOW_SECS: f64 = 0.3;
 
-/// Sign-consistent out-of-band time required to confirm a real move.
-/// Spikes last a few quanta and alternate; a hand on the fader
-/// sustains.
-const MOVE_CONFIRM_SECS: f64 = 0.3;
+/// How far apart the readings in a fresh median window may be, as a
+/// share of their median, for the readout to start from them. The first
+/// blocks after a lift are turnaround garbage as often as not.
+const PRIME_SPREAD: f64 = 0.02;
 
-/// Pole while steady — slow, per the operator's spec: "when the
-/// pitch fader is steady it can be very slow to move". Was 3.0 when
-/// this pole carried the anti-jitter load alone; with the wobble
-/// canceller + median in front, 1.5 keeps the readout calm while a
-/// beatmatch dial-in (sub-noise-band by definition) lands in ~3 s
-/// instead of ~8 s ("slow to update", on-rig). 2.0 since the noise
-/// band was halved: less now has to ease in on this pole, so it can be
-/// calmer (see [`MOVE_NOISE_BAND`]).
-const TAU_STEADY: f64 = 2.0;
+/// How quickly the shown value eases to the middle of its band.
+const CENTRE_TAU_SECS: f64 = 1.0;
 
-/// Pole once a move is confirmed — "fast and snappy".
-const TAU_FAST: f64 = 0.08;
+/// How near two successive turns' mean rates must be for the later one
+/// to count as steady, as a share of the rate. A fader move of a tenth
+/// of a percent across a turn is over it.
+const TURNS_AGREE: f64 = 0.0003;
 
-/// Pole while a *hard-confirmed* move is in progress (trend detector
-/// fired and the display is still catching up) — tighter than
-/// [`TAU_FAST`] so a deliberate pitch jump reads back almost as fast
-/// as the decoder reports it.
-const TAU_MOVE: f64 = 0.03;
+/// The share of a newly measured turn taken into the kept wobble. The
+/// first steady turn is taken whole.
+const LEARN_SHARE: f64 = 0.4;
 
-/// Fast EMA of the trend pair — short enough to ride a fader move,
-/// long enough that the (already median-filtered) value can't whip it
-/// around quantum-to-quantum.
-const TREND_EMA_FAST_TAU: f64 = 0.03;
+/// Groove travel in one update beyond which the needle was moved, not
+/// played there: a skip, a cue, a seek. The turn being measured is
+/// dropped.
+const MAX_STEP_SECS: f64 = 0.25;
 
-/// Slow EMA of the trend pair — the recent-baseline reference. For a
-/// sustained ramp of slope `m` the pair separates by
-/// `m × (slow − fast)` ≈ 0.22 s × m, so it measures *net sustained
-/// displacement* and forgets transients on its own.
-const TREND_EMA_SLOW_TAU: f64 = 0.25;
+/// Tracked time after which the readout is called settled: two turns to
+/// measure the wobble by and a little over. The engine holds a freshly
+/// attached deck's playback, and dims the readout, until then.
+const SETTLE_SECS: f64 = 4.0;
 
-/// Fast−slow separation that hard-confirms a move. Tuned on the real
-/// deck-A capture: dirty-needle decode bursts (multi-quantum, survive
-/// the median) separate the pair by ≤ 0.9 %, the hand-landing wobble
-/// before a move by ≤ 0.8 %, while genuine fader moves reach 2.5–6 %.
-/// 1.6 % keeps ≥ 1.8× margin against every non-move event on the
-/// capture.
-const TREND_CONFIRM_DISP: f64 = 0.016;
-
-/// The trend condition must hold contiguously this long before it
-/// confirms — a one-quantum graze of the threshold is not a move.
-const TREND_SUSTAIN_SECS: f64 = 0.03;
-
-/// Hard tracking also requires the display to actually be behind by
-/// this much. Below it the ordinary pole has the move covered, and a
-/// completed move releases the fast pole instead of riding the trend
-/// pair's decay tail across the next few platter transients.
-const TREND_MIN_INNOVATION: f64 = 0.005;
-
-/// Decaying peak-hold of |innovation| above which the deck is *not*
-/// steady (scratching, post-scratch settle, fresh re-lock churn). A
-/// trend run only qualifies for the hard-confirm path when it starts
-/// below this — fader moves depart from steady tracking (innovation
-/// ≪ 1 %), scratch swings leave tens of % behind for a second or two.
-const CALM_MAX_INNOVATION: f64 = 0.04;
-
-/// Decay time of that peak-hold — roughly how long after a scratch
-/// the fast path stays locked out.
-const CALM_DECAY_TAU: f64 = 1.0;
-
-/// Rev-locked LMS wobble canceller + median prefilter + a
-/// persistence-scaled pole (slow when steady, fast once a move is
-/// confirmed). One per deck.
+/// The turn being measured.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DisplayRateFilter {
-    /// Quadrature wobble fit: fundamental + harmonics 2–4 (a sharp
-    /// once-per-rev feature — a pressing seam, a warp crest — is far
-    /// from sinusoidal, and two harmonics left a rev-locked residual
-    /// of ~±0.2 % on a real capture), φ = groove position × 2π / rev.
-    a1: f64,
-    b1: f64,
-    a2: f64,
-    b2: f64,
-    a3: f64,
-    b3: f64,
-    a4: f64,
-    b4: f64,
-    /// Smoothed cancelled rate — the displayed value.
-    smoothed: f64,
-    /// Slow mean tracker ([`BASELINE_TAU`]) used as the LMS error
-    /// reference. The fast display smoother can't serve that role: it
-    /// *follows* most of the wobble, leaving only a sliver (phase-
-    /// rotated, too) for the tracker to learn from, which stalls
-    /// convergence ~10×. A slow baseline keeps nearly the full wobble
-    /// amplitude in the error term.
-    baseline: f64,
-    /// `false` until the first update after construction / [`reset`] —
-    /// the next update snaps instead of slewing. The wobble fit is
-    /// *not* cleared by a reset: groove position maps to the same
-    /// physical record angle on every pass, so the fit stays valid
-    /// across lifts and needle drops.
-    primed: bool,
-    /// Total locked, adapting time the fit has accumulated. Drives
-    /// [`Self::settled`] so the UI can mark the readout as still
-    /// measuring during the first revolutions of a session instead of
-    /// presenting the uncancelled wobble as truth.
-    adapted_secs: f64,
-    /// Median prefilter ring over the wobble-cancelled rate.
-    med_win: [f64; MED_WIN],
-    med_len: usize,
-    med_pos: usize,
-    /// Sign-consistent time spent outside [`MOVE_NOISE_BAND`] — the
-    /// move-confirmation clock.
-    off_secs: f64,
-    /// Sign of the current out-of-band run (+1.0 / −1.0).
-    off_sign: f64,
-    /// Fast / slow EMA pair over the median output — the trend
-    /// detector's displacement measure.
-    trend_fast: f64,
-    trend_slow: f64,
-    /// Contiguous time the trend condition (separation ≥
-    /// [`TREND_CONFIRM_DISP`], innovation aligned and ≥
-    /// [`TREND_MIN_INNOVATION`]) has held — only accumulated for runs
-    /// that start from steady tracking ([`Self::run_calm`]).
-    trend_secs: f64,
-    /// Steadiness snapshot taken when the current *out-of-band
-    /// innovation run* began. The trend condition matures several
-    /// quanta into a move, by which time a fast fader slam's own
-    /// innovation has already saturated the peak-hold — the move must
-    /// be judged by the calm that preceded it, not by itself.
-    run_calm: bool,
-    /// Whether the previous update's innovation was inside the noise
-    /// band — detects out-of-band run onsets.
-    in_band_prev: bool,
-    /// Decaying peak-hold of |innovation| — the steadiness measure
-    /// gating the hard-confirm path. Survives [`Self::reset`]: a lift
-    /// or scratch gap is exactly when the fast path must stay locked
-    /// out.
-    chaos: f64,
-    /// Number of update quanta spent in hard-confirmed (trend) mode —
-    /// instrumentation for the unit tests and the replay harness.
-    #[cfg(test)]
-    hard_quanta: u32,
+struct Turn {
+    /// Which turn of the record (groove position / [`REV_SECS`], floored).
+    index: f64,
+    /// Begun at the turn's start, so it can be a whole one.
+    whole: bool,
+    /// Σ rate × groove travel, and Σ groove travel.
+    rate_sum: f64,
+    travel: f64,
+    /// Σ rate × basis × travel and Σ basis × travel, per harmonic
+    /// `[cos, sin]`. The second takes the mean's own leak out of the
+    /// first: a turn is never sampled to exactly one turn.
+    lean: [f64; 2 * HARMONICS],
+    basis: [f64; 2 * HARMONICS],
 }
 
-/// Adaptation time after which the wobble fit is trustworthy — a bit
-/// over two revolutions at 33⅓, matching the LMS convergence.
-const SETTLE_SECS: f64 = 4.0;
+impl Turn {
+    const fn begin(index: f64, whole: bool) -> Self {
+        Self {
+            index,
+            whole,
+            rate_sum: 0.0,
+            travel: 0.0,
+            lean: [0.0; 2 * HARMONICS],
+            basis: [0.0; 2 * HARMONICS],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DisplayRateFilter {
+    /// The record's wobble as a share of its rate, per harmonic
+    /// `[cos, sin]` of the turn's angle.
+    wobble: [f64; 2 * HARMONICS],
+    wobble_known: bool,
+    turn: Turn,
+    /// The last whole turn's mean rate; NaN where the turn before was
+    /// not one.
+    last_turn_mean: f64,
+    /// Groove position at the last update; NaN before the first and
+    /// after a reset.
+    last_position: f64,
+    /// The last [`MED_WIN`] blocks: the rate with the wobble taken out
+    /// (for the readout), and the rate as decoded with the groove
+    /// position it was decoded at (for measuring the wobble by).
+    med_win: [f64; MED_WIN],
+    raw_win: [f64; MED_WIN],
+    pos_win: [f64; MED_WIN],
+    med_len: usize,
+    med_pos: usize,
+    pole: f64,
+    shown: f64,
+    primed: bool,
+    /// Time left of following the pole outright — see [`FOLLOW_SECS`].
+    following_secs: f64,
+    tracked_secs: f64,
+}
 
 impl DisplayRateFilter {
     pub(crate) const fn new() -> Self {
         Self {
-            a1: 0.0,
-            b1: 0.0,
-            a2: 0.0,
-            b2: 0.0,
-            a3: 0.0,
-            b3: 0.0,
-            a4: 0.0,
-            b4: 0.0,
-            smoothed: 1.0,
-            baseline: 1.0,
-            primed: false,
-            adapted_secs: 0.0,
+            wobble: [0.0; 2 * HARMONICS],
+            wobble_known: false,
+            turn: Turn::begin(0.0, false),
+            last_turn_mean: f64::NAN,
+            last_position: f64::NAN,
             med_win: [0.0; MED_WIN],
+            raw_win: [0.0; MED_WIN],
+            pos_win: [0.0; MED_WIN],
             med_len: 0,
             med_pos: 0,
-            off_secs: 0.0,
-            off_sign: 0.0,
-            trend_fast: 1.0,
-            trend_slow: 1.0,
-            trend_secs: 0.0,
-            run_calm: true,
-            in_band_prev: true,
-            chaos: 0.0,
-            #[cfg(test)]
-            hard_quanta: 0,
+            pole: 1.0,
+            shown: 1.0,
+            primed: false,
+            following_secs: 0.0,
+            tracked_secs: 0.0,
         }
     }
 
-    /// Whether the wobble fit has accumulated enough locked play to be
-    /// trustworthy. Latches per session (the fit survives lifts).
+    /// Whether the readout has tracked the record long enough to have
+    /// measured its wobble. Latches: a lift does not unsettle it.
     pub(crate) fn settled(&self) -> bool {
-        self.adapted_secs >= SETTLE_SECS
+        self.tracked_secs >= SETTLE_SECS
     }
 
-    /// Measurement progress in [0, 1] — drives the deck-header
-    /// calibration progress line so the DJ sees the session-start
-    /// hold advancing instead of guessing whether it hung.
+    /// How far along to [`Self::settled`], in `[0, 1]`.
     pub(crate) fn settle_progress(&self) -> f64 {
-        (self.adapted_secs / SETTLE_SECS).min(1.0)
+        (self.tracked_secs / SETTLE_SECS).min(1.0)
     }
 
-    /// Make the next update snap to the incoming rate. Called on lift /
-    /// dropout, mirroring the freeze-then-snap display policy.
+    /// The carrier went away (lift, dropout, a hand on the record): hold
+    /// the shown value, and take the next reading from a fresh median.
+    /// The record's wobble is kept — it is the same record when the
+    /// needle comes back.
     pub(crate) fn reset(&mut self) {
         self.primed = false;
+        self.following_secs = 0.0;
         self.med_len = 0;
         self.med_pos = 0;
-        self.off_secs = 0.0;
-        self.off_sign = 0.0;
-        self.trend_secs = 0.0;
-        self.in_band_prev = true;
-        // `chaos` deliberately survives: the disturbance that caused
-        // the reset is exactly the kind of churn the hard-confirm
-        // path must wait out. The trend EMAs reseed on re-prime.
+        self.last_position = f64::NAN;
+        self.last_turn_mean = f64::NAN;
     }
 
-    /// Fold one block's smoothed `rate` (spanning `dt` seconds, with the
-    /// decoder's groove position at `position_secs`) into the filter and
-    /// return the current display value.
+    /// Fold one block's `rate` (spanning `dt` seconds, with the decoder's
+    /// groove position at `position_secs`) into the filter and return the
+    /// value to show.
     pub(crate) fn update(&mut self, rate: f64, position_secs: f64, dt: f64) -> f64 {
-        let phase = std::f64::consts::TAU * (position_secs.rem_euclid(REV_SECS) / REV_SECS);
-        let (s1, c1) = phase.sin_cos();
-        let (s2, c2) = (2.0 * phase).sin_cos();
-        let (s3, c3) = (3.0 * phase).sin_cos();
-        let (s4, c4) = (4.0 * phase).sin_cos();
-        let wobble = self.a1 * c1
-            + self.b1 * s1
-            + self.a2 * c2
-            + self.b2 * s2
-            + self.a3 * c3
-            + self.b3 * s3
-            + self.a4 * c4
-            + self.b4 * s4;
-        let cancelled = rate - wobble;
+        let basis = turn_basis(position_secs);
+        let wobble: f64 = self.wobble.iter().zip(&basis).map(|(w, b)| w * b).sum();
 
-        // Median prefilter: a decode spike from a dirty needle lasts a
-        // quantum or two; the median deletes it at any amplitude
-        // before the pole ever sees it.
-        self.med_win[self.med_pos] = cancelled;
+        self.med_win[self.med_pos] = rate / (1.0 + wobble);
+        self.raw_win[self.med_pos] = rate;
+        self.pos_win[self.med_pos] = position_secs;
         self.med_pos = (self.med_pos + 1) % MED_WIN;
         if self.med_len < MED_WIN {
             self.med_len += 1;
-        }
-        let filtered = self.median();
-
-        if !self.primed {
-            // Re-lock (or fresh attach): hold the frozen display value
-            // until the median window refills, then seed from the
-            // median. Seeding from the *first* locked block let one
-            // turnaround garbage block flash straight onto the readout
-            // (on-rig: pitch flicking −119 % → −46 % → steady at every
-            // stop/start). The ~50 ms of extra freeze is invisible.
             if self.med_len < MED_WIN {
-                return self.smoothed;
+                return self.shown;
             }
-            self.smoothed = filtered;
-            self.baseline = filtered;
-            self.trend_fast = filtered;
-            self.trend_slow = filtered;
+        }
+        // The wobble is measured off the median too — two wild blocks in
+        // a turn are 0.6 % of wobble that is not there — at the groove
+        // position of the block in the window's middle.
+        let middle = (self.med_pos + MED_WIN / 2) % MED_WIN;
+        self.measure_turn(median(&self.raw_win), self.pos_win[middle]);
+
+        let steadied = median(&self.med_win);
+        if !self.primed {
+            // The first blocks after a lift are often turnaround
+            // garbage (pitch flicking −119 % → −46 % at every stop and
+            // start, on the rig): the shown value holds until a whole
+            // window agrees with itself.
+            let (lo, hi) = self
+                .med_win
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+            if hi - lo > PRIME_SPREAD * steadied.abs() {
+                return self.shown;
+            }
+            self.pole = steadied;
+            self.shown = steadied;
             self.primed = true;
-            return self.smoothed;
+            return self.shown;
         }
+        self.tracked_secs += dt;
+        self.pole += (1.0 - (-dt / TAU_SECS).exp()) * (steadied - self.pole);
+        let out = self.pole - self.shown;
+        if out.abs() > DEAD_BAND {
+            self.following_secs = FOLLOW_SECS;
+            self.shown = self.pole;
+        } else if self.following_secs > 0.0 {
+            self.following_secs -= dt;
+            self.shown = self.pole;
+        } else {
+            self.shown += (1.0 - (-dt / CENTRE_TAU_SECS).exp()) * out;
+        }
+        self.shown
+    }
 
-        // Persistence-scaled pole: noise doesn't sustain, a hand on
-        // the fader does. Sign-consistent out-of-band time opens the
-        // pole from very-slow to snappy; anything shorter than the
-        // confirmation window only ever meets the steady pole.
-        let innovation = filtered - self.smoothed;
-        // Steadiness snapshot *before* this quantum's innovation: a
-        // move's own departure must not disqualify itself.
-        let calm = self.chaos < CALM_MAX_INNOVATION;
-        self.chaos = (self.chaos * (-dt / CALM_DECAY_TAU).exp()).max(innovation.abs());
-        if innovation.abs() > MOVE_NOISE_BAND {
-            let sign = innovation.signum();
-            let same_sign = (sign - self.off_sign).abs() < f64::EPSILON;
-            if self.in_band_prev || !same_sign {
-                self.run_calm = calm;
-            }
-            if same_sign {
-                self.off_secs += dt;
+    /// Add this block to the turn being measured, and on entering a new
+    /// turn take what the finished one says about the record's wobble —
+    /// if it was a whole turn at a steady pitch.
+    fn measure_turn(&mut self, rate: f64, position_secs: f64) {
+        let basis = turn_basis(position_secs);
+        let step = position_secs - self.last_position;
+        self.last_position = position_secs;
+        let index = (position_secs / REV_SECS).floor();
+        // NaN (the first block, or the first after a reset) fails every
+        // comparison and lands here too.
+        if !(step > 0.0 && step <= MAX_STEP_SECS) {
+            self.turn = Turn::begin(index, false);
+            self.last_turn_mean = f64::NAN;
+            return;
+        }
+        #[allow(clippy::float_cmp)] // whole numbers out of `floor`
+        if index != self.turn.index {
+            let done = self.turn;
+            self.turn = Turn::begin(index, true);
+            let whole = done.whole && (0.9 * REV_SECS..1.1 * REV_SECS).contains(&done.travel);
+            let mean = done.rate_sum / done.travel;
+            if whole && mean.abs() > 1e-6 {
+                if (mean - self.last_turn_mean).abs() < TURNS_AGREE * mean.abs() {
+                    let share = if self.wobble_known { LEARN_SHARE } else { 1.0 };
+                    for (i, kept) in self.wobble.iter_mut().enumerate() {
+                        let measured =
+                            2.0 * (done.lean[i] - mean * done.basis[i]) / (done.travel * mean);
+                        *kept += share * (measured - *kept);
+                    }
+                    self.wobble_known = true;
+                }
+                self.last_turn_mean = mean;
             } else {
-                // A flip halves the clock rather than restarting it:
-                // alternating noise still never confirms, but a real
-                // move whose innovation rides the band edge (a 0.1 BPM
-                // dial-in with residual ripple) accumulates net
-                // progress instead of being reset by every ripple.
-                self.off_sign = sign;
-                self.off_secs = (self.off_secs * 0.5).max(dt);
+                self.last_turn_mean = f64::NAN;
             }
-            self.in_band_prev = false;
-        } else {
-            self.off_secs = (self.off_secs - 2.0 * dt).max(0.0);
-            self.in_band_prev = true;
         }
-
-        // Trend detector: net sustained displacement of the median
-        // output, as the separation of a fast/slow EMA pair. Confirms
-        // a deliberate move long before the persistence clock — but
-        // only past burst scale, with the display genuinely behind,
-        // and only when the run departed from steady tracking.
-        self.trend_fast += (1.0 - (-dt / TREND_EMA_FAST_TAU).exp()) * (filtered - self.trend_fast);
-        self.trend_slow += (1.0 - (-dt / TREND_EMA_SLOW_TAU).exp()) * (filtered - self.trend_slow);
-        let trend = self.trend_fast - self.trend_slow;
-        let trending = trend.abs() >= TREND_CONFIRM_DISP
-            && innovation.abs() >= TREND_MIN_INNOVATION
-            && (trend > 0.0) == (innovation > 0.0);
-        // A run only starts counting if it departed from steady
-        // tracking; `run_calm` cannot change while the condition
-        // holds (that would need an innovation-run restart, which
-        // breaks the condition first), so gating the onset suffices.
-        if trending && (self.trend_secs > 0.0 || self.run_calm) {
-            self.trend_secs += dt;
-        } else {
-            self.trend_secs = 0.0;
+        self.turn.rate_sum += rate * step;
+        self.turn.travel += step;
+        for (i, b) in basis.iter().enumerate() {
+            self.turn.lean[i] += rate * b * step;
+            self.turn.basis[i] += b * step;
         }
-        let hard = self.trend_secs >= TREND_SUSTAIN_SECS;
-        #[cfg(test)]
-        {
-            self.hard_quanta += u32::from(hard);
-        }
-        let gain = if hard {
-            // Saturate the clock so the ordinary fast pole carries
-            // the tail of the move once the trend condition releases.
-            self.off_secs = self.off_secs.max(MOVE_CONFIRM_SECS);
-            1.0 / TAU_MOVE
-        } else {
-            // Interpolate in the *response-rate* domain (1/τ), with a
-            // quadratic urgency curve. τ-linear interpolation packed
-            // nearly all of the speed-up into the last sliver of the
-            // confirmation clock — on the rig the digits stalled
-            // through the window, then lunged ("jumpy and slow at the
-            // same time"). Rate-linear-in-u² builds responsiveness
-            // progressively while keeping the low-urgency end (where
-            // decode bursts briefly accumulate clock) close to steady.
-            let urgency = (self.off_secs / MOVE_CONFIRM_SECS).clamp(0.0, 1.0);
-            1.0 / TAU_STEADY + (1.0 / TAU_FAST - 1.0 / TAU_STEADY) * urgency * urgency
-        };
-        self.smoothed += (1.0 - (-dt * gain).exp()) * innovation;
-
-        // Adapt the wobble fit whenever the error is small enough to
-        // be wobble rather than a deliberate move. Deliberately NOT
-        // gated on the move-confirmation clock: the uncancelled wobble
-        // itself sustains sign for half a revolution and trips that
-        // clock during the learning phase — gating on it deadlocks the
-        // learning the canceller needs to make the wobble disappear.
-        let err = cancelled - self.baseline;
-        if err.abs() < ADAPT_GUARD {
-            self.adapted_secs += dt;
-            let mu = dt / LMS_TAU;
-            self.a1 += mu * err * c1;
-            self.b1 += mu * err * s1;
-            self.a2 += mu * err * c2;
-            self.b2 += mu * err * s2;
-            self.a3 += mu * err * c3;
-            self.b3 += mu * err * s3;
-            self.a4 += mu * err * c4;
-            self.b4 += mu * err * s4;
-        }
-        self.baseline += (dt / BASELINE_TAU) * err;
-        self.smoothed
     }
+}
 
-    fn median(&self) -> f64 {
-        let mut buf = [0.0f64; MED_WIN];
-        buf[..self.med_len].copy_from_slice(&self.med_win[..self.med_len]);
-        let s = &mut buf[..self.med_len];
-        s.sort_unstable_by(f64::total_cmp);
-        s[self.med_len / 2]
+/// `[cos, sin]` of each harmonic of the record's angle at a groove
+/// position.
+fn turn_basis(position_secs: f64) -> [f64; 2 * HARMONICS] {
+    let angle = std::f64::consts::TAU * (position_secs.rem_euclid(REV_SECS) / REV_SECS);
+    let mut basis = [0.0_f64; 2 * HARMONICS];
+    for (n, pair) in basis.chunks_exact_mut(2).enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let (sin, cos) = ((n + 1) as f64 * angle).sin_cos();
+        pair[0] = cos;
+        pair[1] = sin;
     }
+    basis
+}
+
+fn median(window: &[f64; MED_WIN]) -> f64 {
+    let mut sorted = *window;
+    sorted.sort_unstable_by(f64::total_cmp);
+    sorted[MED_WIN / 2]
 }
 
 #[cfg(test)]
@@ -473,595 +339,263 @@ impl DisplayRateFilter {
 mod tests {
     use super::*;
 
-    /// 64-frame blocks at 48 kHz — the production cadence.
-    const DT: f64 = 64.0 / 48_000.0;
+    /// The SL 3's buffer at 48 kHz: the cadence the readout runs at on
+    /// the rig.
+    const DT: f64 = 512.0 / 48_000.0;
 
-    /// Drive the filter for `secs` with the platter at `rate_at(t)`,
-    /// adding once-per-rev wobble of amplitude `wob1` and 2nd-harmonic
-    /// `wob2`, integrating groove position like the decoder does.
-    /// Returns (last display value, ripple over the final `judge` secs).
-    fn run(
-        f: &mut DisplayRateFilter,
-        secs: f64,
-        judge: f64,
+    /// A record on a platter: its rate at `t` is `rate_at(t)` times its
+    /// own wobble (`wob1` once a turn, `wob2` twice), plus `grain` of
+    /// block-to-block noise, with the groove position integrated as the
+    /// decoder reports it.
+    struct Deck {
+        pos: f64,
+        t: f64,
         wob1: f64,
         wob2: f64,
-        rate_at: impl Fn(f64) -> f64,
-    ) -> (f64, f64) {
-        let blocks = (secs / DT) as usize;
-        let mut pos = 0.0f64;
-        let (mut last, mut min, mut max) = (1.0f64, f64::MAX, f64::MIN);
-        for b in 0..blocks {
-            let t = b as f64 * DT;
-            let phase = std::f64::consts::TAU * (pos.rem_euclid(REV_SECS) / REV_SECS);
-            let rate = rate_at(t) + wob1 * phase.sin() + wob2 * (2.0 * phase + 0.7).sin();
-            last = f.update(rate, pos, DT);
-            pos += rate * DT;
-            if t > secs - judge {
-                min = min.min(last);
-                max = max.max(last);
+        grain: f64,
+        seed: u32,
+        dt: f64,
+    }
+
+    impl Deck {
+        fn new(wob1: f64, wob2: f64, grain: f64) -> Self {
+            Self {
+                pos: 300.0,
+                t: 0.0,
+                wob1,
+                wob2,
+                grain,
+                seed: 0x9e37_79b9,
+                dt: DT,
             }
         }
-        (last, max - min)
-    }
 
-    #[test]
-    fn wobble_is_cancelled_after_adaptation() {
-        // ±0.3 % once-per-rev FM — a visibly off-center pressing.
-        let mut f = DisplayRateFilter::new();
-        let (_, ripple) = run(&mut f, 15.0, 3.0, 0.003, 0.0, |_| 1.0);
-        assert!(
-            ripple < 2e-4,
-            "once-per-rev wobble survived cancellation: ripple = {ripple}"
-        );
-    }
+        /// One block: `(what the decoder reads, what the fader says)`.
+        fn step(&mut self, rate_at: &impl Fn(f64) -> f64) -> (f64, f64) {
+            let angle = std::f64::consts::TAU * (self.pos.rem_euclid(REV_SECS) / REV_SECS);
+            self.seed ^= self.seed << 13;
+            self.seed ^= self.seed >> 17;
+            self.seed ^= self.seed << 5;
+            let noise = (f64::from(self.seed) / f64::from(u32::MAX) - 0.5) * 2.0 * self.grain;
+            let fader = rate_at(self.t);
+            let wobble = self.wob1 * angle.sin() + self.wob2 * (2.0 * angle + 0.7).sin();
+            let rate = fader * (1.0 + wobble) + noise;
+            self.pos += rate * self.dt;
+            self.t += self.dt;
+            (rate, fader)
+        }
 
-    #[test]
-    fn warp_harmonic_is_cancelled_too() {
-        let mut f = DisplayRateFilter::new();
-        let (_, ripple) = run(&mut f, 15.0, 3.0, 0.002, 0.002, |_| 1.0);
-        assert!(ripple < 3e-4, "harmonic wobble survived: ripple = {ripple}");
-    }
-
-    #[test]
-    fn tenth_of_a_bpm_dial_in_reads_back_fast() {
-        // The beatmatch endgame: +0.057 % (0.1 BPM on a 175 BPM tune)
-        // on a pressing with real wobble. A move this size is far
-        // below the noise band, so by design it eases in on the very
-        // slow steady pole (tuned against a real deck-A capture:
-        // jitter immunity wins, per the operator's "smoothen much
-        // harder" spec) — but it must actually get there, not stall.
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 15.0, 3.0, 0.003, 0.0, |_| 1.0);
-        let step = 0.00057;
-        let (out, _) = run(&mut f, 1.5, 0.2, 0.003, 0.0, |_| 1.0 + step);
-        assert!(
-            out - 1.0 > 0.3 * step,
-            "fine dial-in too sluggish: moved {} of {step}",
-            out - 1.0
-        );
-        let (out, _) = run(&mut f, 8.0, 0.2, 0.003, 0.0, |_| 1.0 + step);
-        assert!(
-            out - 1.0 > 0.9 * step,
-            "fine dial-in never converged: at {} of {step}",
-            out - 1.0
-        );
-    }
-
-    /// The on-rig "jumpy and slow at the same time": a medium fader
-    /// move (below the trend detector's hard-confirm scale) must read
-    /// back *progressively* — measurable progress mid-confirmation,
-    /// convergence soon after, and never a stall-then-lunge step. The
-    /// τ-domain interpolation this replaces showed ~5 % of the move at
-    /// 0.45 s and then covered the rest almost at once.
-    #[test]
-    fn medium_move_reads_back_progressively_without_lunge() {
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 8.0, 2.0, 0.002, 0.0, |_| 1.0);
-        f.hard_quanta = 0;
-        let blocks = (2.0 / DT) as usize;
-        let mut pos = 8.0f64;
-        let (mut prev, mut max_step) = (f.smoothed, 0.0f64);
-        let (mut at_045, mut at_090) = (f64::NAN, f64::NAN);
-        for b in 0..blocks {
-            let t = b as f64 * DT;
-            // Hand-like ramp: +1.2 % over 0.4 s, then hold.
-            let rate = 1.0 + 0.012 * (t / 0.4).min(1.0);
-            let out = f.update(rate, pos, DT);
-            pos += rate * DT;
-            max_step = max_step.max((out - prev).abs());
-            prev = out;
-            if at_045.is_nan() && t >= 0.45 {
-                at_045 = out;
+        /// Run `secs`; the worst the shown value sat from the fader over
+        /// the last `judge` seconds.
+        fn run(
+            &mut self,
+            f: &mut DisplayRateFilter,
+            secs: f64,
+            judge: f64,
+            rate_at: impl Fn(f64) -> f64,
+        ) -> f64 {
+            let end = self.t + secs;
+            let mut worst = 0.0_f64;
+            while self.t < end {
+                let (rate, fader) = self.step(&rate_at);
+                let shown = f.update(rate, self.pos, self.dt);
+                if self.t > end - judge {
+                    worst = worst.max((shown - fader).abs());
+                }
             }
-            if at_090.is_nan() && t >= 0.90 {
-                at_090 = out;
+            worst
+        }
+    }
+
+    #[test]
+    fn a_steady_record_reads_its_rate() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.0, 0.0, 0.0);
+        let worst = deck.run(&mut f, 3.0, 2.5, |_| 1.0312);
+        assert!(worst < 1e-6, "a clean +3.12 % read {worst} off");
+    }
+
+    /// Deck A's record on the first set: 0.22 % once a turn. Three turns
+    /// in, the readout holds the fader's value through it.
+    #[test]
+    fn the_records_wobble_is_measured_and_taken_out() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.0022, 0.0006, 0.0);
+        let worst = deck.run(&mut f, 9.0, 3.0, |_| 0.9617);
+        // Inside the dead band, which a wobble left in would not be.
+        assert!(worst < DEAD_BAND, "wobble left {:.3} %", worst * 100.0);
+    }
+
+    /// The measured failure of the filter this replaced: a fader move
+    /// taught its wobble tracker something, and for seconds after the
+    /// move the readout swung ±0.15 % around a record that was not
+    /// moving. A turn the fader moved in teaches this one nothing.
+    #[test]
+    fn a_fader_move_leaves_no_wobble_behind_it() {
+        for wob in [0.0, 0.0022] {
+            let mut f = DisplayRateFilter::new();
+            let mut deck = Deck::new(wob, 0.0, 0.0);
+            // −1.42 % to 0 over 1.5 s, as on deck B at 21:53:58.
+            let fader = |t: f64| 0.9858 + 0.0142 * ((t - 8.0) / 1.5).clamp(0.0, 1.0);
+            // The move ends at 9.5 s; half a second for the pole to arrive.
+            deck.run(&mut f, 10.0, 0.0, fader);
+            let worst = deck.run(&mut f, 8.0, 8.0, fader);
+            assert!(
+                worst < DEAD_BAND,
+                "wobble {wob}: {:.3} % off after the move",
+                worst * 100.0
+            );
+        }
+    }
+
+    /// The move itself shows as the hand makes it: never more than the
+    /// pole's lag behind a fader travelling 1 % a second.
+    #[test]
+    fn a_fader_move_is_shown_as_it_is_made() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.0022, 0.0, 0.0002);
+        let fader = |t: f64| 1.0 + 0.02 * ((t - 8.0) / 2.0).clamp(0.0, 1.0);
+        deck.run(&mut f, 8.0, 0.0, fader);
+        let worst = deck.run(&mut f, 2.0, 2.0, fader);
+        // 1 %/s × (0.1 s pole + half a median window) + the dead band.
+        assert!(worst < 0.0022, "{:.3} % behind the fader", worst * 100.0);
+        let settled = deck.run(&mut f, 1.0, 0.5, fader);
+        assert!(settled < DEAD_BAND, "{:.3} % off at rest", settled * 100.0);
+    }
+
+    /// The last tenth of a BPM of a beatmatch: a nudge of 0.1 % is on the
+    /// readout within a third of a second. It took two seconds to ease
+    /// in before.
+    #[test]
+    fn a_small_nudge_reads_back_at_once() {
+        for nudge in [0.001, -0.001, 0.0007] {
+            let mut f = DisplayRateFilter::new();
+            let mut deck = Deck::new(0.0015, 0.0, 0.0);
+            let fader = move |t: f64| if t < 8.0 { 1.0 } else { 1.0 + nudge };
+            deck.run(&mut f, 8.0, 0.0, fader);
+            deck.run(&mut f, 0.3, 0.0, fader);
+            let shown = f.update(1.0 + nudge, deck.pos, 0.0) - 1.0;
+            assert!(
+                (shown - nudge).abs() < 0.00012,
+                "a {:+.2} % nudge shows as {:+.3} % after 0.3 s",
+                nudge * 100.0,
+                shown * 100.0
+            );
+        }
+    }
+
+    /// A still fader's last digit holds still: the decoder's grain
+    /// (±0.03 % a block on a clean record) never turns a tenth of a
+    /// percent over.
+    #[test]
+    fn a_still_fader_holds_its_digits() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.002, 0.0, 0.0003);
+        let fader = |_: f64| 1.0102;
+        deck.run(&mut f, 8.0, 0.0, fader);
+        let (mut last, mut changes) = (i64::MIN, 0);
+        for _ in 0..(60.0 / DT) as usize {
+            let (rate, _) = deck.step(&fader);
+            let digits = ((f.update(rate, deck.pos, DT) - 1.0) * 1000.0).round() as i64;
+            if last != i64::MIN && digits != last {
+                changes += 1;
             }
-        }
-        assert_eq!(
-            f.hard_quanta, 0,
-            "medium move must stay on the ordinary path"
-        );
-        assert!(
-            at_045 - 1.0 > 0.012 * 0.25,
-            "stalled mid-confirmation: {:.4} of 0.012 at 0.45 s",
-            at_045 - 1.0
-        );
-        assert!(
-            at_090 - 1.0 > 0.012 * 0.8,
-            "too slow to land: {:.4} of 0.012 at 0.90 s",
-            at_090 - 1.0
-        );
-        assert!(
-            max_step < 0.012 * 0.2,
-            "stall-then-lunge: max per-quantum step {max_step:.5} on a 0.012 move"
-        );
-    }
-
-    #[test]
-    fn big_move_confirms_and_tracks_quickly() {
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 5.0, 1.0, 0.002, 0.0, |_| 1.0);
-        // A 5 % nudge sustains, so the trend detector hard-confirms
-        // it (median refill + sustain, ≈ 50 ms) and [`TAU_MOVE`]
-        // catches it — within ~0.3 s the readout is essentially
-        // there (the persistence clock alone took ~1.3 s). It still
-        // deliberately does NOT show on the very next update: that
-        // instant-snap path is what let decode spikes through as
-        // whole-BPM display jumps.
-        let pre = f.smoothed;
-        let _ = f.update(1.05, 5.0, DT);
-        let snapped = f.update(1.05, 5.0 + DT, DT);
-        assert!(
-            (snapped - pre).abs() < 1e-3,
-            "step showed before the median window could vet it"
-        );
-        let (out, _) = run(&mut f, 0.3, 0.05, 0.002, 0.0, |_| 1.05);
-        assert!((out - 1.05).abs() < 4e-3, "nudge lagged: {out}");
-        assert!(f.hard_quanta > 0, "the nudge never hard-confirmed");
-    }
-
-    /// Fader-move readback contract, modelled on the real deck-A
-    /// capture's 0 → +8 % move (≈13 %/s fader ramp): the trend
-    /// detector must hard-confirm mid-ramp so the displayed value
-    /// crosses +7.2 % within ≤ 0.75 s of the ramp start — the raw
-    /// rate itself only crosses at ≈ 0.55 s, so the readout trails
-    /// the decoder by under 0.2 s.
-    #[test]
-    fn trend_detector_confirms_a_fader_ramp_fast() {
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 10.0, 2.0, 0.002, 0.0, |_| 1.0);
-        let blocks = (1.2 / DT) as usize;
-        let mut pos = 10.0f64;
-        let mut crossed = f64::NAN;
-        for b in 0..blocks {
-            let t = b as f64 * DT;
-            let rate = 1.0 + 0.13 * t.min(0.6);
-            let out = f.update(rate, pos, DT);
-            pos += rate * DT;
-            if crossed.is_nan() && out >= 1.072 {
-                crossed = t;
-            }
-        }
-        assert!(f.hard_quanta > 0, "ramp never hard-confirmed");
-        assert!(
-            crossed <= 0.75,
-            "0→+8 readback too slow: crossed +7.2 % at {crossed:.3} s"
-        );
-    }
-
-    /// Platter undulation — the slow speed oscillation a worn deck
-    /// shows even when "steady" (quasi-period ≈ 1.8 s) — must never
-    /// trip the hard-confirm path. Driven at 3× the slope measured on
-    /// the real capture (1.5 %/s vs ~0.5 %/s) for margin, with a
-    /// period detuned from the rev so the wobble canceller can't
-    /// simply learn it away.
-    #[test]
-    fn platter_undulation_never_trend_confirms() {
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 5.0, 1.0, 0.0, 0.0, |_| 1.0);
-        f.hard_quanta = 0;
-        let blocks = (20.0 / DT) as usize;
-        let mut pos = 5.0f64;
-        for b in 0..blocks {
-            let t = b as f64 * DT;
-            let rate = 1.0 + 0.0045 * (std::f64::consts::TAU * t / 1.83).sin();
-            let _ = f.update(rate, pos, DT);
-            pos += rate * DT;
-        }
-        assert_eq!(
-            f.hard_quanta, 0,
-            "platter undulation tripped the fast move path"
-        );
-    }
-
-    /// Dirty-needle decode bursts — the multi-quantum excursions seen
-    /// all over the real capture's steady segments (0.5–1.5 % for
-    /// 50–150 ms, too wide for the median, monotone like a move's
-    /// onset) — must neither hard-confirm nor visibly move the
-    /// readout.
-    #[test]
-    fn decode_bursts_never_trend_confirm() {
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 5.0, 1.0, 0.0, 0.0, |_| 1.0);
-        f.hard_quanta = 0;
-        let blocks = (10.0 / DT) as usize;
-        let mut pos = 5.0f64;
-        let mut worst = 0.0f64;
-        for b in 0..blocks {
-            let t = b as f64 * DT;
-            // Every second, a 90 ms one-sided −1.5 % burst.
-            let rate = if t.fract() < 0.09 { 0.985 } else { 1.0 };
-            let out = f.update(rate, pos, DT);
-            pos += rate * DT;
-            worst = worst.max((out - 1.0).abs());
-        }
-        assert_eq!(f.hard_quanta, 0, "decode bursts tripped the fast move path");
-        // The slow pole still eases fractionally toward a burst (same
-        // as before the trend detector existed); the contract is that
-        // the *fast* path never engages and the residual stays well
-        // under the real capture's steady-state span (~0.26 %).
-        assert!(worst < 2.5e-3, "decode bursts reached the readout: {worst}");
-    }
-
-    /// After scratching, the settle back to steady must glide in on
-    /// the ordinary persistence clock — the fast path stays locked
-    /// out by the calm gate (the post-scratch chase otherwise slams
-    /// the readout onto every settling transient; on the real capture
-    /// that doubled the t=45–59 steady span).
-    #[test]
-    fn scratch_settle_keeps_the_ordinary_pole() {
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 5.0, 1.0, 0.0, 0.0, |_| 1.0);
-        let blocks = (3.0 / DT) as usize;
-        let mut pos = 5.0f64;
-        for b in 0..blocks {
-            let t = b as f64 * DT;
-            // ±30 % square-ish scratch swings, 4 Hz.
-            let rate = if (t * 4.0).fract() < 0.5 { 1.3 } else { 0.7 };
-            let _ = f.update(rate, pos, DT);
-            pos += rate * DT;
-        }
-        let at_settle = f.hard_quanta;
-        let mut out = 0.0;
-        for _ in 0..((1.5 / DT) as usize) {
-            out = f.update(1.03, pos, DT);
-            pos += 1.03 * DT;
-        }
-        assert_eq!(
-            f.hard_quanta, at_settle,
-            "post-scratch settle engaged the fast move path"
-        );
-        assert!(
-            (out - 1.03).abs() < 5e-3,
-            "settle never converged on the clock pole: {out}"
-        );
-    }
-
-    #[test]
-    fn wobble_fit_survives_a_lift() {
-        // Learn the wobble, lift (reset), re-drop: the fit must still
-        // cancel immediately — no fresh multi-second re-adaptation.
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 15.0, 3.0, 0.003, 0.0, |_| 1.0);
-        f.reset();
-        let (_, ripple) = run(&mut f, 2.0, 1.5, 0.003, 0.0, |_| 1.0);
-        assert!(
-            ripple < 3e-4,
-            "wobble fit lost across a lift: ripple = {ripple}"
-        );
-    }
-
-    #[test]
-    fn reset_reseeds_from_median_within_a_window() {
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 5.0, 1.0, 0.0, 0.0, |_| 1.0);
-        f.reset();
-        // The display holds the frozen value while the median window
-        // refills (≈50 ms), then seeds — fast BPM recovery after a
-        // lift without trusting any single block.
-        let mut out = 0.0;
-        for _ in 0..MED_WIN {
-            out = f.update(0.92, 0.0, DT);
-        }
-        assert!((out - 0.92).abs() < 1e-12, "re-lock did not reseed: {out}");
-    }
-
-    #[test]
-    fn relock_garbage_block_never_reaches_the_readout() {
-        // On-rig: at every stop/start the readout flashed −119 % →
-        // −46 % → steady, because the post-reset seed trusted the
-        // first locked block — a turnaround garbage block. The reseed
-        // now goes through the median, so the flash must be gone.
-        let mut f = DisplayRateFilter::new();
-        run(&mut f, 5.0, 1.0, 0.0, 0.0, |_| 1.0);
-        f.reset();
-        let mut worst: f64 = 0.0;
-        // Garbage first block (−119 %), then a clean platter at 0.92.
-        let mut out = f.update(-0.1993, 0.0, DT);
-        worst = worst.max((out - 1.0).abs());
-        for _ in 0..(MED_WIN + 2) {
-            out = f.update(0.92, 0.0, DT);
+            last = digits;
         }
         assert!(
-            worst < 0.09,
-            "garbage flashed on the readout during reseed: dev {worst}"
-        );
-        assert!(
-            (out - 0.92).abs() < 1e-9,
-            "did not settle on the platter rate: {out}"
+            changes <= 4,
+            "the tenths digit changed {changes} times a minute"
         );
     }
 
     #[test]
-    fn settles_after_two_revolutions_and_latches_across_lifts() {
+    fn decode_spikes_never_reach_the_readout() {
         let mut f = DisplayRateFilter::new();
-        assert!(!f.settled());
-        run(&mut f, 2.0, 1.0, 0.003, 0.0, |_| 1.0);
-        assert!(!f.settled(), "settled too early");
-        run(&mut f, 3.0, 1.0, 0.003, 0.0, |_| 1.0);
-        assert!(f.settled(), "should be settled after ~5 s of lock");
-        f.reset(); // lift — the fit (and its maturity) persist
-        assert!(f.settled(), "lift must not reset the settled state");
-    }
-
-    #[test]
-    fn decode_spikes_are_invisible_at_any_amplitude() {
-        // The on-rig "left deck jumps by a whole BPM and quickly goes
-        // back": a dirty needle's bad decode block produces a 1–2
-        // quantum rate spike. The median prefilter must delete it and
-        // the steady pole must not budge — the readout may not move by
-        // more than ~0.02 BPM equivalent.
-        let mut f = DisplayRateFilter::new();
-        // Warm up on a wobble-free signal: this test isolates spike
-        // rejection (the canceller's fit stays ~zero, so flat input
-        // stays flat).
-        run(&mut f, 12.0, 2.0, 0.0, 0.0, |_| 1.0);
-        let mut pos = 12.0_f64;
+        let mut deck = Deck::new(0.0, 0.0, 0.0);
+        deck.run(&mut f, 6.0, 0.0, |_| 1.0);
         let mut worst = 0.0_f64;
-        for i in 0..400 {
-            // Every ~50 blocks, two consecutive spiked quanta of +0.6 %
-            // (≈ +1 BPM at 175) — bigger than the old snap deadband.
-            let spiked = i % 50 < 2;
-            let rate = if spiked { 1.006 } else { 1.0 };
-            let out = f.update(rate, pos, DT);
-            pos += rate * DT;
-            worst = worst.max((out - 1.0).abs());
+        for b in 0..400 {
+            let (rate, _) = deck.step(&|_| 1.0);
+            // Two wild blocks every half second, either way.
+            let spike = match b % 47 {
+                0 | 1 => 0.5 * if b % 2 == 0 { 1.0 } else { -3.0 },
+                _ => 0.0,
+            };
+            worst = worst.max((f.update(rate + spike, deck.pos, DT) - 1.0).abs());
         }
-        assert!(
-            worst < 1.5e-4,
-            "decode spikes reached the readout: worst dev {worst}"
-        );
-    }
-
-    /// On-rig capture replay (diagnostic, not a regression test): set
-    /// `DUB_CAPTURE_WAV=/path/to/capture.wav` to feed a real
-    /// `dub capture` recording through the PRODUCTION decode path — a
-    /// real `TimecodeInput::drive` (decoder, smoother, anchor
-    /// learning, policy) plus the DisplayRateFilter at 512-frame
-    /// quanta — and write the per-quantum displayed pitch to
-    /// `/tmp/dub_replay.csv` for offline analysis. The session-start
-    /// calibration is triggered at the first confident block,
-    /// mirroring the engine's classifier moment. No-op when the env
-    /// var is unset.
-    #[test]
-    fn replay_capture_through_display_chain() {
-        use std::fmt::Write as _;
-
-        use ringbuf::traits::{Producer as _, Split as _};
-        const QUANTUM: usize = 512;
-        let Ok(path) = std::env::var("DUB_CAPTURE_WAV") else {
-            return;
-        };
-        let mut reader = hound::WavReader::open(&path).expect("open capture wav");
-        let spec = reader.spec();
-        assert_eq!(spec.channels, 2, "capture must be stereo");
-        let sr = spec.sample_rate as f32;
-        let samples: Vec<f32> = match spec.sample_format {
-            hound::SampleFormat::Float => reader.samples::<f32>().map(|s| s.unwrap()).collect(),
-            hound::SampleFormat::Int => {
-                let max = f32::from(i16::MAX);
-                reader
-                    .samples::<i16>()
-                    .map(|s| f32::from(s.unwrap()) / max)
-                    .collect()
-            }
-        };
-
-        let rb = ringbuf::HeapRb::<f32>::new(spec.sample_rate as usize * 2);
-        let (mut tx, rx) = rb.split();
-        // `DUB_CAPTURE_FORMAT=mk1` replays a Traktor pressing.
-        let format = std::env::var("DUB_CAPTURE_FORMAT")
-            .ok()
-            .and_then(|name| dub_timecode::Format::from_cli_arg(&name))
-            .unwrap_or(dub_timecode::Format::SeratoCv02);
-        let cfg = crate::timecode::TimecodeInputConfig {
-            input_sample_rate: sr,
-            format,
-            ..crate::timecode::TimecodeInputConfig::default()
-        };
-        let mut input = crate::timecode::TimecodeInput::new(rx, cfg);
-        let mut display = DisplayRateFilter::new();
-
-        let dtq = f64::from(QUANTUM as u32) / f64::from(sr);
-        // `display_in` and `pos` are what the display filter was fed,
-        // so the filter alone can be re-run offline on a capture.
-        let mut csv = String::from("t,conf,amp,rate,lock,displayed_pitch,display_in,pos\n");
-        let mut displayed = f64::NAN;
-        let mut calibration_started = false;
-        let mut t = 0.0f64;
-        for quantum in samples.chunks(QUANTUM * 2) {
-            assert_eq!(tx.push_slice(quantum), quantum.len());
-            let _ = input.drive();
-            let Some(out) = input.last_output() else {
-                t += dtq;
-                continue;
-            };
-            if !calibration_started && out.confidence > 0.8 && out.amplitude > 0.05 {
-                // Mirror the engine's auto-calibration trigger.
-                input.begin_calibration(48_000);
-                calibration_started = true;
-            }
-            let policy = input.policy();
-            let lock = if !policy.is_engaged() {
-                3
-            } else if policy.consecutive_below() > 0 {
-                2
-            } else {
-                1
-            };
-            if lock == 1 {
-                displayed = display.update(input.last_display_rate(), out.position_secs, dtq);
-            } else {
-                display.reset();
-            }
-            let _ = writeln!(
-                csv,
-                "{:.4},{:.3},{:.4},{:+.5},{},{:+.4},{:.7},{:.6}",
-                t,
-                out.confidence,
-                out.amplitude,
-                out.rate,
-                lock,
-                (displayed - 1.0) * 100.0,
-                input.last_display_rate(),
-                out.position_secs
-            );
-            t += dtq;
-        }
-        std::fs::write("/tmp/dub_replay.csv", csv).expect("write csv");
-        println!("replayed {path} -> /tmp/dub_replay.csv (production drive path)");
-    }
-
-    /// Steadiness diagnostic (not a regression test): set
-    /// `DUB_DIAG_WAV=/path/capture.wav` to dump, per render quantum, the
-    /// **raw** decoder rate (pre-smoother), the **audible** rate
-    /// (post-smoother + playback anchor), the **display** pitch
-    /// (post-`DisplayRateFilter`), confidence, amplitude, groove
-    /// position, and lock state — to `/tmp/dub_diag.csv`. Lets offline
-    /// analysis separate genuine once-per-rev wobble from broadband
-    /// decode noise, and see whether the `confidence < 0.6` smoother
-    /// reset jolts the audible rate. No-op when the env var is unset.
-    #[test]
-    fn replay_capture_steadiness_diagnostic() {
-        use std::fmt::Write as _;
-
-        use ringbuf::traits::{Producer as _, Split as _};
-        const QUANTUM: usize = 512;
-        let Ok(path) = std::env::var("DUB_DIAG_WAV") else {
-            return;
-        };
-        let mut reader = hound::WavReader::open(&path).expect("open capture wav");
-        let spec = reader.spec();
-        assert_eq!(spec.channels, 2, "capture must be stereo");
-        let sr = spec.sample_rate as f32;
-        let samples: Vec<f32> = match spec.sample_format {
-            hound::SampleFormat::Float => reader.samples::<f32>().map(|s| s.unwrap()).collect(),
-            hound::SampleFormat::Int => {
-                let max = f32::from(i16::MAX);
-                reader
-                    .samples::<i16>()
-                    .map(|s| f32::from(s.unwrap()) / max)
-                    .collect()
-            }
-        };
-
-        let rb = ringbuf::HeapRb::<f32>::new(spec.sample_rate as usize * 2);
-        let (mut tx, rx) = rb.split();
-        let cfg = crate::timecode::TimecodeInputConfig {
-            input_sample_rate: sr,
-            ..crate::timecode::TimecodeInputConfig::default()
-        };
-        let mut input = crate::timecode::TimecodeInput::new(rx, cfg);
-        let mut display = DisplayRateFilter::new();
-
-        let dtq = f64::from(QUANTUM as u32) / f64::from(sr);
-        let mut csv = String::from(
-            "t,conf,amp,raw_pct,audible_pct,disp_pct,pos,lock,abs_lock,abs_pos,drift_ms\n",
-        );
-        let mut displayed = f64::NAN;
-        let mut calibration_started = false;
-        // Drift accounting: the relative playhead is the integral of the
-        // audible rate; the groove truth is the absolute LFSR position.
-        // Their (anchored) difference is the sticker drift the engine
-        // measures + heals — reproduced here from the raw capture so we
-        // can see whether the abs lock holds and whether drift runs away.
-        let mut rel_playhead = f64::NAN;
-        let mut drift_anchor: Option<f64> = None;
-        let mut t = 0.0f64;
-        for quantum in samples.chunks(QUANTUM * 2) {
-            assert_eq!(tx.push_slice(quantum), quantum.len());
-            let _ = input.drive();
-            let Some(out) = input.last_output() else {
-                t += dtq;
-                continue;
-            };
-            if !calibration_started && out.confidence > 0.8 && out.amplitude > 0.05 {
-                input.begin_calibration(48_000);
-                calibration_started = true;
-            }
-            let policy = input.policy();
-            let lock = if !policy.is_engaged() {
-                3
-            } else if policy.consecutive_below() > 0 {
-                2
-            } else {
-                1
-            };
-            if lock == 1 {
-                displayed = display.update(input.last_display_rate(), out.position_secs, dtq);
-            } else {
-                display.reset();
-            }
-            // Relative-mode playhead: integrate the audible rate whenever
-            // the deck is engaged (lock 1 or 2), exactly as the engine
-            // advances a relative-locked deck.
-            if policy.is_engaged() {
-                if rel_playhead.is_nan() {
-                    rel_playhead = out.position_secs;
-                }
-                rel_playhead += out.rate * dtq;
-            }
-            // Absolute groove truth + anchored drift (groove − playhead),
-            // engine sign: positive = playhead lags the record.
-            let abs_secs = out.abs_position_frames.map(|f| f / f64::from(sr));
-            let abs_lock = u8::from(abs_secs.is_some());
-            let drift_ms = match (abs_secs, rel_playhead.is_nan()) {
-                (Some(a), false) => {
-                    let off = a - rel_playhead;
-                    let anchor = *drift_anchor.get_or_insert(off);
-                    (off - anchor) * 1000.0
-                }
-                _ => f64::NAN,
-            };
-            let _ = writeln!(
-                csv,
-                "{:.4},{:.3},{:.4},{:+.5},{:+.5},{:+.4},{:.5},{},{},{:.5},{:+.3}",
-                t,
-                out.confidence,
-                out.amplitude,
-                (input.last_raw_rate() - 1.0) * 100.0,
-                (out.rate - 1.0) * 100.0,
-                (displayed - 1.0) * 100.0,
-                out.position_secs,
-                lock,
-                abs_lock,
-                abs_secs.unwrap_or(f64::NAN),
-                drift_ms,
-            );
-            t += dtq;
-        }
-        std::fs::write("/tmp/dub_diag.csv", csv).expect("write csv");
-        println!("replayed {path} -> /tmp/dub_diag.csv (raw/audible/display + abs_lock/drift)");
+        assert!(worst < 1e-9, "a spike moved the readout {worst}");
     }
 
     #[test]
-    fn fresh_filter_seeds_from_median_after_one_window() {
+    fn a_lift_holds_the_value_and_keeps_the_wobble() {
         let mut f = DisplayRateFilter::new();
-        let mut out = 0.0;
-        for _ in 0..MED_WIN {
-            out = f.update(1.35, 0.0, DT);
+        let mut deck = Deck::new(0.0022, 0.0, 0.0);
+        deck.run(&mut f, 9.0, 0.0, |_| 1.0);
+        let before = f.update(1.0, deck.pos, 0.0);
+        f.reset();
+        // Turnaround garbage on the way back: held, not shown.
+        for wild in [0.2, -0.4, 0.54, 0.9] {
+            deck.pos += wild * DT;
+            let held = f.update(wild, deck.pos, DT);
+            assert!((held - before).abs() < 1e-12, "garbage shown: {held}");
         }
-        assert!((out - 1.35).abs() < 1e-12);
+        // And the record's wobble is still known when it plays again.
+        let worst = deck.run(&mut f, 1.5, 1.2, |_| 1.0);
+        assert!(worst < DEAD_BAND, "wobble back after a lift: {worst}");
+    }
+
+    /// A skip puts the needle a turn away in one block. The turn being
+    /// measured is dropped; what was known of the record stays.
+    #[test]
+    fn a_needle_skip_teaches_nothing() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.0022, 0.0, 0.0);
+        deck.run(&mut f, 9.0, 0.0, |_| 1.0);
+        for _ in 0..6 {
+            deck.pos += REV_SECS - 0.4;
+            deck.run(&mut f, 0.7, 0.0, |_| 1.0);
+        }
+        let worst = deck.run(&mut f, 4.0, 4.0, |_| 1.0);
+        assert!(worst < DEAD_BAND, "{:.3} % after skips", worst * 100.0);
+    }
+
+    /// Backwards the readout still reads the rate, and a turn played
+    /// backwards is not measured.
+    #[test]
+    fn a_reversed_record_is_read_but_not_learned_from() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.004, 0.0, 0.0);
+        let worst = deck.run(&mut f, 6.0, 3.0, |_| -1.0);
+        assert!(worst < 0.0055, "reverse read {worst} off");
+        assert!(!f.wobble_known, "learned a wobble from a reversed record");
+    }
+
+    #[test]
+    fn settles_after_four_seconds_and_stays_settled_across_lifts() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.003, 0.0, 0.0);
+        assert!(!f.settled());
+        deck.run(&mut f, 2.0, 0.0, |_| 1.0);
+        assert!(!f.settled(), "settled too early");
+        assert!((0.3..0.6).contains(&f.settle_progress()));
+        deck.run(&mut f, 3.0, 0.0, |_| 1.0);
+        assert!(f.settled(), "should be settled after 5 s of lock");
+        f.reset();
+        assert!(f.settled(), "a lift must not unsettle it");
+    }
+
+    /// The same record at a 64-frame cadence (an interface with a small
+    /// buffer): eight times the blocks, the same reading.
+    #[test]
+    fn the_cadence_does_not_change_the_reading() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.0022, 0.0006, 0.0002);
+        deck.dt = 64.0 / 48_000.0;
+        let fader = |t: f64| if t < 9.0 { 0.97 } else { 0.972 };
+        let worst = deck.run(&mut f, 9.0, 3.0, fader);
+        assert!(worst < DEAD_BAND, "{:.3} % off at 64 frames", worst * 100.0);
+        deck.run(&mut f, 0.4, 0.0, fader);
+        let worst = deck.run(&mut f, 3.0, 3.0, fader);
+        assert!(worst < DEAD_BAND, "{:.3} % off after a move", worst * 100.0);
     }
 }

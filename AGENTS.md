@@ -101,7 +101,11 @@ crates/
                      thru-check / dropout-check / thru-tempo (what those takes did) /
                      timecode-gen (the rig's needle lift, hand stop, scratch and pitch
                      steps as a timecode WAV for the loop) / draw-check (what the
-                     waveform strips drew, from a Debug Dub run with `DUB_DRAW_LOG`).
+                     waveform strips drew, from a Debug Dub run with `DUB_DRAW_LOG`) /
+                     take-scan · take-cut · deck-replay (a recorded set: map it, lift
+                     a stretch, run stretches through the real engine and write what
+                     the deck did block by block — how a decoder, heal or readout
+                     change is measured against real hands).
 
 apple/               SwiftUI + AppKit shell (M0.5+).
 tools/rt-audit/      RT-thread allocation auditor (binary tool).

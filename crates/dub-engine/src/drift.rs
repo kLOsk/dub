@@ -89,8 +89,10 @@ const TURN_SECS: f64 = 1.8;
 const SKIP_TOLERANCE_SECS: f64 = 0.15;
 
 /// The most turns one skip is taken for. Further than that the needle
-/// was moved, and the lift and fallback rules decide.
-const MAX_SKIP_TURNS: f64 = 2.0;
+/// was moved, and the lift and fallback rules decide. A scratch skips a
+/// turn (182 of 194 skips on the first set), a hard spin back skids up
+/// to three.
+const MAX_SKIP_TURNS: f64 = 4.0;
 
 /// Contiguous near-silence longer than this means the needle left the
 /// groove (or the platter sat stopped — harmless either way, since a
@@ -392,6 +394,21 @@ mod tests {
                 (d - 0.015).abs() < 1e-9,
                 "{turns} turns: the skip moved the reading to {d}"
             );
+        }
+    }
+
+    #[test]
+    fn a_spin_back_that_skids_three_turns_keeps_the_sticker() {
+        // A hard spin back skids the needle further than a scratch does:
+        // three turns, twice in one set (2026-11-28), with 43 ms lost
+        // besides. Past the old two-turn limit that read as a move of
+        // the needle: the anchor went to where the track was, and the
+        // 43 ms stayed in the tune for good.
+        for turns in [-4.0, -3.0, 3.0, 4.0] {
+            let mut m = DriftMonitor::new();
+            m.observe(42.0, 10.0);
+            let d = m.observe(40.0 + turns * TURN_SECS - 0.043, 8.0);
+            assert!((d + 0.043).abs() < 1e-9, "{turns} turns: read {d}");
         }
     }
 

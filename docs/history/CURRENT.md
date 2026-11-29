@@ -103,7 +103,19 @@ gate is local-only because GitHub CI has no macOS app job.
   guess (the Traktor Audio 6) is no longer locked — the guess is where
   the pickers start. The Traktor Audio 6 went in as verified on
   2026-11-21 (decks on 3+4 and 5+6, read from the routing Daniel saved
-  and played); still waiting on the DJM-250MK2. Same day: Preferences ▸
+  and played). **The DJM-250MK2 went in unverified on 2026-11-28**,
+  before Daniel's first set on it: Pioneer's driver presents it as a
+  Virtual device (8 in / 8 out), which the transport rule skips, so with
+  the mixer plugged in Dub offered no interface at all. Its
+  `devices.toml` entry lets it in, decks on 1+2 and 3+4 as Daniel set it
+  up (`the_djm_250mk2_is_let_in_despite_its_virtual_transport`). The
+  entry alone was not enough: `has_external_audio_interface`, which
+  decides whether PERF is possible, skipped every non-external transport
+  before reading the registry, so the app stayed in Prep on the built-in
+  output with PERF greyed out. It now skips only built-in devices and
+  applies the same rule as the device list (seen returning true with the
+  mixer plugged in). Also seen: with the mixer's USB send not set to the
+  phono control signal, inputs 1–4 are digital silence. Same day: Preferences ▸
   Audio sets the TA6's own Direct Thru and Phono switches per deck
   (`TraktorAudioBox`; NI's control panel is 32-bit and no longer runs).
   Read path tried on Daniel's box; the write is his to try.
@@ -1058,7 +1070,123 @@ of 18. Dub has no login for AutoFill to fill. **Debug aid kept:**
 print what re-ran their body (`DebugTrace`, `_printChanges`); launch the
 binary under `script -q -F out.txt …` to see it live.
 
+**ECHO OUT no longer follows the master's grid (2026-11-28, uncommitted,
+built into the Release for that night's set).** Daniel: "the echo out
+follow the grid needs to go". The repeats keep the time they were thrown
+at; the app no longer sends `echo_follow` (the 2026-11-22 glide onto the
+master's beat), so the engine holds the delay. The tempo taken at the
+press and the capture of the next beat are unchanged. The follow path
+in the engine and FFI is left in place, unused.
+
+**The siren 3 dB quieter (2026-11-28, uncommitted, same Release).**
+Daniel: "dub siren needs to be slightly quieter". One trim on the siren
+bus, before the volume knob and the limiter (`SIREN_BUS_TRIM`, −3 dB): the
+five shots now sit at −17 LUFS, 3 dB under the tracks, still matched to
+each other (`siren_bank_shots_are_level_matched`, target moved with it).
+
 ## Open
+
+- **The first set (2026-11-28, SL 3, 3 h 37 min, both decks) — worked:
+  "no dropouts no sound issues" — and what its recording showed
+  (2026-11-29, not committed, not heard on the rig yet).** The six inputs
+  were recorded (`testdata/rig-takes/gig-2026-11-28/inputs.wav`, 15 GB,
+  gitignored); `dub take-scan` maps it, `dub take-cut` lifts a stretch,
+  `dub deck-replay` runs stretches through the real engine and writes
+  what the deck did block by block. Every cue and scratch burst (252)
+  and ten minutes of steady play with eleven fader moves were replayed.
+  All numbers below are from that replay.
+  - **Sticker: cueing and scratch-dropping "doesn't feel tight" (his
+    biggest issue). Fixed in four places.** How far the track sat from
+    the record in the 1.5 s after the last stroke of a burst, median /
+    90th centile: deck A **63 ms / 559 ms → 0.3 / 1.3**, deck B 2.5 /
+    101 → 0.2 / 1.2.
+    1. *The decoder turned a back stroke round.* For 10–20 ms as a back
+       stroke passes ~1.5× the stylus delivers the two channels 25°
+       apart where 90° belong; lag-1 shrinks, the long-lag estimator was
+       chosen, and past ±1.5× that one has wrapped: −1.52 read +1.48 at
+       full confidence, ~63 ms a stroke. The long lag is now unwrapped
+       onto the turn lag-1 names.
+    2. *An overloaded input lost a spin back.* Past ~5.3× the SL 3's
+       input pins one channel at full scale and the two arrive all but in
+       phase (0.95 alike): the phasor read −3, 0, even forward, 60–700 ms
+       gone per spin. A zero-crossing count now referees the phasor's
+       speed, and through blocks that cannot say which way they turn
+       (squashed flat or incoherent, with a carrier present) a fast
+       platter keeps its direction, coasting up to 20 ms where a block
+       gives no speed either.
+    3. *The heal was 1 % whatever the hand did.* Each turnaround costs
+       the relative path ~6 ms either way; at 1 % a burst walked 18–65 ms
+       off and the tune dropped there. Outside a fader's speeds (0.5–1.5×)
+       the heal now takes up to a fifth of the record's own motion with a
+       40 ms time constant; inside them it is the 1 % it was.
+    4. *Going backward the position read a carrier cycle low* (1 ms), and
+       *a three-turn skid on a hard spin back* was past the two-turn skip
+       limit, so 43 ms beside it stayed in the tune (twice in the set).
+       Fixed; the limit is four turns.
+    Still there: two bursts where the needle was moved without a lift
+    (879 ms, 170 ms: re-anchored, as designed), and a spin back at 8×
+    with 4,659 clipped samples (−197 ms).
+  - **Deck A's needle skipped a groove 190 times in the set, deck B 4.**
+    139 of them one turn back, during back-cueing. Dub kept the sticker
+    through every one of one or two turns. Worth a look at deck A's
+    tracking force / anti-skate / stylus.
+  - **PITCH / BPM "filtering is still too strong … start from scratch".
+    Rebuilt** (`display_rate.rs`, 1,067 lines → ~560 with its tests).
+    He was right that it was built around a decoder that is gone: on
+    deck B the record sat within ±0.02 % after a fader move while the old
+    wobble tracker, having adapted through the move, wrote ±0.15 % onto
+    the readout for seconds. Now: each whole turn is measured and its
+    wobble kept only when the turn's mean agrees with the turn before,
+    then a 5-block median, a 0.1 s pole and a 0.05 % dead band the value
+    leaves outright. A fader move is half shown 85 ms after the record
+    (171 before), 224 at worst (661); a 0.1 % nudge is on the readout in
+    0.3 s (it eased in over 2 s). The cost: the tenths digit turns over
+    38 times a minute on those takes where it was 24.
+  - **A stopped record's PITCH blinked −95.5 %** (item 3 below): mains
+    hum under a stopped needle decodes as a carrier at a twentieth of the
+    speed. The readout now reads only a fader's speeds (0.5–1.5×) and
+    holds what the fader last said; the deck still takes that hum for a
+    lock for a moment, which is the next thing to look at there (PITCH
+    will show the held value and the dash by turns).
+
+- **From Daniel before the 2026-11-28 set on the big system — fix after,
+  not before:**
+  1. **Scratch-ins and cueing a song are "still pretty bad".** *Measured
+     and fixed offline 2026-11-29, see above; to be heard on the rig.*
+  2. **A track is marked played too early.** He saw it after about 15 s.
+     `PlayedTally` counts 30 s of *playing* added up, and cueing — the
+     platter worked back and forth in the headphones — counts as playing,
+     so a few cue passes mark a track played before it is ever in the
+     mix. It wants a rule that tells cueing from playing out.
+  3. **A stopped record's PITCH blinks −95.5 %, goes away and comes back.**
+     A deck on TC with the platter stopped; "quite annoying". *The −95.5
+     is gone 2026-11-29 (above); the deck briefly locking on hum is not.*
+  4. **Braking a deck at the spindle to beatmatch: the track stretches
+     but the beat lines don't line up.** He slows a deck for a moment by
+     holding the spindle. The strip's zoom should follow the fader, not
+     the hand (`effectiveTimeAxisZoom`), so a brake should not stretch it
+     at all; and the lines must stay on the waveform's beats whatever the
+     zoom does. Measure it before fixing: add a brake (a second or so a
+     few percent slow) to `dub timecode-gen`, run it through the loop with
+     `DUB_DRAW_LOG`, and see whether the zoom moves and whether the lines
+     and the waveform move together.
+  5. **Two records on THRU, beatmatched by ear, read 129 and 127 (~22:17
+     in the set).** Once a THRU tempo locks, it ignores any estimate less
+     than 4 BPM away (`REJECT_TOLERANCE_BPM`, held 6 updates), there to
+     stop wobble, so a pitch ride of a couple of BPM never shows and
+     each deck keeps the tempo it first heard. A THRU reading has to
+     follow the platter's pitch rides without wobbling. Check against the
+     set's recording at 22:17.
+  6. **Key lock with the turntable's motor switched off gives a robot
+     voice** (Daniel, 2026-11-29). A platter running down under key lock:
+     the stretcher holds the pitch while the record slows to nothing, and
+     what comes out is the stretcher, not a record stopping. A motor-off
+     stop should sound like one — the pitch falling with the platter.
+     To look at first: the scratch bypass (`a_scratch_bypasses_timecode_key_lock`)
+     goes by how fast the rate changes, and a run-down is slow enough to
+     stay under it; and how far below the fader's range the stretcher is
+     allowed to keep working at all. Reproduce offline with a run-down
+     added to `dub timecode-gen` before touching the rig.
 
 - **No waveform while recording a rip.** `hasSource` includes
   `ripCapturing` and `deckAEnabled` is just `isRunning`, so the strip should

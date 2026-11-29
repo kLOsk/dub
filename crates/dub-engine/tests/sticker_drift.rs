@@ -357,7 +357,10 @@ fn juggle(format: Format, play: f64, spin: f64, passes: usize, skips: &[Skip]) -
 }
 
 /// The typical pass lands within a millisecond of the sticker, and none
-/// further than 4.
+/// further than 6: a spin back that never locks comes to rest on the
+/// relative path alone, which is up to 5 ms out over a 4× spin (4.9
+/// measured; 3.7 under the old 1 % heal, where a residue left over from
+/// the pass before happened to offset it).
 fn assert_holds(label: &str, errors: &[f64]) {
     let mut abs: Vec<f64> = errors.iter().map(|x| x.abs()).collect();
     abs.sort_by(f64::total_cmp);
@@ -366,7 +369,7 @@ fn assert_holds(label: &str, errors: &[f64]) {
         median < 1.0,
         "{label}: the typical pass is {median:.2} ms off"
     );
-    assert!(worst < 4.0, "{label}: a pass is {worst:.2} ms off");
+    assert!(worst < 6.0, "{label}: a pass is {worst:.2} ms off");
 }
 
 fn show(label: &str, errors: &[f64]) {
@@ -380,8 +383,8 @@ fn show(label: &str, errors: &[f64]) {
 /// The spin back locks too, given ~50 clean cycles going one way. A short
 /// one sometimes doesn't, and runs on the relative path, which under-reads
 /// a fast spin's travel by ~0.7 % while the speed ramps (the rate
-/// smoother's lag); the next phrase heals it at the 1 % cap. So: the
-/// typical pass within a millisecond, every pass within 4.
+/// smoother's lag); the next phrase heals it. So: the typical pass
+/// within a millisecond, every pass within 6.
 #[test]
 fn juggling_holds_the_sticker_on_both_vinyls() {
     println!("\n=== Juggle: track against record after each pass (ms) ===");
@@ -424,6 +427,99 @@ fn a_needle_skip_keeps_the_sticker() {
         let e = juggle(format, 1.5, 4.0, 16, &skips);
         show(format.cli_name(), &e);
         assert_holds(&format!("{format:?} with skips"), &e);
+    }
+}
+
+/// The track's distance from the record (ms, + = the track behind) at
+/// rest after `strokes` two-way scratch strokes, having started them
+/// `lost_ms` off the sticker.
+fn scratch_from(format: Format, lost_ms: f64, strokes: usize) -> f64 {
+    let (mut engine, mut tx) = engine_for(format, 48_000);
+    let mut gen = Generator::new(format, SR);
+    assert!(gen.enable_absolute(format, 0.25));
+    let mut rt = RealtimeContext::new();
+    let mut sig = vec![0.0_f32; BLOCK * 2];
+    let mut out = vec![0.0_f32; BLOCK * 2];
+    let dt = BLOCK as f64 / f64::from(SR);
+    let mut render = |engine: &mut Engine, gen: &mut Generator, rate: f64| {
+        #[allow(clippy::cast_possible_truncation)]
+        let amp = (0.35 * rate).clamp(-0.5, 0.5) as f32;
+        gen.render(&mut sig, rate, amp);
+        assert_eq!(tx.push_slice(&sig), sig.len());
+        engine.render(&mut rt, &mut out);
+    };
+    let track_ms = |engine: &Engine| engine.deck(0).position_frames() / f64::from(SR) * 1000.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    for _ in 0..(3.0 / dt) as usize {
+        render(&mut engine, &mut gen, 1.0);
+    }
+    let sticker = track_ms(&engine);
+    // The record slips under the needle by a few grooves' worth of
+    // carrier: motion the deck never saw, as a turnaround loses it.
+    #[allow(clippy::cast_possible_truncation)]
+    gen.skip_cycles((lost_ms * f64::from(format.carrier_hz()) / 1000.0).round() as i64);
+    let mut groove_ms = lost_ms;
+    let mut segs = vec![Seg {
+        r0: 1.0,
+        r1: 0.0,
+        dur: 0.05,
+    }];
+    for _ in 0..strokes {
+        for dir in [-1.0, 1.0] {
+            segs.extend([
+                Seg {
+                    r0: 0.0,
+                    r1: 2.0 * dir,
+                    dur: 0.03,
+                },
+                Seg {
+                    r0: 2.0 * dir,
+                    r1: 2.0 * dir,
+                    dur: 0.12,
+                },
+                Seg {
+                    r0: 2.0 * dir,
+                    r1: 0.0,
+                    dur: 0.03,
+                },
+            ]);
+        }
+    }
+    segs.push(Seg {
+        r0: 0.0,
+        r1: 0.0,
+        dur: 0.3,
+    });
+    let total: f64 = segs.iter().map(|s| s.dur).sum();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    for b in 0..(total / dt).round() as usize {
+        #[allow(clippy::cast_precision_loss)]
+        let rate = rate_at(&segs, (b as f64 + 0.5) * dt);
+        groove_ms += rate * dt * 1000.0;
+        render(&mut engine, &mut gen, rate);
+    }
+    groove_ms - (track_ms(&engine) - sticker)
+}
+
+/// What a scratch loses, the scratch takes back. A turnaround costs the
+/// relative path a few ms either way (5.8 ms typical on the first set,
+/// 2026-11-28), and at a 1 % heal a burst of them walked the sticker
+/// 18 ms off (65 ms in a bad one) by the time the hand let go: the
+/// tune dropped late or early and stayed 1 % off-pitch for seconds
+/// after. While the hand is moving the record the heal can be as quick
+/// as the scratch is rough, so the drop starts on the sticker.
+#[test]
+fn a_scratch_takes_its_drift_out_before_the_drop() {
+    println!("\n=== Scratch started off the sticker: left over at rest (ms) ===");
+    for format in [Format::SeratoCv02, Format::TraktorMk1] {
+        for lost in [40.0, -40.0, 12.0] {
+            let left = scratch_from(format, lost, 4);
+            println!("{} from {lost:+.0} ms: {left:+.2}", format.cli_name());
+            assert!(
+                left.abs() < 3.0,
+                "{format:?}: {left:+.1} ms of {lost:+.0} left after four strokes"
+            );
+        }
     }
 }
 

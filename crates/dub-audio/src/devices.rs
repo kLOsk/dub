@@ -118,7 +118,8 @@ pub enum TransportKind {
 
     /// Bluetooth, HDMI, AirPlay, Virtual (Camo / Teams / Loopback),
     /// Aggregate, Continuity (iPhone mic), or Unknown. The classifier
-    /// always drops these.
+    /// drops these unless `devices.toml` lists the device: Pioneer's
+    /// DJM-250MK2 driver reads Virtual.
     Other,
 }
 
@@ -494,6 +495,15 @@ mod tests {
                 6,
                 Some(DeviceCategory::PerformanceInterface),
             ),
+            // Pioneer's driver presents the mixer as a Virtual device;
+            // only its registry entry lets it in.
+            (
+                "DJM-250MK2",
+                TransportKind::Other,
+                8,
+                8,
+                Some(DeviceCategory::PerformanceInterface),
+            ),
         ]
     }
 
@@ -535,6 +545,24 @@ mod tests {
         assert!(a6.verified, "played on Daniel's box, 2026-11-20");
         assert_eq!(a6.deck_a_zero_based(), 2);
         assert_eq!(a6.deck_b_zero_based(), 4);
+    }
+
+    /// The DJM-250MK2's driver device reads as Virtual: without its entry
+    /// Dub offered no interface at all with the mixer plugged in
+    /// (2026-11-28). Deck A on the mixer's CH1 (1+2), B on CH2 (3+4).
+    #[test]
+    fn the_djm_250mk2_is_let_in_despite_its_virtual_transport() {
+        let r = DeviceRegistry::embedded();
+        let djm = r.match_interface("DJM-250MK2").expect("matches the DJM");
+        assert!(!djm.verified, "not played through yet");
+        assert_eq!(djm.deck_a_zero_based(), 0);
+        assert_eq!(djm.deck_b_zero_based(), 2);
+        assert!(is_performance_interface(
+            "DJM-250MK2",
+            TransportKind::Other,
+            8,
+            r
+        ));
     }
 
     #[test]

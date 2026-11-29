@@ -74,7 +74,22 @@ verified = true
 # Driver-panel guesses we apply but cannot yet validate end-to-end against
 # real hardware go here, marked `verified = false`: the CLI flags them so
 # the user double-checks the routing on the first session, and the app
-# leaves their routing open to change. (None at the moment.)
+# leaves their routing open to change.
+
+# Pioneer DJM-250MK2 — a two-channel mixer with its own sound card, 8 in /
+# 8 out through Pioneer's driver. macOS reports the driver's device as
+# Virtual, so the transport rule skipped it and Dub offered no interface
+# at all; listing it here lets it in. Deck A on 1+2 (the mixer's CH1),
+# deck B on 3+4 (CH2), inputs on the same pairs, as Daniel set it up for
+# his first set on it (2026-11-28). Unverified until it has played.
+[[interface]]
+name_pattern = "DJM-250MK2"
+display_name = "Pioneer DJM-250MK2"
+manufacturer = "Pioneer DJ"
+output_channels = 8
+deck_a_first_channel = 1
+deck_b_first_channel = 3
+verified = false
 
 # -- Denylist ----------------------------------------------------------
 #

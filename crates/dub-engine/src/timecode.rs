@@ -794,13 +794,6 @@ pub struct TimecodeInput {
     /// matched number diverge from the groove (the beatmatch bug).
     last_display_rate: f64,
 
-    /// Diagnostic tap: the most recent chunk's **raw** decoder rate,
-    /// captured *before* the [`RateSmoother`] (and anchors) touch it.
-    /// Only the offline replay harness reads this — it lets us compare
-    /// raw vs smoothed vs display and tell genuine once-per-rev wobble
-    /// from broadband decode noise. Not on any hot consumer.
-    last_raw_rate: f64,
-
     /// Traktor-style session-start gate — see
     /// [`TimecodeInputConfig::hold_until_calibrated`].
     hold_until_calibrated: bool,
@@ -965,7 +958,6 @@ impl TimecodeInput {
             calibration_seq: 0,
             weak_channel: 0,
             rate_smoother: RateSmoother::new(),
-            last_raw_rate: 1.0,
             anchors: AnchorMap::new(),
             zero_anchor_cap: None,
             anchor_conf_floor: config.confidence_threshold,
@@ -1306,13 +1298,6 @@ impl TimecodeInput {
         self.last_display_rate
     }
 
-    /// Diagnostic: the raw decoder rate before the smoother/anchors,
-    /// for the offline replay harness. See [`Self::last_raw_rate`].
-    #[cfg(test)]
-    pub(crate) fn last_raw_rate(&self) -> f64 {
-        self.last_raw_rate
-    }
-
     /// Test/diagnostic view of the anchor map.
     #[cfg(test)]
     pub(crate) fn anchors(&self) -> &AnchorMap {
@@ -1481,7 +1466,6 @@ impl TimecodeInput {
                 self.fold_calibration(start, end);
             }
             start = end;
-            self.last_raw_rate = out.rate;
             // De-spike + adaptively smooth the rate the instant it
             // leaves the decoder, so the same clean value feeds both
             // the lift policy (audible playback rate) and

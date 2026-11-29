@@ -1501,20 +1501,26 @@ pub fn has_external_audio_interface() -> bool {
     let registry = DeviceRegistry::embedded();
     for id in ids {
         // Transport type is a device-level property, TCC-safe. Read it
-        // first and skip everything that isn't on an external bus so we
-        // never touch the name / channel-count of the built-in mic.
+        // first and skip the built-in devices, which are never DJ
+        // interfaces, so we never touch the name / channel-count of the
+        // built-in mic. Not every other bus: Pioneer's DJM-250MK2 driver
+        // presents the mixer as Virtual, and with only external buses
+        // let through, its registry entry was never read and PERF stayed
+        // greyed out with the mixer plugged in (2026-11-28).
         let Ok(transport) = get_device_transport_type(id) else {
             continue;
         };
-        if transport_kind_of(transport) != TransportKind::External {
+        let kind = transport_kind_of(transport);
+        if kind == TransportKind::BuiltIn {
             continue;
         }
         // OUTPUT-scope channel count + device name are both TCC-safe
         // (output-scope reads never wake the mic permission). The
-        // classifier accepts on `external + out>=4` OR registry match.
+        // classifier accepts on `external + out>=4` OR registry match —
+        // the same rule `list_output_devices` applies.
         let out_ch = device_channel_count(id, kAudioObjectPropertyScopeOutput).unwrap_or(0);
         let name = get_device_name(id).unwrap_or_default();
-        if is_performance_interface(&name, TransportKind::External, out_ch, registry) {
+        if is_performance_interface(&name, kind, out_ch, registry) {
             return true;
         }
     }

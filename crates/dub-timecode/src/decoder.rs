@@ -177,6 +177,70 @@ const LONG_LAG_MAX: usize = 16;
 /// would risk ambiguity — fall back to lag-1.
 const LONG_LAG_MAX_RATE: f64 = 1.2;
 
+/// Upward zero crossings a block must hold, on each channel, for their
+/// spacing to be a speed: under four there are too few cycles to referee
+/// anything.
+const ZC_MIN_CROSSINGS: u32 = 4;
+
+/// Crossing gaps kept per channel per block (the first of them, in a
+/// block with more): the speed is read off their median, which a
+/// crossing or two lost to an overloaded channel does not move. A mean
+/// took a sixth off the speed there, the channels stopped agreeing and
+/// the referee stood aside.
+const ZC_MAX_GAPS: usize = 128;
+
+/// Coherence under which a block's own sense of direction gives way to
+/// the block before it.
+const ZC_HOLD_BELOW_COHERENCE: f32 = 0.9;
+
+/// How long a fast platter coasts at its last rate through poor blocks
+/// that give no crossing speed either, before the phasor is believed
+/// again whatever it says.
+const ZC_MAX_COAST_SECS: f64 = 0.02;
+
+/// `er² + ec²` of a block's covariance above which it is squashed: the
+/// carrier's circle flattened to under 0.7 of its width (channels 45°
+/// apart or nearer, where 90° belong).
+const ZC_SQUASHED: f64 = 0.51;
+
+/// How far a block's speed may sit from the last block's, as a share of
+/// it, and still be somewhere a hand could have taken the platter in the
+/// time.
+const ZC_FAR_SHARE: f64 = 0.25;
+
+/// Coherence a block needs to be a carrier at all, however poor.
+const ZC_HOLD_ABOVE_COHERENCE: f32 = 0.4;
+
+/// Blocks no longer than this cannot hold a turn-round from one fast
+/// direction to the other: see [`ZC_HOLD_DIRECTION_RATE`].
+const ZC_HOLD_MAX_BLOCK_SECS: f64 = 0.015;
+
+/// How far apart the two channels' crossing rates may be and still be
+/// one carrier.
+const ZC_CHANNELS_AGREE: f64 = 0.05;
+
+/// How far the phasor's speed may sit from the crossings' before the
+/// crossings are believed instead. Clean vinyl agrees within half a
+/// percent; a carrier squashed out of quadrature (the stylus in a fast
+/// back stroke: 25° between the channels where 90° belong, so 40 % of
+/// the signal turns the other way) or an overloaded input (a spin-back
+/// past ~5× on a hot cartridge) reads 10–100 % off, and its long-lag
+/// phase lands a whole turn out — the wrong direction at full
+/// confidence, 60 ms of sticker on every stroke (first set on Dub,
+/// 2026-11-28). Crossings are what Serato's decoder family reads speed
+/// from; a channel's own crossings do not care what the other is doing.
+const ZC_DISAGREE: f64 = 0.04;
+
+/// Above this speed in two blocks running the platter cannot have
+/// turned round between them: where the squashed carrier's own sense of
+/// direction disagrees, the last block's stands.
+const ZC_HOLD_DIRECTION_RATE: f64 = 1.5;
+
+/// The crossings' hysteresis: a channel must dip this far under zero,
+/// as a share of the last block's carrier level, before its next upward
+/// crossing counts.
+const ZC_FLOOR_SHARE: f64 = 0.15;
+
 /// |rate| above which the long-lag sum reads the carrier through the
 /// carrier band-pass ([`CARRIER_BP_Q`]). Below it the unfiltered sum
 /// carries on as before.
@@ -398,6 +462,15 @@ pub struct Decoder {
     /// Master enable for the ellipse auto-correction (default on). Tests
     /// of the raw decode can disable it to exercise the uncorrected path.
     ellipse_correction: bool,
+    /// Whether each channel (`[re, im]`) has dipped under the crossings'
+    /// floor since its last upward crossing — see [`ZC_FLOOR_SHARE`].
+    zc_armed: [bool; 2],
+    /// That floor, from the last block's level.
+    zc_floor: f64,
+    /// The last block's rate: the direction a squashed block keeps.
+    last_rate: f64,
+    /// How long the rate has been coasting — see [`ZC_MAX_COAST_SECS`].
+    coasted_secs: f64,
     /// Per-channel input high-pass (`[ch1/re, ch0/im]`) removing the
     /// DC / hum / rumble bias — see [`INPUT_HP_HZ`]. Feeds the
     /// whitening + phase-difference path only; the absolute tracker
@@ -466,6 +539,10 @@ impl Decoder {
             ellipse_ec: 0.0,
             ellipse_primed: false,
             ellipse_correction: true,
+            zc_armed: [false; 2],
+            zc_floor: 0.0,
+            last_rate: 0.0,
+            coasted_secs: 0.0,
             input_hp: [BiquadHp::new(INPUT_HP_HZ, f64::from(sample_rate)); 2],
             lag_hist: [(0.0, 0.0); LONG_LAG_MAX],
             lag_hist_bp: [(0.0, 0.0); LONG_LAG_MAX],
@@ -695,6 +772,10 @@ impl Decoder {
         self.prev_re = 0.0;
         self.prev_im = 0.0;
         self.primed = false;
+        self.zc_armed = [false; 2];
+        self.zc_floor = 0.0;
+        self.last_rate = 0.0;
+        self.coasted_secs = 0.0;
         self.position_secs = 0.0;
         self.lag_pos = 0;
         self.lag_warm = 0;
@@ -760,8 +841,15 @@ impl Decoder {
         let mut band_cross = 0.0_f64;
         let mut lag_pairs = 0_usize;
 
+        // Upward zero crossings per channel: how many, when the last one
+        // fell (in samples from the block's start) and the gaps between
+        // them.
+        let mut zc_count = [0_u32; 2];
+        let mut zc_last = [0.0_f64; 2];
+        let mut zc_gaps = [[0.0_f32; ZC_MAX_GAPS]; 2];
+
         let w = self.whitening;
-        for frame in stereo.chunks_exact(2) {
+        for (i, frame) in stereo.chunks_exact(2).enumerate() {
             // Serato CV02 convention (verified against a real cartridge
             // on an SL3): file ch0 ≈ A·sin(φ), file ch1 ≈ A·cos(φ).
             // Map ch1 → real, ch0 → imag so `s = re + j·im = A·e^(jφ)`
@@ -781,6 +869,26 @@ impl Decoder {
             cross_acc += re * im;
 
             if self.primed {
+                for (c, (cur, prev)) in [(re, self.prev_re), (im, self.prev_im)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if cur < -self.zc_floor {
+                        self.zc_armed[c] = true;
+                    } else if self.zc_armed[c] && prev < 0.0 && cur >= 0.0 {
+                        #[allow(clippy::cast_precision_loss)]
+                        let at = i as f64 - 1.0 + prev / (prev - cur);
+                        let n = zc_count[c] as usize;
+                        if (1..=ZC_MAX_GAPS).contains(&n) {
+                            #[allow(clippy::cast_possible_truncation)]
+                            let gap = (at - zc_last[c]) as f32;
+                            zc_gaps[c][n - 1] = gap;
+                        }
+                        zc_last[c] = at;
+                        zc_count[c] += 1;
+                        self.zc_armed[c] = false;
+                    }
+                }
                 // s_curr · conj(s_prev) = (re + j·im)·(prev_re − j·prev_im)
                 //                       = (re·prev_re + im·prev_im)
                 //                       + j·(im·prev_re − re·prev_im)
@@ -950,12 +1058,117 @@ impl Decoder {
             } else {
                 (acc_l_re, acc_l_im)
             };
-            l_im.atan2(r * l_re) / self.long_lag as f64
+            // The long lag's phase is only known within a turn, and past
+            // `π / lag` a sample (1.5× on CV02) it has wrapped. Lag-1 says
+            // which turn: it only has to be right to within half of one.
+            let wrapped = l_im.atan2(r * l_re);
+            let coarse = phase_lag1 * self.long_lag as f64;
+            let turns = ((coarse - wrapped) / std::f64::consts::TAU).round();
+            (wrapped + turns * std::f64::consts::TAU) / self.long_lag as f64
         } else {
             phase_lag1
         };
         let inst_freq_hz = phase_diff / (std::f64::consts::TAU * dt);
         let rate = inst_freq_hz / nominal;
+
+        // Self-calibrating residual-ellipse correction: applied only
+        // on the lag-1 path — its `atan(tan/R)` model is specific to
+        // the lag-1 amplitude weighting (the estimate itself adapted
+        // above, before the path was chosen). Skipped on a scratch
+        // (huge phase_diff, where `tan` blows up and we don't trust
+        // the rate anyway) and on low-coherence blocks.
+        let rate = if !use_long_lag
+            && self.ellipse_correction
+            && coherence > 0.9
+            && phase_diff.abs() < 1.4
+        {
+            self.ellipse_corrected_rate(phase_diff, rate, nominal, dt)
+        } else {
+            rate
+        };
+
+        // The crossings referee the phasor (see [`ZC_DISAGREE`]). Not
+        // while the band-passed carrier is being read: that is steady
+        // play, where the phasor is the finer instrument by far.
+        #[allow(clippy::cast_precision_loss)]
+        let level = (mag_acc / n_frames as f64).sqrt();
+        let mut crossing_rate = |c: usize| {
+            if zc_count[c] < ZC_MIN_CROSSINGS {
+                return None;
+            }
+            let gaps = &mut zc_gaps[c][..(zc_count[c] as usize - 1).min(ZC_MAX_GAPS)];
+            let mid = gaps.len() / 2;
+            let (_, median, _) = gaps.select_nth_unstable_by(mid, f32::total_cmp);
+            (*median > 0.0).then(|| 1.0 / (f64::from(*median) * dt * nominal))
+        };
+        let crossings = match (crossing_rate(0), crossing_rate(1)) {
+            (Some(a), Some(b)) if (a - b).abs() <= ZC_CHANNELS_AGREE * a.max(b) => {
+                Some(0.5 * (a + b))
+            }
+            _ => None,
+        };
+        let rate = match crossings {
+            Some(speed)
+                if !carrier_band
+                    && level > f64::from(CARRIER_PRESENCE_FULL)
+                    && (rate.abs() - speed).abs() > ZC_DISAGREE * speed =>
+            {
+                // Lag-1 for the direction: unlike the long lag it cannot
+                // be a turn out.
+                if acc_im < 0.0 {
+                    -speed
+                } else {
+                    speed
+                }
+            }
+            _ => rate,
+        };
+        // A platter going fast one way is not going fast the other way a
+        // millisecond later. And there are moments the signal cannot say
+        // which way it turns: for ~10 ms of a back stroke the stylus
+        // delivers the two channels all but in phase (0.98 alike at −3×,
+        // no overload involved), and above ~5.9× on the SL 3 an
+        // overloaded input does the same for as long as it lasts. Lag-1
+        // then answers "forward" as readily as not. So where a block is
+        // poor — squashed flat, or incoherent — and its reading is not
+        // one the last block's could have become, a fast platter keeps
+        // the direction it had: at the crossings' speed where they give
+        // one, coasting at the last rate, briefly, where they do not (one
+        // such block read +0.1 in the middle of a −6.5× spin-back and let
+        // the wrong direction in behind it). A round, coherent block
+        // always speaks for itself.
+        #[allow(clippy::cast_precision_loss)]
+        let block_secs = n_frames as f64 * dt;
+        let squashed = mag_acc > 1e-12 && {
+            let er = (sq_re_acc - sq_im_acc) / mag_acc;
+            let ec = 2.0 * cross_acc / mag_acc;
+            er * er + ec * ec > ZC_SQUASHED
+        };
+        // Poor, but a carrier: noise off a stopped record is neither
+        // (0.1 coherent, and reads ±20× as it pleases).
+        let poor = block_secs <= ZC_HOLD_MAX_BLOCK_SECS
+            && level > f64::from(CARRIER_PRESENCE_FULL)
+            && coherence > ZC_HOLD_ABOVE_COHERENCE
+            && (squashed || coherence < ZC_HOLD_BELOW_COHERENCE);
+        let fast_before = self.last_rate.abs() > ZC_HOLD_DIRECTION_RATE;
+        let far = rate * self.last_rate < 0.0
+            || (rate.abs() - self.last_rate.abs()).abs() > ZC_FAR_SHARE * self.last_rate.abs();
+        let rate = match crossings {
+            Some(speed) if poor && fast_before && far && speed > ZC_HOLD_DIRECTION_RATE => {
+                self.coasted_secs = 0.0;
+                speed.copysign(self.last_rate)
+            }
+            None if poor && fast_before && far && self.coasted_secs < ZC_MAX_COAST_SECS => {
+                self.coasted_secs += block_secs;
+                self.last_rate
+            }
+            _ => {
+                self.coasted_secs = 0.0;
+                rate
+            }
+        };
+        self.last_rate = rate;
+        self.zc_floor = ZC_FLOOR_SHARE * level;
 
         // Amplitude is RMS of |s| over the block. Note: |s|² = L²+R²
         // is *constant* (= A²) for a perfect quadrature signal, so RMS
@@ -978,21 +1191,6 @@ impl Decoder {
         #[allow(clippy::cast_possible_truncation)]
         let amplitude = (mean_sq.sqrt() * hp_compensation(rate.abs() * nominal)) as f32;
 
-        // Self-calibrating residual-ellipse correction: applied only
-        // on the lag-1 path — its `atan(tan/R)` model is specific to
-        // the lag-1 amplitude weighting (the estimate itself adapted
-        // above, before the path was chosen). Skipped on a scratch
-        // (huge phase_diff, where `tan` blows up and we don't trust
-        // the rate anyway) and on low-coherence blocks.
-        let rate = if !use_long_lag
-            && self.ellipse_correction
-            && coherence > 0.9
-            && phase_diff.abs() < 1.4
-        {
-            self.ellipse_corrected_rate(phase_diff, rate, nominal, dt)
-        } else {
-            rate
-        };
         // Phase coherence alone is *not* carrier presence: a perfectly
         // **static** phasor — a stopped stylus, a DC offset, or mains hum
         // — is maximally coherent (s_curr ≈ s_prev ⇒ |Σ s·conj(s_prev)|
@@ -1811,6 +2009,217 @@ mod tests {
             "MK2 reverse = {}",
             out.rate
         );
+    }
+
+    /// A scratch stroke through 1.5× with bass in the signal — a sound
+    /// system's, and the thump of the stroke itself, which sat at half
+    /// the carrier's level through every stroke of the first set played
+    /// on Dub (2026-11-28). Bass is the same from one sample to the next,
+    /// so it drags the lag-1 estimate toward zero: at a true −1.59 it read
+    /// −0.43. The long-lag estimate was trusted whenever lag-1 read under
+    /// 1.2, but past 1.5 it has wrapped a whole turn, so two blocks of
+    /// every back stroke came out as +1.45: the wrong way, at full
+    /// confidence, 60 ms of sticker a stroke. Each speed, both ways, in
+    /// steps of the SL 3's buffer.
+    #[test]
+    fn a_stroke_past_the_long_lags_turn_keeps_its_direction_under_bass() {
+        let sr = 48_000.0_f32;
+        for format in [Format::SeratoCv02, Format::TraktorMk1, Format::TraktorMk2] {
+            for dir in [-1.0_f64, 1.0] {
+                for speed in [1.3, 1.45, 1.55, 1.7, 1.9, 2.3, 2.8] {
+                    let rate = dir * speed;
+                    let mut gen = Generator::new(format, sr);
+                    let mut dec = Decoder::new(format, sr);
+                    let mut block = vec![0.0_f32; 512 * 2];
+                    let mut n = 0_u32;
+                    let mut out = None;
+                    for _ in 0..12 {
+                        gen.render(&mut block, rate, 0.35);
+                        for frame in block.chunks_exact_mut(2) {
+                            #[allow(clippy::cast_precision_loss)]
+                            let bass = 0.28 * (std::f32::consts::TAU * 160.0 * n as f32 / sr).sin();
+                            frame[0] += bass;
+                            frame[1] += bass;
+                            n += 1;
+                        }
+                        out = Some(dec.process(&block));
+                    }
+                    let got = out.unwrap().rate;
+                    assert!(
+                        (got - rate).abs() < 0.06 * speed,
+                        "{format:?} at {rate:+.2}: read {got:+.3}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Steady motion at `rate` for twelve SL 3 buffers, with `spoil`
+    /// applied to buffers 5–7; the rate read in each buffer from the
+    /// fourth on.
+    fn stroke(format: Format, rate: f64, level: f32, spoil: impl Fn(&mut [f32])) -> Vec<f64> {
+        let sr = 48_000.0_f32;
+        let mut gen = Generator::new(format, sr);
+        let mut dec = Decoder::new(format, sr);
+        let mut block = vec![0.0_f32; 512 * 2];
+        let mut rates = Vec::new();
+        for b in 0..12 {
+            gen.render(&mut block, rate, level);
+            if (5..8).contains(&b) {
+                spoil(&mut block);
+            }
+            let out = dec.process(&block);
+            if b >= 3 {
+                rates.push(out.rate);
+            }
+        }
+        rates
+    }
+
+    /// The two channels pulled from a quarter cycle apart to `degrees`
+    /// apart: what a stylus delivers for a block or two of a fast back
+    /// stroke (25° measured, deck A, 2026-11-28).
+    fn squash(block: &mut [f32], degrees: f32) {
+        let (sin, cos) = (90.0 - degrees).to_radians().sin_cos();
+        for frame in block.chunks_exact_mut(2) {
+            // ch1 = cos φ, ch0 = sin φ → ch1 = cos(φ − θ).
+            frame[1] = cos * frame[1] + sin * frame[0];
+        }
+    }
+
+    /// A stroke whose carrier is squashed out of quadrature for three
+    /// buffers keeps its speed and its direction. Read as a phasor, 40 %
+    /// of such a carrier turns the other way: lag-1 fell to a third of
+    /// the speed, and past the long lag's turn the reading came out
+    /// reversed (+1.45 for −1.55).
+    #[test]
+    fn a_squashed_carrier_keeps_the_strokes_speed_and_direction() {
+        for format in [Format::SeratoCv02, Format::TraktorMk1, Format::TraktorMk2] {
+            for dir in [-1.0_f64, 1.0] {
+                for speed in [0.9, 1.3, 1.55, 1.7, 2.3, 3.4] {
+                    let rate = dir * speed;
+                    let rates = stroke(format, rate, 0.35, |b| squash(b, 25.0));
+                    for (i, got) in rates.iter().enumerate() {
+                        assert!(
+                            (got - rate).abs() < 0.05 * speed,
+                            "{format:?} at {rate:+.2}, buffer {}: read {got:+.3} ({rates:.2?})",
+                            i + 3
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A spin-back fast enough to overload the input: the hot channel
+    /// pinned at full scale and the two nearly in phase (34°, at 5.7× on
+    /// the SL 3). The phasor read −0.9, then about nothing, for 40 ms of
+    /// a record doing −5.7×: 190 ms of sticker gone in one spin-back.
+    #[test]
+    fn an_overloaded_spin_back_keeps_its_speed() {
+        for dir in [-1.0_f64, 1.0] {
+            for speed in [5.3, 5.7, 7.0] {
+                let rate = dir * speed;
+                let rates = stroke(Format::SeratoCv02, rate, 0.8, |b| {
+                    squash(b, 34.0);
+                    for frame in b.chunks_exact_mut(2) {
+                        frame[0] = (frame[0] * 1.6).clamp(-1.0, 0.8);
+                    }
+                });
+                for (i, got) in rates.iter().enumerate() {
+                    assert!(
+                        (got - rate).abs() < 0.05 * speed,
+                        "{rate:+.2}, buffer {}: read {got:+.3} ({rates:.2?})",
+                        i + 3
+                    );
+                }
+            }
+        }
+    }
+
+    /// A spin-back past where the signal can say which way it turns. Above
+    /// ~5.9× on the SL 3 the channels arrive all but in phase, and on the
+    /// wrong side of it as often as not: lag-1 read forward for 50 ms of a
+    /// −6.5× spin-back, and one chunk with no reading at all let it stay
+    /// (deck A, 21:33:37 on 2026-11-28: 610 ms of sticker in one spin).
+    /// Fed as the engine feeds it, 64 frames at a time.
+    #[test]
+    fn a_spin_back_the_signal_cannot_place_keeps_its_direction() {
+        let sr = 48_000.0_f32;
+        for dir in [-1.0_f64, 1.0] {
+            for speed in [3.0, 5.9, 6.5] {
+                let rate = dir * speed;
+                let mut gen = Generator::new(Format::SeratoCv02, sr);
+                let mut dec = Decoder::new(Format::SeratoCv02, sr);
+                let mut chunk = vec![0.0_f32; 64 * 2];
+                for c in 0..120 {
+                    gen.render(&mut chunk, rate, 0.6);
+                    if (40..80).contains(&c) {
+                        // 15° apart, on the other side.
+                        squash(&mut chunk, -15.0);
+                    }
+                    if c == 60 {
+                        for frame in chunk.chunks_exact_mut(2) {
+                            frame[0] = frame[0].abs();
+                        }
+                    }
+                    let got = dec.process(&chunk).rate;
+                    if c >= 30 {
+                        assert!(
+                            (got - rate).abs() < 0.06 * speed,
+                            "{rate:+.1}, chunk {c}: read {got:+.3}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The hold is for a carrier: a stopped record's noise reads any speed
+    /// it likes, and none of it is kept.
+    #[test]
+    fn noise_after_a_fast_stroke_is_not_held_as_one() {
+        let sr = 48_000.0_f32;
+        let mut gen = Generator::new(Format::SeratoCv02, sr);
+        let mut dec = Decoder::new(Format::SeratoCv02, sr);
+        let mut chunk = vec![0.0_f32; 64 * 2];
+        for _ in 0..40 {
+            gen.render(&mut chunk, -4.0, 0.5);
+            dec.process(&chunk);
+        }
+        let mut seed = 0x2545_f491_u32;
+        let mut held = 0;
+        let mut last = f64::NAN;
+        for _ in 0..200 {
+            for x in &mut chunk {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                #[allow(clippy::cast_precision_loss)]
+                let unit = seed as f32 / u32::MAX as f32;
+                *x = 0.004 * (unit - 0.5);
+            }
+            let out = dec.process(&chunk);
+            // A coasted chunk repeats the one before it to the bit; noise
+            // read for itself never does.
+            if out.rate.to_bits() == last.to_bits() {
+                held += 1;
+            }
+            last = out.rate;
+        }
+        assert_eq!(held, 0, "chunks of noise coasted at a speed");
+    }
+
+    /// Steady play is still the phasor's: the referee stays out of it, to
+    /// the last digit, on a clean carrier at every pitch a fader reaches.
+    #[test]
+    fn the_referee_leaves_clean_play_alone() {
+        for rate in [0.5, 0.92, 1.0, 1.08, 1.5, -1.0, 2.5] {
+            let rates = stroke(Format::SeratoCv02, rate, 0.35, |_| {});
+            for got in rates {
+                assert!((got - rate).abs() < 2e-3 * rate.abs(), "{rate}: read {got}");
+            }
+        }
     }
 
     #[test]
