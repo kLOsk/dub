@@ -3872,14 +3872,18 @@ impl DubEngine {
                 )
             });
         drop(state);
-        // Locked, the readout is the tempo the beats are arriving at
-        // where they can be followed, and the tracker's own otherwise.
-        let bpm = live
-            .filter(|_| locked)
+        // The readout is the tempo the beats are arriving at where they
+        // can be followed, and the tracker's own otherwise. The beats
+        // can confirm a tempo the tracker is still only guessing: the
+        // search is slow to be sure of a record's first minute (a first
+        // lock 32–42 s after the needle on the first set, never on three
+        // records), and a tempo the beats have held for six seconds is
+        // shown solid whatever the search makes of it.
+        let (bpm, locked) = live
             .and_then(|(onsets, sample_rate)| {
-                self.thru_heard_bpm(idx, deck_idx, bpm, snap.record_seq, onsets, sample_rate)
+                self.thru_heard_bpm(deck_idx, bpm, locked, snap.record_seq, onsets, sample_rate)
             })
-            .unwrap_or(bpm);
+            .map_or((bpm, locked), |heard| (heard, true));
         ThruTempo {
             active: true,
             bpm,
@@ -5260,7 +5264,8 @@ pub struct ThruTempo {
     /// they can be followed (a pitch ride shows in that time, to the
     /// tenth), and the tracker's own figure where they cannot.
     pub bpm: f64,
-    /// Confirmed (solid) rather than tentative.
+    /// Confirmed (solid) rather than tentative: the tracker has locked,
+    /// or the beats have held the tempo for six seconds.
     pub locked: bool,
     /// Bumps each time sound returns after the needle was up — a new
     /// record. A tempo the DJ tapped belongs to the count it was tapped
@@ -5334,16 +5339,16 @@ impl DubEngine {
     /// the onsets are copied (under the engine lock) only for a look.
     fn thru_heard_bpm(
         &self,
-        idx: usize,
         deck_idx: u64,
         tracker_bpm: f64,
+        sure: bool,
         record_seq: u32,
         onsets: usize,
         sample_rate: u32,
     ) -> Option<f64> {
         let generation = self.peaks_generation(deck_idx);
         let hop_secs = dub_peaks::BAND_SAMPLES_PER_CHUNK as f64 / f64::from(sample_rate.max(1));
-        let slot = self.thru_heard.get(idx)?;
+        let slot = self.thru_heard.get(deck_idx_to_usize(deck_idx).ok()?)?;
         {
             let mut heard = slot
                 .lock()
@@ -5382,7 +5387,9 @@ impl DubEngine {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         #[allow(clippy::cast_precision_loss)]
         let start_secs = (start as f64 + 1.0) * hop_secs;
-        heard.answer = heard.tempo.look(&flux, start_secs, hop_secs, tracker_bpm);
+        heard.answer = heard
+            .tempo
+            .look(&flux, start_secs, hop_secs, tracker_bpm, sure);
         heard.onsets = onsets;
         heard.answer
     }

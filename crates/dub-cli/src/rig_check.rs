@@ -1068,12 +1068,16 @@ pub fn raw_thru_estimates(mono: &[f32], rate: u32) -> Result<Vec<RawThruLook>> {
         fed += block.len();
         if fed >= next_look {
             next_look += look_every;
+            let start = flux.len().saturating_sub(window);
+            let start_secs = (start as f64 + 1.0) * hop;
             heard_bpm = match tracker.state() {
                 dub_bpm::TrackerState::Locked { bpm } => {
-                    let start = flux.len().saturating_sub(window);
-                    heard.look(&flux[start..], (start as f64 + 1.0) * hop, hop, bpm)
+                    heard.look(&flux[start..], start_secs, hop, bpm, true)
                 }
-                _ => {
+                dub_bpm::TrackerState::Tentative { bpm } => {
+                    heard.look(&flux[start..], start_secs, hop, bpm, false)
+                }
+                dub_bpm::TrackerState::Searching => {
                     heard.reset();
                     None
                 }

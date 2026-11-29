@@ -1310,12 +1310,43 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
   with its 9 s of cueing left out the first steady reading was 124.2
   against 128.1 with it (settled 122.9). Cueing is not all of it: on
   that record confidence sat at 0.2–0.25 for half a minute either way,
-  against the 0.4 a lock needs. Two things to try, in this order of
-  evidence: (1) tell a hand on the record from the audio — a hit played
-  backward swells and stops dead — and start the tracker's minute when
-  the tune starts; check on the recording first that backward play can
-  be picked out. (2) Why confidence is so low on those starts, and
-  whether the beat follower can confirm a tempo before the search does.
+  against the 0.4 a lock needs. **Three ideas tried on the recording the same day (throwaway
+  probes, nothing kept):**
+  1. *Tell backward play from the audio* (a hit played backward swells
+     and stops dead). Forward stretches of the 20 records against the
+     same stretches reversed: the steepest falls against the steepest
+     rises of the level, per window, separates them only in the mean —
+     at a threshold 1 % of forward play crosses, 20–45 % of backward
+     seconds are caught (deck A), 62–67 % at best with a 3 s window
+     (deck B); each hit's rise time against its fall time separates
+     nothing. A cue stroke is a fraction of a second each way. **Not
+     usable.**
+  2. *Start the search over when its readings settle.* Locked within
+     15 s on 8 of 20 against 7; first locks no truer. **No gain.**
+  3. *Let the beats confirm the tempo* (a `HeardTempo` given the
+     tracker's estimate of the moment, locked or not; a reading as soon
+     as a beat has been followed for six seconds). A first reading at
+     15 s for 93, 37 for 78, 29 for 56, 24 for 121, and a reading on
+     four of the five records that never locked; no more first readings
+     off their settled value than today. **Built the same day on
+     Daniel's word (not committed, not seen in the app):**
+     `HeardTempo::look(…, sure)` takes the tracker's guess as well as
+     its lock; `thru_tempo` shows a beat-confirmed tempo solid. Replayed
+     over the 20 records (`dub thru-tempo --raw` from each needle): a
+     solid reading within 15 s on 10 against the search's 7; none within
+     130 s on 1 against 5; 93 s → 16, 78 → 38, 56 → 30, 94 → 46,
+     121 → 25. **Open in it:** on 9 of the 20 the reading went dim again
+     once or more in the first two minutes (beats lost for more than the
+     8 s hold while the search still had no lock) — better than dim
+     throughout, still a flicker to look at on the rig. The comparison
+     is rough: the synchronous replay and the stream replay disagree on
+     when the same record first locks (5 s against 42 s on one), so lock
+     timing sits on a threshold's edge.
+  And a correction to the table above: several "first locks off where
+  it settled" are the record's own tempo at the time — 119.2 for a
+  record that settled at 129.5 is the fader at −8 % when the needle
+  went down, 110.5 for 118.9 is −7 % — which the old readout then never
+  followed, and the new one does in twelve seconds.
 
 - **No waveform while recording a rip.** `hasSource` includes
   `ripCapturing` and `deckAEnabled` is just `isRunning`, so the strip should

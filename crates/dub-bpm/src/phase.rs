@@ -460,12 +460,22 @@ impl HeardTempo {
     /// arrived at — `None` until they have been followed long enough, and
     /// again once they have been lost for [`HEARD_HOLD_SECS`]. Asked more
     /// often than five times a second it answers what it last did.
+    ///
+    /// `sure` is whether the tracker's figure is a lock or its guess of
+    /// the moment. A guess is enough to go looking for the beats with —
+    /// the search is slow to be sure of a record's first minute, and six
+    /// seconds of beats landing where the guess puts them is a tempo all
+    /// the same; a hand cueing the record holds no beat under any guess.
+    /// Once the beats have one, a guess that strays does not take it
+    /// away. A lock on another tempo does: the lock is the one that
+    /// searched.
     pub fn look(
         &mut self,
         odf: &[f32],
         start_secs: f64,
         hop_secs: f64,
         tracker_bpm: f64,
+        sure: bool,
     ) -> Option<f64> {
         if !(tracker_bpm.is_finite() && tracker_bpm > 20.0) {
             self.reset();
@@ -479,7 +489,8 @@ impl HeardTempo {
         let fresh = |heard: Option<(f64, f64)>| {
             heard
                 .filter(|(bpm, at)| {
-                    now - at <= HEARD_HOLD_SECS && (bpm / tracker_bpm - 1.0).abs() <= HEARD_REACH
+                    now - at <= HEARD_HOLD_SECS
+                        && (!sure || (bpm / tracker_bpm - 1.0).abs() <= HEARD_REACH)
                 })
                 .map(|(bpm, _)| bpm)
         };
@@ -1040,6 +1051,17 @@ mod tests {
         every: f64,
         tracker: impl Fn(f64) -> f64,
     ) -> Vec<(f64, Option<f64>)> {
+        hear_as(odf, from, every, |now| (tracker(now), true))
+    }
+
+    /// As [`hear`], with the tracker's word on whether its figure is a
+    /// lock (`true`) or its guess of the moment.
+    fn hear_as(
+        odf: &[f32],
+        from: f64,
+        every: f64,
+        tracker: impl Fn(f64) -> (f64, bool),
+    ) -> Vec<(f64, Option<f64>)> {
         let mut heard = HeardTempo::new();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (window, step, mut len) = (
@@ -1052,9 +1074,10 @@ mod tests {
             let start = len - window;
             #[allow(clippy::cast_precision_loss)]
             let (start_secs, now) = (start as f64 * HOP, len as f64 * HOP);
+            let (bpm, sure) = tracker(now);
             out.push((
                 now,
-                heard.look(&odf[start..len], start_secs, HOP, tracker(now)),
+                heard.look(&odf[start..len], start_secs, HOP, bpm, sure),
             ));
             len += step;
         }
@@ -1146,6 +1169,96 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// A record's first minute on THRU: the search over its last minute
+    /// of onsets was slow to be sure — a first lock 32–42 s after the
+    /// needle on the first set, 90 s on some records, never on three —
+    /// while its guess of the moment was right and the beats were there
+    /// to follow. Six seconds of followed beat at the guess is a tempo.
+    #[test]
+    fn the_beats_confirm_a_tempo_the_tracker_is_only_guessing() {
+        let odf = hits(60.0 / 122.9, 40.0);
+        let looks = hear_as(&odf, 10.0, 0.2, |_| (123.4, false));
+        let first = looks
+            .iter()
+            .find(|(_, h)| h.is_some())
+            .expect("never confirmed");
+        assert!(first.0 < 17.5, "confirmed only at {:.1} s", first.0);
+        for (now, heard) in looks.iter().filter(|(t, _)| *t > 20.0) {
+            let bpm = heard.expect("lost again");
+            assert!((bpm - 122.9).abs() < 0.15, "at {now:.1} s heard {bpm:.2}");
+        }
+    }
+
+    /// Cueing confirms nothing: the guess is anywhere from second to
+    /// second (118.6, 147.7, 141.8, 88.9, 138.5 on the set), and no beat
+    /// is held under it.
+    #[test]
+    fn a_guess_that_jumps_about_confirms_nothing() {
+        // A hand working the record: hits at no steady interval.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let mut odf = vec![0.05f32; (40.0 / HOP) as usize];
+        let (mut t, mut seed) = (0.1, 0x9e37_79b9_u32);
+        while t < 40.0 {
+            hit(&mut odf, t);
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            t += 0.18 + 0.5 * f64::from(seed % 1000) / 1000.0;
+        }
+        let guesses = [118.6, 147.7, 141.8, 141.9, 88.9, 138.5, 128.1, 97.0];
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let looks = hear_as(&odf, 10.0, 0.2, |now| {
+            (guesses[now as usize % guesses.len()], false)
+        });
+        assert!(
+            looks.iter().all(|(_, h)| h.is_none()),
+            "cueing was read as a tempo: {:?}",
+            looks.iter().find(|(_, h)| h.is_some())
+        );
+    }
+
+    /// Once the beats have a tempo, a stray guess from the tracker does
+    /// not take it away: the beats are still landing where they were.
+    #[test]
+    fn a_stray_guess_does_not_unconfirm_the_beats() {
+        let odf = hits(60.0 / 122.9, 60.0);
+        let looks = hear_as(&odf, 10.0, 0.2, |now| {
+            let stray = (30.0..33.0).contains(&now) || (40.0..41.0).contains(&now);
+            (if stray { 88.9 } else { 123.2 }, false)
+        });
+        for (now, heard) in looks.iter().filter(|(t, _)| *t > 20.0) {
+            let bpm = heard.unwrap_or_else(|| panic!("unconfirmed at {now:.1} s"));
+            assert!((bpm - 122.9).abs() < 0.15, "at {now:.1} s heard {bpm:.2}");
+        }
+    }
+
+    /// The tracker's lock is the one that searched for the tempo. Where
+    /// it comes down on another one, the beats' gives way to it.
+    #[test]
+    fn the_trackers_lock_overrules_what_the_beats_confirmed() {
+        let odf = hits(60.0 / 129.0, 70.0);
+        let looks = hear_as(&odf, 10.0, 0.2, |now| {
+            if now < 35.0 {
+                (129.3, false)
+            } else {
+                (86.0, true)
+            }
+        });
+        let at = |t: f64| {
+            looks
+                .iter()
+                .find(|(now, _)| *now >= t)
+                .and_then(|(_, h)| *h)
+        };
+        assert!(at(30.0).is_some_and(|b| (b - 129.0).abs() < 0.2));
+        for (now, heard) in looks.iter().filter(|(t, _)| *t > 36.0) {
+            assert!(
+                heard.is_none_or(|b| (b / 86.0 - 1.0).abs() < 0.06),
+                "at {now:.1} s still heard {heard:?} against a lock at 86"
+            );
         }
     }
 
