@@ -2497,6 +2497,7 @@ final class WaveformAppModel: ObservableObject {
             // fresh engine has an empty rack (M17 §7.1).
             syncSampler()
             syncSirenDub()
+            syncKeyLock()
         case .failure(let error as EngineError):
             surfaceError(describe(error))
         case .failure(let error):
@@ -2537,6 +2538,7 @@ final class WaveformAppModel: ObservableObject {
             // fresh engine has an empty rack (M17 §7.1).
             syncSampler()
             syncSirenDub()
+            syncKeyLock()
             // M26b — offer any rip that never finished. Reads WAV
             // headers only, so it stays off the critical path even
             // with a season's worth of sessions on disk.
@@ -2571,6 +2573,7 @@ final class WaveformAppModel: ObservableObject {
             // fresh engine has an empty rack (M17 §7.1).
             syncSampler()
             syncSirenDub()
+            syncKeyLock()
         } catch let error as EngineError {
             surfaceError(describe(error))
         } catch {
@@ -2873,11 +2876,23 @@ final class WaveformAppModel: ObservableObject {
         if next.localBpm != local { next.localBpm = local }
     }
 
-    /// Tap the record's tempo on a THRU deck. Four taps make a tempo; it
-    /// holds for this record — the tracker's reading gives way to it — and
-    /// retires when the needle comes up and the next record goes down.
-    /// Tapped while the needle is up, it is for the record about to go
-    /// down.
+    /// Tap the record's tempo on a THRU deck. Three taps make a tempo.
+    ///
+    /// **With a reading on the deck, the tap picks its multiple** (Daniel,
+    /// 2026-11-29): ×2, ½, ×1.5, ⅔, ×3 or ⅓ of what the tracker measures,
+    /// whichever the tap is nearest — "tapping doesn't really work
+    /// reliably", the measurement does, and the tap's whole use is to put
+    /// a halved or doubled reading right. The readout stays the measured
+    /// tempo times that, and goes on following the record
+    /// (`thruScale(forTap:heard:)`). A tap near the reading itself clears
+    /// any multiple.
+    ///
+    /// With no reading — the needle up, or the tracker still listening —
+    /// or a tap near no multiple at all, the tap is the tempo as tapped:
+    /// it holds for this record, the tracker's reading gives way to it,
+    /// and it retires when the needle comes up and the next record goes
+    /// down. Tapped while the needle is up, it is for the record about to
+    /// go down.
     func tapThruTempo(_ side: DeckSide) {
         var deck = state(for: side)
         guard isRunning, deck.isThru else { return }
@@ -2903,9 +2918,42 @@ final class WaveformAppModel: ObservableObject {
         // double-tap on the 1 into a tempo.
         guard let bpm = FxRackControls.tappedBpm(taps, minTaps: 3) else { return }
         let record = deck.thruNeedleUp ? deck.thruRecordSeq &+ 1 : deck.thruRecordSeq
-        deck.thruTap = DeckState.ThruTap(bpm: (bpm * 10).rounded() / 10, recordSeq: record)
+        if !deck.thruNeedleUp, let heard = deck.thruBpm,
+           let factor = Self.thruScale(forTap: bpm, heard: heard)
+        {
+            deck.thruTap = nil
+            deck.thruScale = abs(factor - 1) < 0.001
+                ? nil : DeckState.ThruScale(factor: factor, recordSeq: record)
+        } else {
+            deck.thruTap = DeckState.ThruTap(bpm: (bpm * 10).rounded() / 10, recordSeq: record)
+        }
         setState(deck, for: side)
         syncFxEcho(exact: true)
+    }
+
+    /// The multiples of a measured tempo a tap can pick: the ways a
+    /// tracker mistakes which pulse is the beat (the same set the engine
+    /// holds a lock against, `dub_bpm`'s related tempos), and the reading
+    /// itself.
+    nonisolated static let thruTapMultiples: [Double] = [1.0 / 3, 0.5, 2.0 / 3, 1, 1.5, 2, 3]
+
+    /// How far a tap may sit from a multiple and still mean it, as a
+    /// ratio: 12 %. A hand taps within a few percent; halfway between
+    /// two neighbouring multiples is 15 % at the nearest pair.
+    nonisolated static let thruTapReach: Double = 1.12
+
+    /// The multiple of `heard` a tap at `tapped` means: the nearest of
+    /// `thruTapMultiples`, if the tap is within `thruTapReach` of it and
+    /// the result is a tempo a deck may have. `nil` when the tap is about
+    /// no multiple — it is then a tempo of its own.
+    nonisolated static func thruScale(forTap tapped: Double, heard: Double) -> Double? {
+        guard tapped > 0, heard > 0 else { return nil }
+        let off = { (factor: Double) in abs(log(tapped / (heard * factor))) }
+        guard let factor = thruTapMultiples.min(by: { off($0) < off($1) }),
+              off(factor) <= log(thruTapReach),
+              thruTempoRange.contains(heard * factor)
+        else { return nil }
+        return factor
     }
 
     /// A tap on a deck's BPM, by click or by its mapped key: on THRU the
@@ -2962,7 +3010,7 @@ final class WaveformAppModel: ObservableObject {
     }
 
     /// The tempos a THRU override may land on.
-    static let thruTempoRange: ClosedRange<Double> = 40...300
+    nonisolated static let thruTempoRange: ClosedRange<Double> = 40...300
 
     private func readDeckState(side: DeckSide, prev: DeckState) -> DeckState {
         // M11d.6 round 5 — lock-free FFI snapshot. The position
@@ -5724,8 +5772,28 @@ final class WaveformAppModel: ObservableObject {
 
     /// Per-deck key-lock engine selection (which stretch engine, or off).
     /// `resampler` (the default) means key lock disabled — matching the engine.
-    @Published var keyLockSelectionA: KeyLockSelection = .resampler
-    @Published var keyLockSelectionB: KeyLockSelection = .resampler
+    ///
+    /// Kept across launches, per deck (Daniel, 2026-11-29): a DJ who plays
+    /// with key lock on plays every set with it on, and one who never
+    /// uses it must not find it lit. Persisted under `dub.keyLock.a` /
+    /// `dub.keyLock.b`, and pushed into every freshly started engine,
+    /// whose decks come up unlocked (`syncKeyLock`).
+    @Published var keyLockSelectionA: KeyLockSelection =
+        UserDefaults.standard.bool(forKey: keyLockKey(.a)) ? .ours : .resampler
+    @Published var keyLockSelectionB: KeyLockSelection =
+        UserDefaults.standard.bool(forKey: keyLockKey(.b)) ? .ours : .resampler
+
+    private static func keyLockKey(_ side: DeckSide) -> String {
+        side == .a ? "dub.keyLock.a" : "dub.keyLock.b"
+    }
+
+    /// Push the kept key-lock choice into a freshly started engine. Called
+    /// wherever the sampler and the siren are re-synced for the same reason.
+    private func syncKeyLock() {
+        for side in [DeckSide.a, .b] {
+            setKeyLockSelection(side: side, keyLockSelection(side), keep: false)
+        }
+    }
 
     func keyLockSelection(_ side: DeckSide) -> KeyLockSelection {
         side == .a ? keyLockSelectionA : keyLockSelectionB
@@ -5735,11 +5803,16 @@ final class WaveformAppModel: ObservableObject {
     /// disables key lock (pitch shifts with rate); `ours` / `rubberBand` enable
     /// it on the chosen backend. The engine crossfades the transition; the
     /// scratch-aware auto-bypass is automatic.
-    func setKeyLockSelection(side: DeckSide, _ selection: KeyLockSelection) {
+    func setKeyLockSelection(side: DeckSide, _ selection: KeyLockSelection, keep: Bool = true) {
         if side == .a {
             keyLockSelectionA = selection
         } else {
             keyLockSelectionB = selection
+        }
+        // Kept when the DJ chooses, not when a fresh engine is told what
+        // was chosen: a launch must not write a setting nobody touched.
+        if keep {
+            UserDefaults.standard.set(selection != .resampler, forKey: Self.keyLockKey(side))
         }
         var deck = state(for: side)
         deck.keyLockOn = selection != .resampler

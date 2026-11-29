@@ -96,9 +96,30 @@ const TRACK_DECAY: f64 = 0.6;
 /// one late snare does not tilt it, short enough to hear a band push.
 const PACE_SECS: f64 = 4.0;
 
-/// Looks kept for the pace: [`PACE_SECS`] at four a second, and room
+/// Seconds of looks the *readout's* tempo is read over. The beats need
+/// the band's push within a bar or two ([`PACE_SECS`]) and can live with
+/// a pace that wanders ±0.4 BPM; a number read to the tenth cannot. Over
+/// twelve seconds the same slope is steady to a tenth, and a fader move
+/// is on the readout in that time — where the tracker's own figure, an
+/// average of its last minute of onsets, takes the minute.
+///
+/// **Known limit: a hand on the record.** A brake at the spindle or a
+/// push on the label moves the beats 20–30 ms and leaves the tempo where
+/// the fader has it, and a line fitted through that step leans for as
+/// long as the step is in it: up to 0.5 BPM, fading over these twelve
+/// seconds (deck A, nudged into a mix on the first set, read 128.6–129.6
+/// at a steady 129.2). Two cures were tried and did not hold the tenth:
+/// the median of short stretches' slopes (±0.15 BPM of its own on a
+/// steady record), and taking the step out look by look (the follower
+/// spreads a step over a second, under any threshold a look can use).
+const READOUT_SECS: f64 = 12.0;
+
+/// The fewest looks the readout's tempo is read from — six seconds' worth.
+const READOUT_MIN_LOOKS: usize = 24;
+
+/// Looks kept for the pace: [`READOUT_SECS`] at four a second, and room
 /// for a faster caller.
-const TRAIL: usize = 32;
+const TRAIL: usize = 64;
 
 /// The fewest looks a pace is read from — two seconds' worth.
 const PACE_MIN_LOOKS: usize = 8;
@@ -132,7 +153,7 @@ const MAX_SLIP: f64 = 0.04;
 /// landed over the last [`PACE_SECS`] — read off the looks, never fed
 /// back into the folds, so it cannot ring — and the beats are carried
 /// and forecast at the period it implies.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct BeatFollower {
     /// The newest beat at the last look, in the caller's seconds.
     beat: Option<f64>,
@@ -141,6 +162,9 @@ pub struct BeatFollower {
     /// How far the beats drift against `period`, seconds per second:
     /// they arrive every `period × (1 + slip)`.
     slip: f64,
+    /// The same drift read over [`READOUT_SECS`], once there are enough
+    /// looks for it.
+    steady_slip: Option<f64>,
     /// When the onsets last had a phase.
     phased_at: f64,
     /// Another phase winning, as one of its beats, and since when.
@@ -163,6 +187,28 @@ pub struct FollowedBeats {
     /// The period the beats are arriving at: the given one, as the
     /// record's own pace has it.
     pub period_secs: f64,
+    /// The same read over the last [`READOUT_SECS`] rather than the last
+    /// few: steadier by the tenth of a BPM a readout shows, slower by
+    /// the seconds a forecast cannot wait. `None` until the beat has
+    /// been followed that long.
+    pub steady_period_secs: Option<f64>,
+}
+
+impl Default for BeatFollower {
+    fn default() -> Self {
+        Self {
+            beat: None,
+            period: 0.0,
+            slip: 0.0,
+            steady_slip: None,
+            phased_at: 0.0,
+            challenger: None,
+            lost_since: None,
+            trail: [(0.0, 0.0); TRAIL],
+            trail_len: 0,
+            trail_next: 0,
+        }
+    }
 }
 
 impl BeatFollower {
@@ -192,7 +238,7 @@ impl BeatFollower {
         if self.beat.is_some() && (period_secs / self.period - 1.0).abs() > RETEMPO {
             self.reset();
         }
-        self.period = period_secs;
+        self.retempo(period_secs);
         let Some(fold) = Fold::of(odf, hop_secs, period_secs) else {
             self.reset();
             return None;
@@ -248,11 +294,45 @@ impl BeatFollower {
         self.newest(now)
     }
 
+    /// Take a new figure for the tempo without moving the beats. The
+    /// tracker follows a record a tenth of a BPM at a time; the beats are
+    /// where they were and arrive as they did, so the pace stays and the
+    /// slip is what changes — and the trail, which is kept in the old
+    /// period's terms, is put into the new one's: brought back beside
+    /// the beat itself (it sits whole old periods away, and those are not
+    /// whole new ones), then tilted to the new slip, pivoting on its
+    /// newest look.
+    fn retempo(&mut self, period_secs: f64) {
+        let Some(beat) = self.beat else {
+            self.period = period_secs;
+            return;
+        };
+        #[allow(clippy::float_cmp)]
+        if self.trail_len == 0 || period_secs == self.period {
+            self.period = period_secs;
+            return;
+        }
+        let slip = (self.pace() / period_secs - 1.0).clamp(-MAX_SLIP, MAX_SLIP);
+        let tilt = slip - self.slip;
+        self.steady_slip = self.steady_slip.map(|steady| {
+            (self.period * (1.0 + steady) / period_secs - 1.0).clamp(-MAX_SLIP, MAX_SLIP)
+        });
+        let (pivot, newest) = self.trail[(self.trail_next + TRAIL - 1) % TRAIL];
+        let back = ((beat - newest) / self.period).round() * self.period;
+        for i in 0..self.trail_len {
+            let entry = &mut self.trail[(self.trail_next + TRAIL - 1 - i) % TRAIL];
+            entry.1 += back + tilt * (entry.0 - pivot);
+        }
+        self.slip = slip;
+        self.period = period_secs;
+    }
+
     fn take(&mut self, beat: f64, now: f64) -> Option<FollowedBeats> {
         self.beat = Some(beat);
         self.challenger = None;
         self.lost_since = None;
         self.trail_len = 0;
+        self.steady_slip = None;
         self.saw(now, beat);
         self.newest(now)
     }
@@ -269,6 +349,7 @@ impl BeatFollower {
         Some(FollowedBeats {
             last_beat_secs: now - (now - beat).rem_euclid(pace),
             period_secs: pace,
+            steady_period_secs: self.steady_slip.map(|slip| self.period * (1.0 + slip)),
         })
     }
 
@@ -288,10 +369,20 @@ impl BeatFollower {
         self.trail_next = (self.trail_next + 1) % TRAIL;
         self.trail_len = (self.trail_len + 1).min(TRAIL);
 
+        if let Some(slip) = self.slope(now, at, PACE_SECS, PACE_MIN_LOOKS) {
+            self.slip = slip;
+        }
+        self.steady_slip = self.slope(now, at, READOUT_SECS, READOUT_MIN_LOOKS);
+    }
+
+    /// The least-squares slope of where the last `secs` of looks saw the
+    /// beat, against `at` — its drift in seconds per second — or `None`
+    /// from fewer than `min_looks` of them.
+    fn slope(&self, now: f64, at: f64, secs: f64, min_looks: usize) -> Option<f64> {
         let (mut n, mut st, mut sx, mut stt, mut stx) = (0usize, 0.0, 0.0, 0.0, 0.0);
         for i in 0..self.trail_len {
             let (when, x) = self.trail[(self.trail_next + TRAIL - 1 - i) % TRAIL];
-            if now - when > PACE_SECS {
+            if now - when > secs {
                 break;
             }
             let t = when - now;
@@ -301,15 +392,114 @@ impl BeatFollower {
             stt += t * t;
             stx += t * (x - at);
         }
-        if n < PACE_MIN_LOOKS {
-            return;
+        if n < min_looks {
+            return None;
         }
         #[allow(clippy::cast_precision_loss)]
         let n = n as f64;
         let spread = n * stt - st * st;
-        if spread > 0.0 {
-            self.slip = ((n * stx - st * sx) / spread).clamp(-MAX_SLIP, MAX_SLIP);
+        (spread > 0.0).then(|| ((n * stx - st * sx) / spread).clamp(-MAX_SLIP, MAX_SLIP))
+    }
+}
+
+/// How long the heard tempo is kept while the beats cannot give one — a
+/// fill, a breakdown, the follower taking another phase and starting its
+/// twelve seconds again — before the readout goes back to the tracker's.
+const HEARD_HOLD_SECS: f64 = 8.0;
+
+/// How far the heard tempo may sit from the tracker's, as a share of it.
+/// A fader ridden faster than the tracker's minute catches up gets this
+/// far; past it one of the two is on another tempo, and the tracker's is
+/// the one that searched for it.
+const HEARD_REACH: f64 = 0.06;
+
+/// The fewest seconds between two looks for the heard tempo: the
+/// spacing the follower's own trail keeps ([`PACE_SPACING_SECS`]), so
+/// every look is one it can use.
+const HEARD_LOOK_SECS: f64 = PACE_SPACING_SECS;
+
+/// A live record's tempo as its beats arrive: what a THRU deck's BPM
+/// readout shows.
+///
+/// The tracker's tempo is a search over its last minute of onsets. That
+/// is what makes it sure of *which* tempo — and slow to move: a record
+/// taken from 128 to 131 on the fader read 128.5 eleven seconds later and
+/// 129.3 after half a minute. Where the beats land says the same thing
+/// sooner and finer: a [`BeatFollower`] given the tracker's tempo reads
+/// how far the beats run ahead of it or behind over the last
+/// [`READOUT_SECS`], steady to a few hundredths of a BPM on a record
+/// nobody is touching (129.20–129.24 for four minutes of the first set's
+/// deck B) and on the new tempo within those twelve seconds (130.94 for
+/// the 131).
+///
+/// It is its own follower, always given the tracker's tempo — not the
+/// one the strip's beats are drawn by, which is given whatever the DJ
+/// tapped or doubled, and soon this readout itself.
+#[derive(Debug, Clone, Default)]
+pub struct HeardTempo {
+    follower: BeatFollower,
+    /// The last tempo heard, and when (the newest onset's seconds).
+    heard: Option<(f64, f64)>,
+    looked_at: Option<f64>,
+}
+
+impl HeardTempo {
+    /// Nothing heard yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forget it: a new record, another input, the tracker searching.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Look at the onsets (as for [`BeatFollower::update`]) with the
+    /// tracker at `tracker_bpm`, and answer the tempo the beats have
+    /// arrived at — `None` until they have been followed long enough, and
+    /// again once they have been lost for [`HEARD_HOLD_SECS`]. Asked more
+    /// often than five times a second it answers what it last did.
+    pub fn look(
+        &mut self,
+        odf: &[f32],
+        start_secs: f64,
+        hop_secs: f64,
+        tracker_bpm: f64,
+    ) -> Option<f64> {
+        if !(tracker_bpm.is_finite() && tracker_bpm > 20.0) {
+            self.reset();
+            return None;
         }
+        #[allow(clippy::cast_precision_loss)]
+        let now = start_secs + odf.len() as f64 * hop_secs;
+        if self.looked_at.is_some_and(|at| now < at) {
+            self.reset();
+        }
+        let fresh = |heard: Option<(f64, f64)>| {
+            heard
+                .filter(|(bpm, at)| {
+                    now - at <= HEARD_HOLD_SECS && (bpm / tracker_bpm - 1.0).abs() <= HEARD_REACH
+                })
+                .map(|(bpm, _)| bpm)
+        };
+        if self.looked_at.is_none_or(|at| now - at >= HEARD_LOOK_SECS) {
+            self.looked_at = Some(now);
+            // The onsets are folded at the tempo last heard, where there
+            // is one: folded at the tracker's, a record 2 % on from it
+            // smears a sixth of a second across the window and the beat
+            // is lost. What is heard does not depend on the tempo given —
+            // it is where the beats landed — so nothing feeds back.
+            let given = fresh(self.heard).unwrap_or(tracker_bpm);
+            let steady = self
+                .follower
+                .update(odf, start_secs, hop_secs, 60.0 / given)
+                .and_then(|beats| beats.steady_period_secs);
+            if let Some(period) = steady {
+                self.heard = Some((60.0 / period, now));
+            }
+        }
+        fresh(self.heard)
     }
 }
 
@@ -786,6 +976,199 @@ mod tests {
             worst_ahead * 1000.0,
             worst_given * 1000.0
         );
+    }
+
+    /// The tempo it is given moves, a tenth of a BPM at a time and now
+    /// and then a whole one: the tracker follows a record's pitch rides
+    /// and a band's drift (2026-11-29). The beats are where they were
+    /// and arrive as they did; only the figure changed. Carried over on
+    /// the old period's terms, the soul sampler's forecast jumped 123 ms
+    /// when its tempo went from 113.1 to 114.2.
+    #[test]
+    fn a_tempo_that_moves_under_it_does_not_move_the_beats() {
+        let played = 0.49;
+        let odf = clicks(played, 0.1, 60.0);
+        let mut follower = BeatFollower::new();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (window, step, mut len) = (
+            (PHASE_WINDOW_SECS / HOP).ceil() as usize + 1,
+            (0.25 / HOP).round() as usize,
+            (10.0 / HOP) as usize,
+        );
+        let mut last: Option<FollowedBeats> = None;
+        let mut worst = 0.0_f64;
+        while len <= odf.len() {
+            let start = len - window;
+            #[allow(clippy::cast_precision_loss)]
+            let (start_secs, now) = (start as f64 * HOP, (len - 1) as f64 * HOP);
+            // 120 BPM at first, a jump of 1.1 %, then tenths either way.
+            let given = match now {
+                t if t < 25.0 => 0.5,
+                t if t < 32.0 => 0.4945,
+                t if t < 36.0 => 0.4941,
+                t if t < 40.0 => 0.4949,
+                t if t < 48.0 => 0.4925,
+                _ => 0.4905,
+            };
+            let b = follower
+                .update(&odf[start..len], start_secs, HOP, given)
+                .expect("a beat");
+            if let (true, Some(was)) = (now > 18.0, last) {
+                let n = ((b.last_beat_secs - was.last_beat_secs) / was.period_secs).round();
+                let moved = (b.last_beat_secs - (was.last_beat_secs + n * was.period_secs)).abs();
+                worst = worst.max(moved);
+                let k = ((b.last_beat_secs - 0.1) / played).round();
+                let off = (b.last_beat_secs - (0.1 + k * played)).abs();
+                assert!(
+                    off < HOP * 2.0,
+                    "at {now:.1} s the beat is {:.1} ms off the click",
+                    off * 1000.0
+                );
+            }
+            last = Some(b);
+            len += step;
+        }
+        assert!(worst < 0.008, "the forecast moved {:.1} ms", worst * 1000.0);
+    }
+
+    /// Drive a [`HeardTempo`] over `odf` from `from` seconds on, the
+    /// tracker's figure given by `tracker(now)`, a look every `every`
+    /// seconds: `(now, heard)` for each.
+    fn hear(
+        odf: &[f32],
+        from: f64,
+        every: f64,
+        tracker: impl Fn(f64) -> f64,
+    ) -> Vec<(f64, Option<f64>)> {
+        let mut heard = HeardTempo::new();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let (window, step, mut len) = (
+            (PHASE_WINDOW_SECS / HOP).ceil() as usize + 1,
+            ((every / HOP).round() as usize).max(1),
+            (from / HOP) as usize,
+        );
+        let mut out = Vec::new();
+        while len <= odf.len() {
+            let start = len - window;
+            #[allow(clippy::cast_precision_loss)]
+            let (start_secs, now) = (start as f64 * HOP, len as f64 * HOP);
+            out.push((
+                now,
+                heard.look(&odf[start..len], start_secs, HOP, tracker(now)),
+            ));
+            len += step;
+        }
+        out
+    }
+
+    /// A hit at `t` as music's onsets have it: its energy shared between
+    /// the two hops it falls between, so where it fell is still there to
+    /// read. (A click put on the nearest whole hop wobbles ±5 ms beat to
+    /// beat, which no record does.)
+    fn hit(odf: &mut [f32], t: f64) {
+        let at = t / HOP;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let i = at.floor() as usize;
+        #[allow(clippy::cast_possible_truncation)]
+        let frac = (at - at.floor()) as f32;
+        if i + 1 < odf.len() {
+            odf[i] += 1.0 - frac;
+            odf[i + 1] += frac;
+        }
+    }
+
+    /// Hits every `period_secs` from 0.1 s on.
+    fn hits(period_secs: f64, secs: f64) -> Vec<f32> {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let mut odf = vec![0.05f32; (secs / HOP) as usize];
+        let mut t = 0.1;
+        while t < secs {
+            hit(&mut odf, t);
+            t += period_secs;
+        }
+        odf
+    }
+
+    /// Hits at 128 BPM for `first` seconds, then at `then_bpm`.
+    fn clicks_that_change(first: f64, then_bpm: f64, secs: f64) -> Vec<f32> {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let mut odf = vec![0.05f32; (secs / HOP) as usize];
+        let mut t = 0.1;
+        while t < secs {
+            hit(&mut odf, t);
+            t += 60.0 / if t < first { 128.0 } else { then_bpm };
+        }
+        odf
+    }
+
+    /// A record nobody touches reads its tempo to the tenth, whatever
+    /// the tracker's figure is within a couple of percent of it.
+    #[test]
+    fn a_steady_record_is_heard_to_the_tenth() {
+        let odf = hits(60.0 / 129.22, 60.0);
+        for tracker in [129.1, 129.8, 127.5] {
+            let looks = hear(&odf, 10.0, 0.25, |_| tracker);
+            assert!(
+                looks[..20].iter().all(|(_, h)| h.is_none()),
+                "heard too soon"
+            );
+            let late: Vec<f64> = looks
+                .iter()
+                .filter(|(t, _)| *t > 24.0)
+                .filter_map(|(_, h)| *h)
+                .collect();
+            assert!(late.len() > 100, "the tracker at {tracker}: nothing heard");
+            for bpm in late {
+                assert!(
+                    (bpm - 129.22).abs() < 0.1,
+                    "tracker {tracker}: heard {bpm:.2}"
+                );
+            }
+        }
+    }
+
+    /// The fader moved: the heard tempo is on the new one within its
+    /// twelve seconds, with the tracker still showing the old.
+    #[test]
+    fn a_fader_move_is_heard_in_twelve_seconds() {
+        for then in [128.6, 131.0, 126.2] {
+            let odf = clicks_that_change(40.0, then, 80.0);
+            let looks = hear(&odf, 10.0, 0.25, |_| 128.0);
+            for (now, heard) in looks {
+                let Some(bpm) = heard else { continue };
+                if (25.0..40.0).contains(&now) {
+                    assert!((bpm - 128.0).abs() < 0.1, "at {now:.1} s heard {bpm:.2}");
+                }
+                if now > 53.0 {
+                    assert!(
+                        (bpm - then).abs() < 0.2,
+                        "{then}: at {now:.1} s heard {bpm:.2}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Asked every frame it answers as it does four times a second, and
+    /// the beats going away is nothing heard — after the hold.
+    #[test]
+    fn the_heard_tempo_holds_through_a_gap_and_then_lets_go() {
+        let mut odf = hits(60.0 / 128.0, 30.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        odf.extend(std::iter::repeat_n(0.05f32, (30.0 / HOP) as usize));
+        let looks = hear(&odf, 10.0, 1.0 / 60.0, |_| 128.0);
+        let at = |t: f64| {
+            looks
+                .iter()
+                .find(|(now, _)| *now >= t)
+                .and_then(|(_, h)| *h)
+        };
+        assert!(at(29.0).is_some_and(|b| (b - 128.0).abs() < 0.1));
+        assert!(
+            at(34.0).is_some_and(|b| (b - 128.0).abs() < 0.2),
+            "dropped at once"
+        );
+        assert!(at(50.0).is_none(), "still heard 20 s into silence");
     }
 
     /// Asked at every new onset instead of four times a second, the

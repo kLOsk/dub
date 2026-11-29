@@ -1027,13 +1027,21 @@ pub fn replay_thru_tempo(mono: &[f32], rate: u32, every: f64) -> Result<Vec<Temp
     Ok(looks)
 }
 
+/// One second of [`raw_thru_estimates`]: when, the estimator's reading,
+/// the tracker's state, and the tempo the readout shows for it — the one
+/// the beats arrive at ([`dub_bpm::HeardTempo`]) where there is one.
+pub type RawThruLook = (
+    f64,
+    dub_bpm::BpmEstimate,
+    dub_bpm::TrackerState,
+    Option<f64>,
+);
+
 /// The estimator's own reading after each analysis (once a second of
-/// audio), and the tracker state it led to: why a deck shows what it does.
-/// Synchronous, without the needle-up watch — start it inside the music.
-pub fn raw_thru_estimates(
-    mono: &[f32],
-    rate: u32,
-) -> Result<Vec<(f64, dub_bpm::BpmEstimate, dub_bpm::TrackerState)>> {
+/// audio), the tracker state it led to and the tempo heard in the beats:
+/// why a deck shows what it does. Synchronous, without the needle-up
+/// watch — start it inside the music.
+pub fn raw_thru_estimates(mono: &[f32], rate: u32) -> Result<Vec<RawThruLook>> {
     let mut tracker = dub_bpm::BpmTracker::new(dub_bpm::TrackerConfig {
         sample_rate: rate,
         channels: 1,
@@ -1042,15 +1050,39 @@ pub fn raw_thru_estimates(
     })
     .map_err(|e| anyhow!("tracker: {e:?}"))?;
     tracker.set_odf_window_secs(Some(dub_bpm::LiveStreamConfig::default().odf_window_secs));
+    // The onsets the app's THRU waveform computes, looked at as the app
+    // looks: the last eight seconds, five times a second while locked.
+    let mut onsets = dub_peaks::OnsetDecimator::new(rate);
+    let hop = onsets.samples_per_chunk() as f64 / f64::from(rate);
+    let window = (dub_bpm::PHASE_WINDOW_SECS / hop).ceil() as usize + 1;
+    let mut flux = Vec::new();
+    let mut heard = dub_bpm::HeardTempo::new();
+    let mut heard_bpm = None;
+    let look_every = (rate as usize / 5).max(1);
+    let mut next_look = look_every;
     let mut out = Vec::new();
     let (mut seen, mut fed) = (0usize, 0usize);
     for block in mono.chunks(512) {
         let _ = tracker.process(block);
+        onsets.feed(block, |c| flux.push(c.flux));
         fed += block.len();
+        if fed >= next_look {
+            next_look += look_every;
+            heard_bpm = match tracker.state() {
+                dub_bpm::TrackerState::Locked { bpm } => {
+                    let start = flux.len().saturating_sub(window);
+                    heard.look(&flux[start..], (start as f64 + 1.0) * hop, hop, bpm)
+                }
+                _ => {
+                    heard.reset();
+                    None
+                }
+            };
+        }
         if fed / rate as usize > seen {
             seen = fed / rate as usize;
             if let Some(e) = tracker.last_estimate() {
-                out.push((fed as f64 / f64::from(rate), e, tracker.state()));
+                out.push((fed as f64 / f64::from(rate), e, tracker.state(), heard_bpm));
             }
         }
     }
@@ -1102,13 +1134,18 @@ pub fn run_thru_tempo(args: &[String]) -> Result<()> {
         rec.frames()
     };
     if raw {
-        for (t, e, state) in raw_thru_estimates(&rec.mono[a..b.max(a)], rec.rate as u32)? {
+        for (t, e, state, heard) in raw_thru_estimates(&rec.mono[a..b.max(a)], rec.rate as u32)? {
             println!(
-                "{:7.2} s  estimate {:6.1} confidence {:.3}  → {}",
+                "{:7.2} s  estimate {:6.1} confidence {:.3}  → {}  → shown {}",
                 from + t,
                 e.bpm,
                 e.confidence,
-                describe_tempo(state)
+                describe_tempo(state),
+                match (heard, state.bpm()) {
+                    (Some(bpm), _) => format!("{bpm:.1} (heard {bpm:.2})"),
+                    (None, Some(bpm)) => format!("{bpm:.1}"),
+                    (None, None) => "—".to_string(),
+                }
             );
         }
         return Ok(());

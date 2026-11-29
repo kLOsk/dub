@@ -90,7 +90,7 @@ pub use offline::{
     analyze_bpm, analyze_bpm_in_octave, analyze_bpm_with_profile, analyze_bpm_with_range,
     AnalysisError,
 };
-pub use phase::{latest_beat, BeatFollower, FollowedBeats, PHASE_WINDOW_SECS};
+pub use phase::{latest_beat, BeatFollower, FollowedBeats, HeardTempo, PHASE_WINDOW_SECS};
 pub use pulse::band_pulse;
 pub use stream::{BpmStream, LiveStreamConfig, StreamSnapshot};
 pub use tracker::{BpmTracker, TrackerConfig, TrackerError};

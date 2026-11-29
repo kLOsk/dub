@@ -21,8 +21,11 @@
 //! that wobble unfiltered would mean the BPM number on screen flickers
 //! at every analysis pass — visually distracting and useless for
 //! beat-matching. The state machine smooths that out: the *value*
-//! shown in `Locked` is the agreed-upon estimate, not the moment-to-
-//! moment one, and the transition out of `Locked` only happens when
+//! shown in `Locked` is the median of the last few estimates that
+//! agree with the lock — it follows a pitch ride and the music's own
+//! drift, a tenth at a time, and not a stray reading (until 2026-11-29
+//! it kept the value it locked at, and two records matched by ear read
+//! 129.8 and 126.9) — and the transition out of `Locked` only happens when
 //! the underlying estimate has either degraded (confidence drop) or
 //! genuinely changed: a different tempo, *held* for
 //! [`REJECT_CONSECUTIVE`] updates in a row. One stray estimate used to
@@ -92,6 +95,11 @@ pub const LOCK_TOLERANCE_BPM: f64 = 1.5;
 /// (typically ≥ 4 BPM in DJ practice) does.
 pub const REJECT_TOLERANCE_BPM: f64 = 4.0;
 
+/// Readings the followed tempo is the middle one of, once locked. Five
+/// (five seconds on a THRU deck): a reading or two out of line never
+/// moves it, and a pitch ride shows three readings after it began.
+pub const FOLLOW_WINDOW: usize = 5;
+
 /// Consecutive updates a new tempo must hold — each within
 /// [`LOCK_TOLERANCE_BPM`] of the one before — before it replaces a lock.
 /// At a THRU deck's one analysis a second that is six seconds of a
@@ -132,9 +140,10 @@ pub const LOST_LOCKED_CONSECUTIVE: u32 = 12;
 
 /// Externally-visible tracker state. The `bpm` payload is the
 /// algorithm's best estimate at the moment of transition; for
-/// `Locked` it stays stable until the state changes again (we don't
-/// keep mutating it on every subsequent confirming update — that
-/// would defeat the purpose of locking).
+/// `Locked` it then follows the readings that confirm the lock — the
+/// median of the last [`FOLLOW_WINDOW`] — so a record ridden on the
+/// pitch fader reads its tempo as it is, to the tenth, while a stray
+/// reading moves nothing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrackerState {
     /// No usable tempo estimate. Default at construction; returned
@@ -146,11 +155,11 @@ pub enum TrackerState {
         /// Most recent BPM estimate; will fluctuate update-to-update.
         bpm: f64,
     },
-    /// Confirmed tempo. UI may render as a solid number. Held
-    /// stable across confirming updates.
+    /// Confirmed tempo. UI may render as a solid number. Follows the
+    /// confirming updates.
     Locked {
-        /// The BPM value at the moment of locking. Not mutated by
-        /// subsequent confirming updates.
+        /// The tempo now: the median of the last [`FOLLOW_WINDOW`]
+        /// readings that confirmed the lock.
         bpm: f64,
     },
 }
@@ -205,6 +214,11 @@ pub struct ConfidenceTracker {
     /// While locked: a different tempo the estimates keep landing on,
     /// and for how many updates in a row. See [`REJECT_CONSECUTIVE`].
     challenger: Option<(f64, u32)>,
+    /// While locked: the last [`FOLLOW_WINDOW`] readings that confirmed
+    /// the lock, and where the next goes. The lock's tempo is their
+    /// median.
+    confirming: [f64; FOLLOW_WINDOW],
+    confirming_at: usize,
 }
 
 impl Default for ConfidenceTracker {
@@ -222,6 +236,8 @@ impl ConfidenceTracker {
             lock_streak: 0,
             lost_streak: 0,
             challenger: None,
+            confirming: [0.0; FOLLOW_WINDOW],
+            confirming_at: 0,
         }
     }
 
@@ -296,6 +312,8 @@ impl ConfidenceTracker {
                     self.lock_streak = self.lock_streak.saturating_add(1);
                     if estimate.confidence >= LOCK_THRESHOLD && self.lock_streak >= LOCK_CONSECUTIVE
                     {
+                        self.confirming = [current; FOLLOW_WINDOW];
+                        self.confirming_at = 0;
                         TrackerState::Locked { bpm: current }
                     } else {
                         // Update the tentative payload with the new
@@ -323,11 +341,21 @@ impl ConfidenceTracker {
 
                 let drift = (estimate.bpm - current).abs();
                 if drift <= REJECT_TOLERANCE_BPM {
-                    // The lock is confirmed; any challenge is over. We do
-                    // NOT update `current` here — see the doc on
-                    // TrackerState::Locked.
+                    // The lock is confirmed; any challenge is over. And
+                    // the reading says where the tempo is now: a record
+                    // ridden on the pitch fader moves a tenth at a time,
+                    // well inside this band, and a lock that kept its
+                    // first value showed two matched records 3 BPM apart
+                    // (see `FOLLOW_WINDOW`). The median of the last few
+                    // is what the estimator's wobble does not move.
                     self.challenger = None;
-                    return TrackerState::Locked { bpm: current };
+                    self.confirming[self.confirming_at] = estimate.bpm;
+                    self.confirming_at = (self.confirming_at + 1) % FOLLOW_WINDOW;
+                    let mut sorted = self.confirming;
+                    sorted.sort_unstable_by(f64::total_cmp);
+                    return TrackerState::Locked {
+                        bpm: sorted[FOLLOW_WINDOW / 2],
+                    };
                 }
                 // A different tempo: count it while it holds steady.
                 let count = match self.challenger {
@@ -542,6 +570,97 @@ mod tests {
             }
             other => panic!("expected still-Locked, got {other:?}"),
         }
+    }
+
+    /// Lock at `bpm` and return the tracker.
+    fn locked_at(bpm: f64) -> ConfidenceTracker {
+        let mut t = ConfidenceTracker::new();
+        for _ in 0..(LOCK_CONSECUTIVE + 2) {
+            t.update(est(bpm, 0.5));
+        }
+        assert!(t.state().is_locked());
+        t
+    }
+
+    fn shown(t: &ConfidenceTracker) -> f64 {
+        match t.state() {
+            TrackerState::Locked { bpm } => bpm,
+            other => panic!("expected Locked, got {other:?}"),
+        }
+    }
+
+    /// Two records on THRU, matched by ear, read 129.8 and 126.9: what
+    /// each had locked at, minutes before (first set, 2026-11-28). The
+    /// estimates had followed both rides to 129.1; the lock ignored
+    /// anything within 4 BPM of itself. A lock now follows the readings
+    /// that confirm it. These are deck A's, a second apart.
+    #[test]
+    fn a_locked_tempo_follows_a_pitch_ride() {
+        let mut t = locked_at(129.8);
+        let ride = [
+            129.9, 129.7, 129.7, 129.6, 129.6, 129.5, 129.5, 129.3, 129.3, 129.2, 129.2, 129.1,
+        ];
+        for bpm in ride {
+            t.update(est(bpm, 0.6));
+            assert!(
+                (shown(&t) - bpm).abs() <= 0.31,
+                "shows {} with the record at {bpm}",
+                shown(&t)
+            );
+        }
+        for _ in 0..3 {
+            t.update(est(129.1, 0.6));
+        }
+        assert!((shown(&t) - 129.1).abs() < 1e-9, "rests at {}", shown(&t));
+    }
+
+    /// A ride is followed however far it goes — a fader's whole travel is
+    /// 10 BPM at 128 — because each step confirms the lock it moved.
+    #[test]
+    fn a_long_ride_never_drops_the_lock() {
+        let mut t = locked_at(126.8);
+        let mut bpm = 126.8;
+        while bpm < 137.0 {
+            bpm += 0.3;
+            let ev = t.update(est(bpm, 0.6));
+            assert!(
+                !matches!(
+                    ev,
+                    Some(TrackerEvent::StateChanged(TrackerState::Tentative { .. }))
+                ),
+                "the lock dropped at {bpm}"
+            );
+        }
+        assert!((shown(&t) - bpm).abs() < 1.0);
+    }
+
+    /// One reading out of line, still inside the band, is not a ride.
+    #[test]
+    fn a_stray_reading_inside_the_band_does_not_move_the_lock() {
+        let mut t = locked_at(129.1);
+        for stray in [131.6, 127.0, 132.9] {
+            t.update(est(stray, 0.6));
+            assert!((shown(&t) - 129.1).abs() < 1e-9, "moved to {}", shown(&t));
+            t.update(est(129.1, 0.6));
+            t.update(est(129.1, 0.6));
+            assert!((shown(&t) - 129.1).abs() < 1e-9);
+        }
+    }
+
+    /// Silence, and readings on another tempo altogether, leave the
+    /// followed value where it was.
+    #[test]
+    fn nothing_but_confirming_readings_moves_a_lock() {
+        let mut t = locked_at(129.1);
+        t.update(est(129.3, 0.6));
+        t.update(est(129.3, 0.6));
+        t.update(est(129.3, 0.6));
+        assert!((shown(&t) - 129.3).abs() < 1e-9);
+        for _ in 0..4 {
+            t.update(BpmEstimate::NONE);
+            t.update(est(86.2, 0.7));
+        }
+        assert!((shown(&t) - 129.3).abs() < 1e-9, "moved to {}", shown(&t));
     }
 
     #[test]

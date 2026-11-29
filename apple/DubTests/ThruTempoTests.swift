@@ -53,6 +53,49 @@ final class ThruTempoTests: XCTestCase {
         XCTAssertEqual(deck.thruReadout, ThruTempoReadout(bpm: 174.0, tapped: false, locked: false))
     }
 
+    /// A tap on a record the tracker is reading says which multiple of
+    /// the reading is the beat, not what the tempo is (Daniel,
+    /// 2026-11-29): tapping is never exact, the reading is, and the tap's
+    /// whole use is to put a halved or doubled reading right. The dnb side
+    /// read 116.6, two-thirds of its 175; a tap near 175 picks ×1.5.
+    func testATapPicksTheMultipleOfTheMeasuredTempo() {
+        XCTAssertEqual(WaveformAppModel.thruScale(forTap: 171, heard: 116.6), 1.5)
+        XCTAssertEqual(WaveformAppModel.thruScale(forTap: 64.5, heard: 133.4), 0.5)
+        XCTAssertEqual(WaveformAppModel.thruScale(forTap: 90.1, heard: 133.4) ?? 0, 2.0 / 3.0, accuracy: 1e-9)
+        XCTAssertEqual(WaveformAppModel.thruScale(forTap: 181, heard: 87.2), 2)
+        XCTAssertEqual(WaveformAppModel.thruScale(forTap: 44, heard: 129.2) ?? 0, 1.0 / 3.0, accuracy: 1e-9)
+        XCTAssertEqual(WaveformAppModel.thruScale(forTap: 262, heard: 87.2), 3)
+    }
+
+    /// A tap that agrees with the reading leaves it alone, however
+    /// roughly it was tapped.
+    func testATapNearTheMeasuredTempoKeepsIt() {
+        for tap in [121.0, 126.0, 129.2, 133.0, 137.5] {
+            XCTAssertEqual(WaveformAppModel.thruScale(forTap: tap, heard: 129.2), 1, "tap \(tap)")
+        }
+    }
+
+    /// A tap nowhere near any multiple is not about a multiple: the
+    /// tracker is on something else, and the tap is taken as tapped.
+    /// So is one whose multiple would leave the range a tempo may have.
+    func testATapFarFromEveryMultipleIsNotAScale() {
+        XCTAssertNil(WaveformAppModel.thruScale(forTap: 105, heard: 129.2))
+        XCTAssertNil(WaveformAppModel.thruScale(forTap: 152, heard: 129.2))
+        XCTAssertNil(WaveformAppModel.thruScale(forTap: 310, heard: 152))
+    }
+
+    /// With a scale on it the readout is still the measured tempo, times
+    /// the scale — and moves when the measured one does.
+    func testAScaledReadoutFollowsTheMeasuredTempo() {
+        var deck = thruDeck()
+        deck.thruLocked = true
+        deck.thruBpm = 116.6
+        deck.thruScale = DeckState.ThruScale(factor: 1.5, recordSeq: 0)
+        XCTAssertEqual(deck.thruReadout?.tempo ?? 0, 174.9, accuracy: 0.001)
+        deck.thruBpm = 117.2
+        XCTAssertEqual(deck.thruReadout?.tempo ?? 0, 175.8, accuracy: 0.001)
+    }
+
     /// Four taps half a second apart are 120.
     func testFourTapsMakeATempo() {
         XCTAssertEqual(FxRackControls.tappedBpm([0, 0.5, 1.0, 1.5]) ?? 0, 120, accuracy: 0.01)

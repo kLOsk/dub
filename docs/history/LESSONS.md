@@ -252,6 +252,21 @@
 
 ## BPM / beat grid
 
+- **A tempo search is sure and slow; where the beats land is fast and
+  fine. Show the second, anchored on the first (2026-11-29).** The live
+  tracker's autocorrelation over a minute of onsets decides *which*
+  tempo and should keep deciding it, but it answers a fader move with
+  the minute's average (128 → 131 read 128.5 after 11 s). A beat
+  follower's phase trail gives the same tempo from a slope: ±0.05 BPM
+  over 12 s. Two things bit on the way: a follower's state is in the
+  terms of the period it was given, so a moving period needs the trail
+  re-expressed (shift back beside the beat, then tilt) or the beats jump;
+  and a follower folded at a tempo 2 % off loses its beat, so fold at
+  the tempo last heard — which feeds nothing back, because what is heard
+  is where the beats landed, not what was given. Test onsets must carry
+  sub-hop timing (energy shared between two hops): clicks on whole hops
+  wobble ±5 ms a beat, which no record does.
+
 - **Which octave a tempo is counted in is not in the audio — so don't guess
   it, take it from outside.** 70 or 140, 87 or 174: both repeat in the audio
   and no threshold separates them. For five months a tempo prior over 60–200

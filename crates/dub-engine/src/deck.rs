@@ -1264,6 +1264,16 @@ const KL_MIN_RATE: f64 = 0.10;
 /// Above this |rate| key lock bypasses (extreme varispeed a stretcher
 /// can't track musically; also the resampler is fine there).
 const KL_MAX_RATE: f64 = 2.0;
+/// How far from the record's own speed key lock holds the pitch in full,
+/// as a ratio either way: 0.75–1.33×, past the widest ride a fader makes
+/// with a tune still playing.
+const KL_HOLD_FULL: f64 = 4.0 / 3.0;
+/// And where it has let go altogether: half speed, or double. Between
+/// the two the pitch it plays glides from the record's own to the
+/// platter's, so a platter running down (the motor switched off, a
+/// brake) sounds like a record stopping and not like the stretcher: held
+/// to a tenth of the speed it was a robot's voice (Daniel, 2026-11-29).
+const KL_HOLD_NONE: f64 = 2.0;
 /// `|Δrate|` per block at or below which the deck counts as "settled" this
 /// block (a candidate for engaging — gated further by the settle timer).
 const KL_SLEW_ENGAGE: f64 = 0.05;
@@ -1282,6 +1292,20 @@ const KL_SETTLE_FRAMES: u32 = 2_400;
 /// block-to-block wobble is a small fraction of a frame; anything this big is
 /// a discontinuity (needle drop, a stuck decoder recovering) and re-primes.
 const KL_MAX_REPIN_FRAMES: f64 = 256.0;
+
+/// The pitch a key-locked deck plays at, as a ratio of the record's own,
+/// with the platter at `rate`: 1 within a fader's reach
+/// ([`KL_HOLD_FULL`]), the platter's from [`KL_HOLD_NONE`] out, and a
+/// glide in the octave's terms between.
+fn key_lock_pitch(rate: f64) -> f64 {
+    if !(rate.is_finite() && rate > 0.0) {
+        return 1.0;
+    }
+    let away = rate.ln().abs();
+    let (full, none) = (KL_HOLD_FULL.ln(), KL_HOLD_NONE.ln());
+    let held = ((none - away) / (none - full)).clamp(0.0, 1.0);
+    rate.powf(1.0 - held)
+}
 
 /// Per-deck resident key-lock stretcher, preallocated off-RT.
 struct DeckStretchers {
@@ -1743,7 +1767,12 @@ impl Deck {
         // Steadying engages the stretcher whatever the key-lock backend
         // says: that setting is about holding pitch, and with it off the
         // pitch is simply left to the platter.
-        let base_ok = ((self.key_lock_enabled && backend_ok) || self.steadying.is_some())
+        // Key lock has something to hold only where it holds at all.
+        let holds = self.key_lock_enabled
+            && backend_ok
+            && self.rate > 1.0 / KL_HOLD_NONE
+            && self.rate < KL_HOLD_NONE;
+        let base_ok = (holds || self.steadying.is_some())
             && self.playing
             && self.rate.is_finite()
             && self.rate > KL_MIN_RATE
@@ -2113,7 +2142,10 @@ impl Deck {
         let holds_pitch = self.key_lock_enabled
             && matches!(self.stretch_backend, dub_stretch::StretchBackend::DubOwn);
         let (engaged_feed, engaged_tempo) = if holds_pitch {
-            (feed_increment, self.rate * steady_factor)
+            // The record is fed at the pitch it is to be heard at, and
+            // the stretcher makes up the rest of the platter's speed.
+            let pitch = key_lock_pitch(self.rate);
+            (feed_increment * pitch, self.rate / pitch * steady_factor)
         } else {
             (new_increment, steady_factor)
         };
@@ -3558,6 +3590,82 @@ mod tests {
             f_off > 455.0,
             "resampler-only should shift to ~466 Hz, got {f_off}"
         );
+    }
+
+    /// The pitch a key-locked deck plays a 440 Hz record at.
+    fn kl_pitch_at(rate: f64) -> f32 {
+        let mut deck = test_deck();
+        deck.set_source(kl_sine_track(440.0, 48_000 * 12));
+        deck.set_playing(true);
+        deck.set_stretch_backend(dub_stretch::StretchBackend::DubOwn);
+        deck.set_key_lock(true);
+        deck.set_rate(rate);
+        deck.quiesce_declick_for_test();
+        kl_fundamental(&kl_render(&mut deck, 300, 256), 12_000)
+    }
+
+    /// Key lock holds the pitch a fader set, not a platter that is
+    /// stopping. With the motor switched off the record ran down to a
+    /// tenth of its speed with the stretcher still holding 440 Hz — a
+    /// robot's voice (Daniel, 2026-11-29). Past a fader's reach the hold
+    /// lets go by degrees, and from half speed down (or double up) the
+    /// deck plays what the platter does: a record stopping.
+    #[test]
+    fn a_platter_running_down_under_key_lock_sounds_like_a_record_stopping() {
+        for rate in [0.78, 0.92, 1.08, 1.3] {
+            let hz = kl_pitch_at(rate);
+            assert!((hz - 440.0).abs() < 12.0, "x{rate}: {hz} Hz, not held");
+        }
+        for rate in [0.2, 0.35, 0.48] {
+            let (hz, record) = (kl_pitch_at(rate), 440.0 * rate as f32);
+            assert!(
+                (hz - record).abs() < 8.0,
+                "x{rate}: {hz} Hz where a slowing record plays {record}"
+            );
+        }
+        // Between, it glides from the one to the other: lower with every
+        // step down, and never a jump.
+        let mut last = 440.0_f32;
+        for rate in [0.74, 0.7, 0.65, 0.6, 0.55, 0.51] {
+            let hz = kl_pitch_at(rate);
+            assert!(
+                hz < last + 3.0 && hz > 440.0 * rate as f32 - 8.0 && last - hz < 75.0,
+                "x{rate}: {hz} Hz after {last}"
+            );
+            last = hz;
+        }
+        assert!(last < 250.0, "still held at half speed: {last} Hz");
+    }
+
+    /// The run-down itself, motor off: three seconds from playing speed
+    /// to a fifth of it. The pitch falls all the way, and nothing clicks
+    /// where the stretcher hands over to the platter.
+    #[test]
+    fn a_run_down_under_key_lock_hands_over_without_a_click() {
+        let mut deck = test_deck();
+        deck.set_source(kl_sine_track(440.0, 48_000 * 12));
+        deck.set_playing(true);
+        deck.set_stretch_backend(dub_stretch::StretchBackend::DubOwn);
+        deck.set_key_lock(true);
+        deck.set_rate(1.0);
+        deck.quiesce_declick_for_test();
+        let mut all = kl_render(&mut deck, 200, 256);
+        let blocks = 3 * 48_000 / 256;
+        for b in 0..blocks {
+            deck.set_rate(1.0 - 0.8 * (b as f64 + 1.0) / blocks as f64);
+            all.extend(kl_render(&mut deck, 1, 256));
+        }
+        all.extend(kl_render(&mut deck, 100, 256));
+        // A 440 Hz sine at half scale moves 0.029 a sample at most.
+        let steepest = all
+            .chunks_exact(2)
+            .zip(all.chunks_exact(2).skip(1))
+            .map(|(a, b)| (b[0] - a[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(steepest < 0.06, "a step of {steepest} in the run-down");
+        let tail = &all[all.len() - 2 * 20_000..];
+        let hz = kl_fundamental(tail, 0);
+        assert!((hz - 88.0).abs() < 8.0, "ran down to {hz} Hz, not 88");
     }
 
     /// Drive a deck the way the timecode path does: every block, the

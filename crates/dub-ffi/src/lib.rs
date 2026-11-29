@@ -820,6 +820,8 @@ pub struct DubEngine {
     /// Each deck's THRU beat follower, behind its own lock: the waveform
     /// asks a few times a second, off the audio thread.
     thru_follow: [Mutex<ThruFollow>; 2],
+    /// Each deck's heard tempo — see [`ThruHeard`].
+    thru_heard: [Mutex<ThruHeard>; 2],
     /// Routing the DJ set for an interface Dub has no map for, by device
     /// name (Preferences ▸ Audio). Wins over the registry in
     /// [`Self::performance_routing_for`] and at every start.
@@ -1506,6 +1508,7 @@ impl DubEngine {
                 Arc::new(DeckSharedState::new()),
             ]),
             thru_follow: [Mutex::default(), Mutex::default()],
+            thru_heard: [Mutex::default(), Mutex::default()],
             routing_overrides: Mutex::default(),
         })
     }
@@ -3853,6 +3856,13 @@ impl DubEngine {
             TrackerState::Locked { bpm } => (bpm, true),
         };
         let sr = f64::from(running.sample_rate.max(1));
+        let live = match peak_source_for(running, deck_idx) {
+            Some(PeakSource::Live {
+                stream,
+                sample_rate,
+            }) => Some((stream.onset_len(), *sample_rate)),
+            _ => None,
+        };
         #[allow(clippy::cast_precision_loss)]
         let (record_secs, record_start_secs) =
             snap.record_start_frame.map_or((-1.0, -1.0), |start| {
@@ -3861,6 +3871,15 @@ impl DubEngine {
                     start as f64 / sr,
                 )
             });
+        drop(state);
+        // Locked, the readout is the tempo the beats are arriving at
+        // where they can be followed, and the tracker's own otherwise.
+        let bpm = live
+            .filter(|_| locked)
+            .and_then(|(onsets, sample_rate)| {
+                self.thru_heard_bpm(idx, deck_idx, bpm, snap.record_seq, onsets, sample_rate)
+            })
+            .unwrap_or(bpm);
         ThruTempo {
             active: true,
             bpm,
@@ -5236,7 +5255,10 @@ pub struct SamplerSlotTelemetry {
 pub struct ThruTempo {
     /// A tracker is running: the deck is on THRU with an input.
     pub active: bool,
-    /// The tempo, `0.0` while searching.
+    /// The tempo, `0.0` while searching. Locked, it is the tempo the
+    /// record's beats have arrived at over the last twelve seconds where
+    /// they can be followed (a pitch ride shows in that time, to the
+    /// tenth), and the tracker's own figure where they cannot.
     pub bpm: f64,
     /// Confirmed (solid) rather than tentative.
     pub locked: bool,
@@ -5303,6 +5325,85 @@ struct ThruFollow {
     bpm: f64,
     answer: Option<ThruBeatPhase>,
 }
+
+impl DubEngine {
+    /// The tempo a THRU deck's beats have arrived at over the last twelve
+    /// seconds ([`dub_bpm::HeardTempo`]), with its tracker locked at
+    /// `tracker_bpm` — `None` where the beats cannot be followed. A look
+    /// is taken at most five times a second however often this is asked:
+    /// the onsets are copied (under the engine lock) only for a look.
+    fn thru_heard_bpm(
+        &self,
+        idx: usize,
+        deck_idx: u64,
+        tracker_bpm: f64,
+        record_seq: u32,
+        onsets: usize,
+        sample_rate: u32,
+    ) -> Option<f64> {
+        let generation = self.peaks_generation(deck_idx);
+        let hop_secs = dub_peaks::BAND_SAMPLES_PER_CHUNK as f64 / f64::from(sample_rate.max(1));
+        let slot = self.thru_heard.get(idx)?;
+        {
+            let mut heard = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if heard.generation != generation
+                || heard.record_seq != record_seq
+                || onsets < heard.onsets
+            {
+                *heard = ThruHeard {
+                    generation,
+                    record_seq,
+                    ..ThruHeard::default()
+                };
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let since = (onsets - heard.onsets) as f64 * hop_secs;
+            if heard.onsets > 0 && since < THRU_HEARD_LOOK_SECS {
+                return heard.answer;
+            }
+        }
+        let (start, flux) = {
+            let state = lock_state(&self.state);
+            let running = state.as_running()?;
+            let Some(PeakSource::Live { stream, .. }) = peak_source_for(running, deck_idx) else {
+                return None;
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let window = (dub_bpm::PHASE_WINDOW_SECS / hop_secs).ceil() as usize + 1;
+            let start = onsets.saturating_sub(window);
+            let mut chunks = Vec::with_capacity(window.min(onsets));
+            let _ = stream.buffer().extend_onset_chunks(start, &mut chunks);
+            (start, chunks.iter().map(|c| c.flux).collect::<Vec<f32>>())
+        };
+        let mut heard = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[allow(clippy::cast_precision_loss)]
+        let start_secs = (start as f64 + 1.0) * hop_secs;
+        heard.answer = heard.tempo.look(&flux, start_secs, hop_secs, tracker_bpm);
+        heard.onsets = onsets;
+        heard.answer
+    }
+}
+
+/// One THRU deck's tempo as its beats arrive ([`DubEngine::thru_tempo`]):
+/// the reader, which record and waveform it is reading, and what it last
+/// answered — asked thirty times a second, it looks five.
+#[derive(Debug, Default)]
+struct ThruHeard {
+    tempo: dub_bpm::HeardTempo,
+    generation: u64,
+    record_seq: u32,
+    /// Onsets there were at the last look.
+    onsets: usize,
+    answer: Option<f64>,
+}
+
+/// The fewest seconds of new onsets between two looks for the heard
+/// tempo.
+const THRU_HEARD_LOOK_SECS: f64 = 0.2;
 
 /// Per-deck live telemetry for the Performance deck header: pitch
 /// (deck rate) and timecode signal health. Read lock-free from the

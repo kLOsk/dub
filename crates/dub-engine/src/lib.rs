@@ -237,6 +237,12 @@ const DRIFT_HEAL_HAND_TAU_SECS: f64 = 0.04;
 /// holds what the fader last said.
 const DISPLAY_PITCH_RATES: std::ops::RangeInclusive<f64> = 0.5..=1.5;
 
+/// How far before its start a track loads onto a record that is already
+/// turning: the time a hand takes from the laptop to the platter (Daniel,
+/// 2026-11-29). Silence plays through it and the strip shows the start
+/// coming; a stopped record loads at the start.
+const LOAD_LEAD_SECS: f64 = 2.0;
+
 /// Per-deck output routing for [`Engine::render_routed`].
 ///
 /// Each entry is an `Option<u32>` naming the *first* (0-based) output
@@ -1994,6 +2000,14 @@ impl Engine {
             } else {
                 match intent {
                     timecode::LiftIntent::Locked { rate } => {
+                        #[allow(clippy::cast_precision_loss)]
+                        let (engage_credit_secs, block_secs) =
+                            self.timecode_inputs[idx].as_mut().map_or((0.0, 0.0), |i| {
+                                (
+                                    i.take_engage_credit_secs(),
+                                    i.last_popped_frames() as f64 / f64::from(self.sample_rate),
+                                )
+                            });
                         let deck = &mut self.decks[idx];
                         deck.set_rate(rate);
                         if !deck.is_playing() {
@@ -2023,6 +2037,27 @@ impl Engine {
                             if deck.source().is_some() && !playback_gated {
                                 deck.set_playing(true);
                             }
+                        }
+                        // A start waits for the carrier to turn once
+                        // (`ENGAGE_TRAVEL_SECS`), and what it travelled
+                        // in the quanta before this one is the record's
+                        // motion: the block ends that much further on
+                        // than its own rate takes it. Without it a slow
+                        // draw lost a millisecond at every start, all of
+                        // it one way (`tests/scratch_drift.rs`, B).
+                        let track_sr = deck
+                            .source()
+                            .map(|t| f64::from(t.sample_rate()))
+                            .filter(|sr| *sr > 0.0);
+                        if let (true, Some(track_sr)) = (
+                            engage_credit_secs != 0.0
+                                && deck.is_playing()
+                                && deck.loop_region().is_none(),
+                            track_sr,
+                        ) {
+                            deck.advance_position_frames(
+                                (rate * block_secs + engage_credit_secs) * track_sr,
+                            );
                         }
                     }
                     timecode::LiftIntent::LockedAbsolute {
@@ -2774,6 +2809,25 @@ impl Engine {
                 {
                     self.set_deck_control_mode(idx as usize, mode);
                 }
+                // A record already turning under the needle starts the new
+                // track the moment it lands, with the DJ's hand still on
+                // the laptop: by the time it reaches the platter the
+                // first beat has gone and the record wants winding back.
+                // So there the track loads a little before its start.
+                let turning = self.control_mode.get(idx as usize) == Some(&ControlMode::Timecode)
+                    && !self
+                        .panic_play_states
+                        .get(idx as usize)
+                        .is_some_and(|p| p.engaged)
+                    && self
+                        .timecode_inputs
+                        .get(idx as usize)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|input| input.policy().is_engaged())
+                    && self
+                        .decks
+                        .get(idx as usize)
+                        .is_some_and(|d| d.is_playing() && DISPLAY_PITCH_RATES.contains(&d.rate()));
                 let Some(d) = self.decks.get_mut(idx as usize) else {
                     // Bad idx: bounce the new Arc back through the trash
                     // channel rather than drop here. Symmetric with the
@@ -2781,7 +2835,11 @@ impl Engine {
                     self.send_to_trash(source);
                     return;
                 };
+                let lead_frames = LOAD_LEAD_SECS * f64::from(source.sample_rate());
                 d.swap_source(source);
+                if turning {
+                    d.set_position_frames(-lead_frames);
+                }
                 // Fresh track, fresh groove↔playhead mapping.
                 if let Some(m) = self.tc_drift.get_mut(idx as usize) {
                     m.note_remap();
@@ -6065,6 +6123,83 @@ mod tests {
             "deck advance {advance} should match groove travel {expected} \
              to sub-frame accuracy"
         );
+    }
+
+    /// A track loaded onto a record that is already turning starts two
+    /// seconds before its start: the hand is still on the laptop, and by
+    /// the time it reaches the platter the first beat would be gone and
+    /// the record need winding back (Daniel, 2026-11-29). A stopped
+    /// record, or a deck on its own clock, loads at the start as ever.
+    #[test]
+    fn a_load_onto_a_turning_record_starts_two_seconds_early() {
+        let sr = 48_000.0_f32;
+        let block = 256_usize;
+        let (mut engine, mut tx) = engine_with_tc_deck0(sr, block);
+        let track =
+            || Arc::new(Track::from_interleaved(vec![0.5_f32; 48_000 * 8], 48_000, 2).unwrap());
+        let load = |engine: &mut Engine| {
+            engine.apply_command(Command::DeckLoad {
+                idx: 0,
+                source: track(),
+                gain: 1.0,
+            });
+        };
+        let mut gen = dub_timecode::signal::Generator::new(dub_timecode::Format::SeratoCv02, sr);
+        let mut rt = RealtimeContext::new();
+        let mut buf = vec![0.0_f32; block * 2];
+        let mut sig = vec![0.0_f32; block * 2];
+        let mut turn = |engine: &mut Engine, blocks: usize, rate: f64| {
+            for _ in 0..blocks {
+                if rate == 0.0 {
+                    sig.fill(0.0);
+                } else {
+                    gen.render(&mut sig, rate, 0.5);
+                }
+                assert_eq!(tx.push_slice(&sig), sig.len());
+                engine.render(&mut rt, &mut buf);
+            }
+        };
+
+        // Nothing turning yet: the start.
+        load(&mut engine);
+        assert!(engine.deck(0).position_frames().abs() < 1e-9);
+
+        // The record turning, a tune playing: the next one loads early
+        // and plays through the lead.
+        turn(&mut engine, 60, 1.0);
+        assert!(engine.deck(0).is_playing());
+        load(&mut engine);
+        let at = engine.deck(0).position_frames();
+        assert!(
+            (at + 2.0 * 48_000.0).abs() < 1.0,
+            "loaded at {at}, not two seconds before the start"
+        );
+        turn(&mut engine, 100, 1.0);
+        let moved = engine.deck(0).position_frames() - at;
+        assert!(
+            (moved - 100.0 * 256.0).abs() < 600.0,
+            "the lead played {moved} frames in 100 blocks"
+        );
+
+        // The record stopped: the start again.
+        turn(&mut engine, 200, 0.0);
+        assert!(!engine.deck(0).is_playing());
+        load(&mut engine);
+        assert!(engine.deck(0).position_frames().abs() < 1e-9);
+
+        // A hand on the record (well outside a fader's speeds): the start.
+        turn(&mut engine, 60, 2.6);
+        load(&mut engine);
+        assert!(engine.deck(0).position_frames().abs() < 1e-9);
+
+        // On its own clock: the start.
+        turn(&mut engine, 60, 1.0);
+        engine.apply_command(Command::DeckSetControlMode {
+            idx: 0,
+            mode: ControlMode::Internal,
+        });
+        load(&mut engine);
+        assert!(engine.deck(0).position_frames().abs() < 1e-9);
     }
 
     #[test]

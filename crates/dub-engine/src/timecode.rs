@@ -149,6 +149,12 @@ const CAL_TIMEOUT_SECS: f32 = 10.0;
 /// sticker-drift mechanism; see `tests/scratch_drift.rs`).
 const HOLD_DECAY_TAU_SECS: f64 = 0.030;
 
+/// Groove a carrier must travel, one way, in confident chunks running,
+/// before a stopped deck starts on it: a millisecond, which is one cycle
+/// of Serato's carrier and one 64-frame chunk at three quarters of
+/// playing speed. Under it nothing has been seen to turn.
+const ENGAGE_TRAVEL_SECS: f64 = 0.001;
+
 /// Zero-anchor capture window: seconds of confident carrier averaged
 /// (two full 33⅓ revolutions, so the rev-locked eccentricity wobble
 /// cancels to first order) to measure the rate the deck produces at
@@ -460,6 +466,16 @@ pub struct LiftPolicy {
     /// first absolute fix after a gap establishes a new reference and
     /// never jumps the deck (relative-only behavior, PRD §5.1).
     prev_abs_position: Option<f64>,
+
+    /// Groove travelled, signed, by the confident chunks since the deck
+    /// was last without one — see [`ENGAGE_TRAVEL_SECS`].
+    engage_travel_secs: f64,
+    /// As much of that as was travelled before the render quantum now
+    /// being decoded — see [`Self::begin_quantum`].
+    engage_travel_before_secs: f64,
+    /// Groove the deck owes for a start made this quantum: what the
+    /// carrier travelled in earlier quanta while it was being believed.
+    engage_credit_secs: f64,
 }
 
 /// Minimum [`DecodeOutput::abs_confidence`] for an absolute fix to
@@ -489,7 +505,25 @@ impl LiftPolicy {
             consecutive_below: 0,
             last_locked_rate: 0.0,
             prev_abs_position: None,
+            engage_travel_secs: 0.0,
+            engage_travel_before_secs: 0.0,
+            engage_credit_secs: 0.0,
         }
+    }
+
+    /// A render quantum's chunks are about to be stepped. The deck plays
+    /// a quantum at one rate, so a start made part-way through one has
+    /// that quantum's travel played for it; travel from before it has to
+    /// be handed over — [`Self::take_engage_credit`].
+    pub fn begin_quantum(&mut self) {
+        self.engage_travel_before_secs = self.engage_travel_secs;
+        self.engage_credit_secs = 0.0;
+    }
+
+    /// Groove (seconds at unity, signed) the deck should make up for a
+    /// start made in this quantum; zero otherwise, and once taken.
+    pub fn take_engage_credit(&mut self) -> f64 {
+        std::mem::take(&mut self.engage_credit_secs)
     }
 
     /// Whether the policy is currently driving the deck (i.e. the
@@ -629,6 +663,30 @@ impl LiftPolicy {
                 }
             }
         } else if carrier_alive && out.confidence >= self.engage_threshold {
+            // A carrier is one once it has turned: confident chunks
+            // running one way until they add up to a cycle. At playing
+            // speed that is this chunk; a stopped record's rumble, read
+            // as a carrier at a twentieth of the speed one chunk at a
+            // time and either way, never gets there.
+            let step = out.rate * dt_secs;
+            if step * self.engage_travel_secs < 0.0 {
+                self.engage_travel_secs = 0.0;
+                self.engage_travel_before_secs = 0.0;
+            }
+            self.engage_travel_secs += step;
+            if self.engage_travel_secs.abs() < ENGAGE_TRAVEL_SECS {
+                self.prev_abs_position = None;
+                return LiftIntent::DropoutHoldRate {
+                    rate: self.last_locked_rate,
+                };
+            }
+            // What the carrier travelled while it was being believed is
+            // the record's motion all the same. This quantum's share
+            // plays with the quantum; the share from the quanta before
+            // is owed.
+            self.engage_credit_secs = self.engage_travel_before_secs;
+            self.engage_travel_secs = 0.0;
+            self.engage_travel_before_secs = 0.0;
             self.engaged = true;
             self.consecutive_below = 0;
             self.last_locked_rate = out.rate;
@@ -637,6 +695,8 @@ impl LiftPolicy {
             // Disengaged and not confident *and* alive enough to
             // re-engage. Amplitude check matters here too: a quiet
             // burst of structured noise must not re-engage.
+            self.engage_travel_secs = 0.0;
+            self.engage_travel_before_secs = 0.0;
             self.prev_abs_position = None;
             LiftIntent::DropoutHoldRate {
                 rate: self.last_locked_rate,
@@ -1405,6 +1465,11 @@ impl TimecodeInput {
     /// Returns `None` if nothing was processed this block (no input
     /// available, or fewer than 1 stereo frame). Callers should hold
     /// the deck's previous transport state in that case.
+    /// See [`LiftPolicy::take_engage_credit`].
+    pub(crate) fn take_engage_credit_secs(&mut self) -> f64 {
+        self.policy.take_engage_credit()
+    }
+
     pub(crate) fn drive(&mut self) -> Option<LiftIntent> {
         let cap = self.scratch.len();
         let popped = self.rx.pop_slice(&mut self.scratch[..cap]);
@@ -1442,6 +1507,7 @@ impl TimecodeInput {
         // bites, ending in the same place, with the policy stepping at
         // its design cadence. Per-quantum cost: ≤8 extra atan2 calls —
         // trivial, allocation-free.
+        self.policy.begin_quantum();
         let mut final_intent = None;
         let mut last_out = None;
         let mut abs_advance_sum = 0.0_f64;
@@ -1809,6 +1875,98 @@ mod policy_tests {
         assert!(matches!(i, LiftIntent::DropoutHoldRate { .. }));
         let i = p.step(out(1.0, 0.80));
         assert!(matches!(i, LiftIntent::Locked { rate } if (rate - 1.0).abs() < 1e-9));
+    }
+
+    /// A stopped record is not silent: rumble and mains hum under the
+    /// high-pass, boosted back as a slow carrier would be, read as one
+    /// for a chunk at a time — any speed under a tenth, either way. On
+    /// the first set (2026-11-28) a stopped deck started and stopped
+    /// 1,150 times in 30 s, and PITCH blinked with it. A carrier has to
+    /// turn once before the deck goes with it.
+    #[test]
+    fn a_stopped_records_hum_does_not_start_the_deck() {
+        let mut p = make(0.8, 0.5, 4);
+        // As replayed: confident chunks at ±0.04–0.13, one or two at a
+        // time, between chunks of nothing.
+        let hum = [0.06, -0.035, 0.042, -0.127, -0.096, 0.05, 0.05, -0.04];
+        for round in 0..200 {
+            let rate = hum[round % hum.len()];
+            let i = p.step(out_with_amp(rate, 0.95, 0.03));
+            assert!(
+                matches!(i, LiftIntent::DropoutHoldRate { .. }),
+                "round {round}: the deck started on hum at {rate}"
+            );
+            if round % 3 == 0 {
+                p.step(out_with_amp(-0.2, 0.0, 0.002));
+            }
+        }
+        assert!(!p.is_engaged());
+    }
+
+    /// A record drawn slowly by hand is a carrier turning: the deck goes
+    /// with it once it has turned once (a millisecond of groove), which
+    /// at a twentieth of the speed is 20 ms.
+    #[test]
+    fn a_slow_draw_starts_the_deck_once_the_carrier_has_turned() {
+        for rate in [0.05, -0.05, 0.2, -0.3] {
+            let mut p = make(0.8, 0.5, 4);
+            let mut chunks = 0;
+            while !p.is_engaged() {
+                p.step(out(rate, 0.95));
+                chunks += 1;
+                assert!(chunks < 100, "never started at {rate}");
+            }
+            let travelled_ms = f64::from(chunks) * (64.0 / 48.0) * rate.abs();
+            assert!(
+                (1.0..1.0 + 1.4 * rate.abs()).contains(&travelled_ms),
+                "at {rate}: started after {travelled_ms:.2} ms of groove"
+            );
+        }
+        // At playing speed one chunk is more than a turn.
+        let mut p = make(0.8, 0.5, 4);
+        assert!(matches!(p.step(out(1.0, 0.95)), LiftIntent::Locked { .. }));
+    }
+
+    /// Waiting for the carrier to turn costs no travel: what it moved in
+    /// the quanta before the one the deck starts in is handed over.
+    #[test]
+    fn a_start_hands_over_what_the_carrier_travelled_before_its_quantum() {
+        let chunk = 64.0 / 48_000.0;
+        let mut p = make(0.8, 0.5, 4);
+        p.begin_quantum();
+        for _ in 0..8 {
+            p.step(out(-0.05, 0.95));
+        }
+        assert!(!p.is_engaged());
+        assert!(p.take_engage_credit().abs() < 1e-15);
+        p.begin_quantum();
+        for _ in 0..8 {
+            p.step(out(-0.05, 0.95));
+        }
+        assert!(
+            p.is_engaged(),
+            "a carrier that turned did not start the deck"
+        );
+        let credit = p.take_engage_credit();
+        assert!(
+            (credit + 8.0 * chunk * 0.05).abs() < 1e-12,
+            "owed {credit}, travelled {} before the quantum",
+            -8.0 * chunk * 0.05
+        );
+        assert!(p.take_engage_credit().abs() < 1e-15, "owed twice");
+        // A gap in the carrier, and nothing from before it is owed.
+        let mut p = make(0.8, 0.5, 4);
+        p.begin_quantum();
+        for _ in 0..8 {
+            p.step(out(0.05, 0.95));
+        }
+        p.step(out(0.05, 0.1));
+        p.begin_quantum();
+        for _ in 0..16 {
+            p.step(out(0.05, 0.95));
+        }
+        assert!(p.is_engaged());
+        assert!(p.take_engage_credit().abs() < 1e-15);
     }
 
     #[test]

@@ -1142,12 +1142,80 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
     (171 before), 224 at worst (661); a 0.1 % nudge is on the readout in
     0.3 s (it eased in over 2 s). The cost: the tenths digit turns over
     38 times a minute on those takes where it was 24.
-  - **A stopped record's PITCH blinked −95.5 %** (item 3 below): mains
-    hum under a stopped needle decodes as a carrier at a twentieth of the
-    speed. The readout now reads only a fader's speeds (0.5–1.5×) and
-    holds what the fader last said; the deck still takes that hum for a
-    lock for a moment, which is the next thing to look at there (PITCH
-    will show the held value and the dash by turns).
+  - **A stopped record's PITCH blinked −95.5 %** (item 3 below): rumble
+    and hum under a stopped needle decode as a carrier at a twentieth of
+    the speed. The readout reads only a fader's speeds (0.5–1.5×) and
+    holds what the fader last said. **And the deck no longer starts on
+    it** (same day, not committed): replayed, a stopped deck B started
+    and stopped 1,150 times in 30 s; a carrier now has to turn once (a
+    millisecond of groove one way) before a deck starts, and both decks'
+    stopped stretches start 0 times. What the carrier travelled meanwhile
+    is handed to the deck, so `scratch_drift` B is where it was (+1.13
+    ms a cycle).
+  - **Key lock with the motor off: "robot voice"** (item 6 below).
+    Fixed offline, not committed: the stretcher held the pitch down to a
+    tenth of the speed. It now holds in full at 0.75–1.33×, glides to the
+    platter's pitch by half speed (or double), and is bypassed beyond.
+    To hear on the rig: motor off and the stop button with LOCK lit.
+  - **A track loaded onto a turning record starts 2 s before its start**
+    (Daniel, 2026-11-29; not committed, not seen in the app). On TC,
+    driven, at a fader's speed; a stopped record loads at the start. To
+    see on the rig: the strip during the lead, and the time readout
+    below zero.
+  - **Key lock is kept across launches, per deck** (Daniel, 2026-11-29;
+    not committed, not tried in the app). `dub.keyLock.a` / `.b`, pushed
+    into every freshly started engine (`syncKeyLock`) — which also
+    mends an engine restarted mid-session coming up unlocked under a lit
+    LOCK.
+
+- **DJM-250MK2 as the interface: sends no timecode without Pioneer's
+  handshake. Not built; Daniel's call (ask Pioneer / build it / leave
+  it).** What is known, from the rig and two write-ups by others:
+  - *Seen on the rig, 2026-11-28.* Pioneer's macOS driver shows 8 in /
+    8 out and Dub lists the mixer (entry in `devices.toml`, unverified).
+    With the Setting Utility's MIXER INPUT on USB 1/2 → CH1 and
+    USB 3/4 → CH2, the capture channels still read digital silence: the
+    MIXER OUTPUT rows for the control tone were greyed out, i.e. the
+    mixer was not sending it. The set was played on the SL 3.
+  - *`djm-fix` (František Kučera, GPLv3) — the 250MK2 itself.* The
+    mixer keeps its USB capture silent until the DJ software performs a
+    proprietary exchange over MIDI SysEx and then repeats a keep-alive
+    about every 200 ms; rekordbox and Traktor do it, which is why they
+    get timecode and nothing else does. Read as a description only: it
+    is GPL, so none of its code can come into Dub (MIT OR Apache-2.0).
+  - *`nm2107/Pioneer-DJM-850-driver-reverse-engineering` (Nicolas Mure,
+    MIT; captures from February 2021; added 2026-11-29 on Daniel's
+    pointer).* The **DJM-850**, a generation older, watched over USB
+    with Wireshark while Mixxx ran DVS in a Windows VM on Pioneer's own
+    driver. What it establishes for that mixer: audio is on a
+    vendor-specific interface, not USB Audio Class (isochronous IN on
+    endpoint 0x86 for what the mixer sends, OUT on 0x05 for what it is
+    sent); four stereo pairs each way in one 24-byte frame of signed
+    24-bit little-endian samples, a packet a millisecond; the sample
+    rate is set by one control request before the streams start
+    (`0x22`, request 1, value `0x0100`, index `0x0086`, three bytes of
+    rate: 44.1 / 48 / 96 kHz); MIDI is a separate bulk endpoint (0x87),
+    on which the idle mixer sends a lone `F8` over and over. **It
+    documents no handshake, challenge or keep-alive at all** — on the
+    850, Mixxx got timecode through Pioneer's driver with nothing more
+    than the rate request. It does not cover the 250MK2; its own README
+    points to Kučera's work for that one.
+  - *What the second source changes: nothing about the decision, two
+    things about the picture.* The unlock is specific to the newer
+    mixers (250MK2 / 450 / 750), not something every DJM needs, so a
+    DJM-850 or 900NXS-class mixer may simply work with Dub as it does
+    with Mixxx — untested, and worth a try if one turns up. And on
+    macOS the transport is not our problem: Pioneer's driver already
+    hands CoreAudio the eight channels. The only missing piece is the
+    exchange over the mixer's MIDI port, which is the part that is
+    Pioneer's secret.
+  - *The options as they stand.* (1) Ask Pioneer DJ (AlphaTheta) for
+    DVS partner access: the clean way, slow, may be refused. (2) Build
+    the exchange from the published description: works today, depends
+    on a protocol Pioneer never published and can change in firmware,
+    and is the kind of thing a vendor objects to — the same line we
+    held with MWM's Phase key. (3) Leave it: the 250MK2 stays a mixer
+    for Dub, with an SL 3 / Traktor Audio beside it.
 
 - **From Daniel before the 2026-11-28 set on the big system — fix after,
   not before:**
@@ -1159,8 +1227,8 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
      so a few cue passes mark a track played before it is ever in the
      mix. It wants a rule that tells cueing from playing out.
   3. **A stopped record's PITCH blinks −95.5 %, goes away and comes back.**
-     A deck on TC with the platter stopped; "quite annoying". *The −95.5
-     is gone 2026-11-29 (above); the deck briefly locking on hum is not.*
+     A deck on TC with the platter stopped; "quite annoying". *Fixed
+     offline 2026-11-29, both halves (above); to be seen on the rig.*
   4. **Braking a deck at the spindle to beatmatch: the track stretches
      but the beat lines don't line up.** He slows a deck for a moment by
      holding the spindle. The strip's zoom should follow the fader, not
@@ -1170,15 +1238,55 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
      few percent slow) to `dub timecode-gen`, run it through the loop with
      `DUB_DRAW_LOG`, and see whether the zoom moves and whether the lines
      and the waveform move together.
+     **Left as it is (Daniel, 2026-11-29).** Measured on the set: the
+     strip's scale follows the platter live below 40 %/s
+     (`PlatterAxisFollower`, his own ask of 2026-09-23), and a spindle
+     brake is 10–30 %/s, so all 20 brakes in the recording rescaled the
+     picture (median 2.3 %, worst 17 %). No speed limit tells a brake
+     from a fader; "the pitch held for most of the last 4 s" kept 17 of
+     20 still but shows a real fader move ~2 s late, and a ±8 % band
+     does nothing (16 of 20 brakes never leave it). He chose the live
+     follow: the phase meter does not use the strip's scale and is the
+     tool for a brake. Not a bug to reopen without him.
   5. **Two records on THRU, beatmatched by ear, read 129 and 127 (~22:17
-     in the set).** Once a THRU tempo locks, it ignores any estimate less
+     in the set).** *Reproduced from the recording 2026-11-29
+     (`dub thru-tempo --raw`): the estimator's own one-a-second readings
+     had deck A ridden from 129.9 down to 129.1 and deck B from 126.8 up
+     to 129.1 — equal at 22:17:30, each steady to 0.05–0.3 BPM — while
+     the readout stayed on what each had locked at, 129.8 and 126.9.
+     The measurement is there; the lock threw it away.*
+     **Built 2026-11-29 on Daniel's word ("0.1 bpm and show the drift",
+     beat lines matter), not committed, not seen in the app.** Locked,
+     the readout is now the tempo the beats arrive at over the last 12 s
+     (`dub_bpm::HeardTempo`, a second beat follower fed the tracker's
+     tempo; wired in `DubEngine::thru_tempo`, no FFI change), and the
+     tracker's own figure where the beats cannot be followed — that
+     figure follows too now (median of the last five confirming
+     readings), slowly: it averages a minute. Replayed (`dub thru-tempo
+     --raw`): deck B untouched reads 129.17–129.27 for four minutes
+     where it showed 126.9; a generated 128 → 131 reads 130.9 after
+     11 s (the tracker alone: 128.5). The strip's beat follower is
+     carried across a tempo change without moving its beats (the soul
+     sampler's forecast jumped 123 ms when its tempo went 113.1 → 114.2;
+     now 6 ms). **Open in it:** a hand on the record leans the number up
+     to 0.5 BPM for 12 s (deck A while he nudged it read 128.6–129.6);
+     two cures tried and dropped, in `phase.rs`.
+     **A tap picks the multiple (Daniel, same day):** "tapping doesn't
+     really work reliably", so with a reading on the deck three taps
+     choose ×2 / ½ / ×1.5 / ⅔ / ×3 / ⅓ of the measured tempo (nearest,
+     within 12 %; near the reading itself clears it) and the readout
+     stays the measured tempo times that, following the record. With no
+     reading, or a tap near no multiple, the tap is the tempo as tapped,
+     as before, and that one still stands still.
+     `WaveformAppModel.thruScale(forTap:heard:)`, `ThruTempoTests`. Once a THRU tempo locks, it ignores any estimate less
      than 4 BPM away (`REJECT_TOLERANCE_BPM`, held 6 updates), there to
      stop wobble, so a pitch ride of a couple of BPM never shows and
      each deck keeps the tempo it first heard. A THRU reading has to
      follow the platter's pitch rides without wobbling. Check against the
      set's recording at 22:17.
   6. **Key lock with the turntable's motor switched off gives a robot
-     voice** (Daniel, 2026-11-29). A platter running down under key lock:
+     voice** (Daniel, 2026-11-29). *Fixed offline the same day (above);
+     to be heard on the rig. What follows is the note as taken.* A platter running down under key lock:
      the stretcher holds the pitch while the record slows to nothing, and
      what comes out is the stretcher, not a record stopping. A motor-off
      stop should sound like one — the pitch falling with the platter.
@@ -1187,6 +1295,27 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
      stay under it; and how far below the fader's range the stretcher is
      allowed to keep working at all. Reproduce offline with a run-down
      added to `dub timecode-gen` before touching the rig.
+
+- **THRU: a record's first minute — cueing, and locks that come late
+  (measured 2026-11-29, nothing built; asked by Daniel: "once a record
+  is on users start cueing. how does this confuse the bpm detection?").**
+  The set's 17 real records that played 75 s or more, replayed
+  (`dub thru-tempo` over the THRU hour of each deck): the first lock came
+  a median 32 s (deck A) and 42 s (deck B) after the needle, 92–96 s at
+  worst, **within the 15 s of §2.2.10 #10 on 6 of 14**; the first lock
+  was more than 1 BPM from where it settled on 5 of 14 (one locked 98.7
+  for a 127.9); three records never locked (81 s, 138 s, 364 s). While
+  he cues, the tentative number is anywhere from 80 to 151, and the
+  cueing stays in the tracker's 60 s of onsets: on the one record tried
+  with its 9 s of cueing left out the first steady reading was 124.2
+  against 128.1 with it (settled 122.9). Cueing is not all of it: on
+  that record confidence sat at 0.2–0.25 for half a minute either way,
+  against the 0.4 a lock needs. Two things to try, in this order of
+  evidence: (1) tell a hand on the record from the audio — a hit played
+  backward swells and stops dead — and start the tracker's minute when
+  the tune starts; check on the recording first that backward play can
+  be picked out. (2) Why confidence is so low on those starts, and
+  whether the beat follower can confirm a tempo before the search does.
 
 - **No waveform while recording a rip.** `hasSource` includes
   `ripCapturing` and `deckAEnabled` is just `isRunning`, so the strip should
