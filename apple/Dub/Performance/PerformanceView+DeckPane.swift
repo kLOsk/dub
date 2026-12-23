@@ -202,11 +202,22 @@ extension PerformanceView {
                 tint: DubColor.deckTint(side),
                 height: DubLayout.deckColumnOverviewHeight)
         } else {
-            TrackOverviewView(
-                model: model, side: side, deckIdx: deckIdx,
-                orientation: .horizontal,
-                height: DubLayout.deckColumnOverviewHeight)
+            // The button sits beside the overview, not inside it: the
+            // overview's click-to-seek maps its own full width, and Prep's
+            // rip markers share that geometry.
+            HStack(spacing: DubSpacing.xs) {
+                OverviewJumpToStart(
+                    height: DubLayout.deckColumnOverviewHeight,
+                    enabled: (side == .a ? model.deckA : model.deckB).hasTrack
+                ) {
+                    model.seekDeck(side: side, absoluteSecs: 0)
                 }
+                TrackOverviewView(
+                    model: model, side: side, deckIdx: deckIdx,
+                    orientation: .horizontal,
+                    height: DubLayout.deckColumnOverviewHeight)
+            }
+        }
     }
 
     @ViewBuilder

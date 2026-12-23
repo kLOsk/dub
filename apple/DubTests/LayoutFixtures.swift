@@ -69,10 +69,11 @@ extension GlobalRackBarState {
         GlobalRackBarState(
             siren: SirenRackState(
                 output: RackOutputState(focused: focus),
-                presetNames: ["Rifle Gun", "Alarm", "Sine", "Laser", "Siren"],
+                presetNames: ["Fall", "Wail", "Rise", "Two-Tone", "Pulse", "Snare", "Laser"],
                 sounding: false,
-                lastShot: 3,
-                dubMacro: 0.35),
+                lastShot: 0,
+                dubMacro: 0.55,
+                echoBeats: 0.75),
             sampler: SampleShelfState(
                 slots: [
                     SampleSlotState(index: 0, name: "Horn", playing: true, progress: 0.4),

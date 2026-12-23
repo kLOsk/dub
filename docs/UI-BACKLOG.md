@@ -477,7 +477,8 @@ render-path code must stay allocation/lock/syscall free
 _Added 2026-07-02 when M16 (dub siren + vintage-chip FX DSP) merged. The
 instrument, three chip recreations (HK628 / DS01E / SN76477), the shared PT2399
 echo, and the Prep-surface Expert panel shipped — since 2026-09-12 as one
-five-shot bank on the siren box, no unit switch; the vintage-FX DSP chain
+bank on the siren box, no unit switch, and since 2026-12-22 a held siren
+with a snare and a laser; the vintage-FX DSP chain
 (spring / RE-201 / Big Knob / phaser) is in-tree but parked behind the deck-role
 FX channel below. These are the pieces explicitly held back so they're not lost._
 
@@ -511,45 +512,32 @@ rather than fixed is that the visible error is normally sub-frame.
 **Location**: `crates/dub-engine/src/deck.rs` (`PublishState`),
 `crates/dub-ffi/src/lib.rs` (`set_reverse_loop`).
 
-### F-36. Siren-sound fine-tuning (polish phase)
+### F-36. Siren-sound fine-tuning (polish phase) — **mostly done**
 
-The chips are voiced and level-matched (−14 LUFS), but the five shots the
-bank keeps — Rifle Gun · Alarm (HK628), Sine (DS01E), Laser · Siren
-(SN76477) — are a first cut, not final, and want an ear-tuning pass against
-reference recordings.
+_2026-12-22:_ the siren itself is new (`dub-dsp/src/box_siren.rs`): the held,
+transistor-style box Daniel picked by ear over the old five shots. What is
+left is the ear on a big system: the five tones' pitches and speeds are
+picked on a bench, not measured off a recording of a real NJD or Benidub. A
+reference recording would settle it. _2026-12-23:_ Rifle Gun and the old Laser
+are gone for a dub snare and a new laser, both picked by ear on the bench.
 
-**Fix**: during the polish phase, render fresh WAVs per chip (the `#[ignore]`
-`dump_*_wavs` tests in `dub-dsp`), audition, and tune the preset specs +
-per-chip output trims. No architectural change — data / coefficients only.
-The bank (`crates/dub-engine/src/siren_bank.rs`) is where a shot is swapped
-for a different program without touching the chip tables.
+**Fix**: tune `BOX_PATCHES`, `SNARE_PATCHES` and the DUB curve
+(`siren_dub_macro` in `dub-ffi`). Data only.
 
-**Location**: `crates/dub-dsp/src/{hk628,siren,sn76477}.rs`.
+### F-37. Siren Expert panel — **dropped**
 
-### F-37. Siren Expert panel needs a home on the box
-
-_Delayed 2026-11-15 (Daniel): its switch belongs in Preferences, and the
-panel needs a full UI design first._
-
-_Narrowed 2026-09-15: the "deck B" half is moot — the siren is one box on the
-global bar, firing the deck its `→` pill names, so there is no per-deck panel
-to mount. What remains is the Expert panel itself._
-
-The siren Expert panel (`SirenExpertPanel`) is unmounted — it left Prep with
-the siren, and the box on the Performance rack bar carries only the DUB knob.
-It is one flat panel now (echo section + SPEED for the chip shots + PITCH /
-RATE / HOLD for Sine); mounting it needs a home on the box (a fold, or a
-second row).
-
-**Fix (later)**: give the panel a fold on the box and thread the pill's
-resolved deck through. The engine/FFI surface is already complete (per-deck
-`set_siren_*`), so this is Swift-only. The DUB FX rack's faces
-(`FxRackUnits.swift`) are the idiom to match if it becomes a second row.
-
-**Location**: `apple/Dub/Performance/PerformancePadsView.swift`,
-`apple/Dub/Performance/PerformanceView.swift`.
+_2026-12-22 (Daniel):_ the DUB knob is the siren's only modifier, so there is
+no Expert panel to give a home to. `SirenExpertPanel`
+(`PerformancePadsView.swift`), its model methods and `set_siren_voice` are
+unmounted leftovers and can be deleted. So can the chip voices no key plays
+any more (`hk628`, `sn76477`, `um3561` and `SirenVoice`), with their fields in
+the engine.
 
 ### F-38. FX rack as a deck-role FX channel (post-release)
+
+_2026-12-23 (Daniel):_ the whole section gets redone, sound and visuals, after
+the key lock check (`docs/history/CURRENT.md`, *Next up*). The routing below
+stands; the units and their panels are the first version.
 
 The vintage-FX rack (HPF → phaser → RE-201 → spring) is **not** per-deck insert
 FX. The decided model: it's a dedicated **FX channel** — an outboard-unit that

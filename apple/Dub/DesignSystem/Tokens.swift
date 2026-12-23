@@ -494,11 +494,11 @@ enum DubLayout {
     /// bar's two blocks share a bottom edge and the siren no longer
     /// leaves half its height empty under one row of pads.
     static let sirenPlateHeight: CGFloat = rackSectionContent
-    /// The five keys on the plate — wide enough for RIFLE GUN on two
-    /// lines at the cap's 10 pt, tall enough to read as a key and not a
-    /// tile. `SirenRackGroup.width` sums the plate from these.
+    /// A tone key on the plate. `SirenRackGroup.width` sums the box from
+    /// these.
     static let sirenKeyWidth: CGFloat = 66
-    static let sirenKeyHeight: CGFloat = 48
+    /// The snare and laser's column: a glyph, the name on one line and its key.
+    static let sirenShotWidth: CGFloat = 96
     /// The display window: three lines of 9–12 pt mono with the plate's
     /// padding, and wide enough for `ECHO 420 ms` plus the repeat lamps.
     static let sirenDisplayWidth: CGFloat = 110

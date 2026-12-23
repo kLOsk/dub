@@ -39,7 +39,7 @@ mod real_vinyl_tests;
 pub mod realtime;
 /// M17 §7.1 one-shot sampler voices.
 pub mod sampler;
-/// The dub siren's five-shot bank (PRD §6.3).
+/// The dub siren's bank: five held tones, a snare and a laser (PRD §6.3).
 pub mod siren_bank;
 pub mod steady;
 pub mod thru;
@@ -59,7 +59,8 @@ pub use handle::{
 pub use looping::{reverse_loop_region, wrap_into};
 pub use realtime::{RealtimeContext, RtError};
 pub use siren_bank::{
-    siren_shot, siren_shot_name, SirenShot, SirenVoiceId, SIREN_BANK, SIREN_BANK_COUNT,
+    siren_echo_beats, siren_shot, siren_shot_name, SirenShot, SirenVoiceId, SIREN_BANK,
+    SIREN_BANK_COUNT, SIREN_SNARE_DEFAULT,
 };
 pub use thru::{ThruAttachError, ThruInputConfig, ThruSource};
 pub use timecode::{
@@ -103,12 +104,6 @@ const TEST_TONE_LEVEL: f32 = 0.25;
 /// Fades in and out, so it is a tone and not two clicks.
 const TEST_TONE_FADE_SECS: f32 = 0.005;
 
-/// The longest echo a beat-matched siren shot gets, in ms. A beat at a
-/// reggae or dub tempo (70–80 BPM) is 750–860 ms, past where the PT2399
-/// sounds like an echo rather than a second shot; it halves to the half
-/// beat, still on the grid.
-const SIREN_SYNC_MAX_MS: f32 = 600.0;
-
 /// The siren bus's trim: −3 dB, so the bank sits at −17 LUFS, a little
 /// under the −14 LUFS tracks rather than level with them. On the big
 /// system it read too loud against the music (Daniel, 2026-11-28). Applied
@@ -136,20 +131,6 @@ fn siren_limit(x: f32) -> f32 {
     let y = ((a - SIREN_LIMIT_KNEE) / range).min(3.0);
     let bent = y * (27.0 + y * y) / (27.0 + 9.0 * y * y);
     (SIREN_LIMIT_KNEE + range * bent).copysign(x)
-}
-
-/// A beat-matched echo time, in ms, for a beat `frames` long: halved
-/// until it is at most [`SIREN_SYNC_MAX_MS`].
-fn siren_sync_ms(frames: u32, sample_rate: f32) -> f32 {
-    #[allow(clippy::cast_precision_loss)]
-    let mut ms = frames as f32 / sample_rate.max(1.0) * 1000.0;
-    for _ in 0..16 {
-        if ms <= SIREN_SYNC_MAX_MS {
-            break;
-        }
-        ms *= 0.5;
-    }
-    ms
 }
 
 /// `frames` at `speed` × the native rate (`0.65` = slower = longer).
@@ -238,10 +219,11 @@ const DRIFT_HEAL_HAND_TAU_SECS: f64 = 0.04;
 const DISPLAY_PITCH_RATES: std::ops::RangeInclusive<f64> = 0.5..=1.5;
 
 /// How far before its start a track loads onto a record that is already
-/// turning: the time a hand takes from the laptop to the platter (Daniel,
-/// 2026-11-29). Silence plays through it and the strip shows the start
-/// coming; a stopped record loads at the start.
-const LOAD_LEAD_SECS: f64 = 2.0;
+/// turning: the time a hand takes from the laptop to the platter. Silence
+/// plays through it and the strip shows the start coming; a stopped record
+/// loads at the start. Was 2 s (Daniel, 2026-11-29); halved to 1 s
+/// (Daniel, 2026-12-05) — two seconds left too long a wait for the 1.
+const LOAD_LEAD_SECS: f64 = 1.0;
 
 /// Per-deck output routing for [`Engine::render_routed`].
 ///
@@ -401,7 +383,7 @@ pub struct Engine {
     /// rate, for the **pitch / live-BPM display only** (see
     /// [`display_rate`]): subtracts once-per-rev eccentricity/warp
     /// wobble so the readout sits steady *and* fine pitch moves show
-    /// within ~0.3 s. Reset while not cleanly locked so the next clean
+    /// within ~0.5 s. Reset while not cleanly locked so the next clean
     /// block snaps instead of slewing.
     tc_display_rate: [display_rate::DisplayRateFilter; DECK_COUNT],
     /// Per-deck sticker-drift monitor (see [`drift`]): measures how far
@@ -453,13 +435,22 @@ pub struct Engine {
     /// Per-deck generic [`dub_dsp::SirenVoice`] — the **Benidub DS01E**
     /// analog voice (fired from `benidub_patches` for the bank's Sine shot).
     siren: [dub_dsp::SirenVoice; DECK_COUNT],
-    /// Per-deck faithful SN76477 chip voice (M16) — Laser and Siren.
+    /// The held siren (the bank's first five keys), and the key that has it:
+    /// one voice, so the last press wins and only that key's release stops it.
+    box_siren: [dub_dsp::BoxSiren; DECK_COUNT],
+    box_siren_key: [u8; DECK_COUNT],
+    /// The bank's snare and laser. `siren_snare` is the drum the snare key
+    /// plays, the same on every deck.
+    dub_snare: [dub_dsp::DubSnare; DECK_COUNT],
+    siren_snare: u8,
+    laser: [dub_dsp::Laser; DECK_COUNT],
+    /// Per-deck faithful SN76477 chip voice (M16). No key plays it now.
     sn76477: [dub_dsp::Sn76477; DECK_COUNT],
     /// SN76477 chip preset bank, resolved off-RT at construction;
     /// `DeckFireSirenPreset` copies the one the shot names.
     sn76477_presets: [dub_dsp::Sn76477Patch; dub_dsp::SN76477_PRESET_COUNT],
     /// Per-deck faithful HK628 chip voice (M16) — the digital toy-IC
-    /// sounds; Rifle Gun and Alarm in the bank.
+    /// sounds. No key plays it now.
     hk628: [dub_dsp::Hk628; DECK_COUNT],
     /// Per-deck vintage-FX rack (the King Tubby / Lee Perry processing chain):
     /// spring reverb + RE-201 tape echo (additive sends) and the Big Knob HPF +
@@ -499,7 +490,7 @@ pub struct Engine {
     /// Frames of the routing test tone still to play on each deck's pair
     /// (`DeckTestTone`); 0 when silent.
     test_tone_left: [u32; DECK_COUNT],
-    /// Per-deck dub-siren **onboard echo** (PT2399, the GS1/Benidub chip). The
+    /// Per-deck dub-siren **onboard echo** (a PT2399 model). The
     /// siren is a self-contained instrument: its voices render into a scratch,
     /// pass through this echo, get the siren volume, and sum onto the bus
     /// **after** the rack — independent of the music FX. `siren_echo_active`
@@ -511,7 +502,8 @@ pub struct Engine {
     /// The echo time the DUB knob (or Expert TIME) last set, ms; 0 until
     /// set. What the echo goes back to when a shot is not beat-matched.
     siren_echo_knob_ms: [f32; DECK_COUNT],
-    /// The beat-matched echo time from the last shot, ms; 0 = the knob's.
+    /// The beat the last press asked the echo to match, ms; 0 = none, the
+    /// knob's own time. Turning the knob picks another length on that beat.
     siren_echo_beat_ms: [f32; DECK_COUNT],
     /// The DUB knob's "slower and deeper" (chip-clock speed), applied to
     /// every voice when it fires — it used to reach only the HK628 shots.
@@ -745,6 +737,12 @@ impl Engine {
             echo_beat_line: [f64::NAN; DECK_COUNT],
             echo_follow: [EchoFollow::NONE; DECK_COUNT],
             siren: std::array::from_fn(|_| dub_dsp::SirenVoice::new(sample_rate)),
+            box_siren: std::array::from_fn(|_| dub_dsp::BoxSiren::new(sample_rate)),
+            box_siren_key: [0; DECK_COUNT],
+            dub_snare: std::array::from_fn(|_| dub_dsp::DubSnare::new(sample_rate)),
+            #[allow(clippy::cast_possible_truncation)]
+            siren_snare: SIREN_SNARE_DEFAULT as u8,
+            laser: std::array::from_fn(|_| dub_dsp::Laser::new(sample_rate)),
             sn76477: std::array::from_fn(|_| dub_dsp::Sn76477::new(sample_rate)),
             sn76477_presets: std::array::from_fn(|i| dub_dsp::sn76477_preset(i, sample_rate)),
             hk628: std::array::from_fn(|_| dub_dsp::Hk628::new(sample_rate)),
@@ -841,6 +839,12 @@ impl Engine {
             echo_beat_line: [f64::NAN; DECK_COUNT],
             echo_follow: [EchoFollow::NONE; DECK_COUNT],
             siren: std::array::from_fn(|_| dub_dsp::SirenVoice::new(sample_rate)),
+            box_siren: std::array::from_fn(|_| dub_dsp::BoxSiren::new(sample_rate)),
+            box_siren_key: [0; DECK_COUNT],
+            dub_snare: std::array::from_fn(|_| dub_dsp::DubSnare::new(sample_rate)),
+            #[allow(clippy::cast_possible_truncation)]
+            siren_snare: SIREN_SNARE_DEFAULT as u8,
+            laser: std::array::from_fn(|_| dub_dsp::Laser::new(sample_rate)),
             sn76477: std::array::from_fn(|_| dub_dsp::Sn76477::new(sample_rate)),
             sn76477_presets: std::array::from_fn(|i| dub_dsp::sn76477_preset(i, sample_rate)),
             hk628: std::array::from_fn(|_| dub_dsp::Hk628::new(sample_rate)),
@@ -1493,7 +1497,7 @@ impl Engine {
 
     /// M16 dub-siren (PRD §6.3): a self-contained INSTRUMENT. The voices
     /// render into a scratch pair, pass through the siren's OWN onboard echo
-    /// (PT2399, the GS1/Benidub chip), get the siren volume, then sum onto
+    /// (a PT2399 model), get the siren volume, then sum onto
     /// the deck bus — so the siren sounds with or without a track and is
     /// independent of echo-out. On a music deck this runs after the rack so
     /// the music FX never touch it; on the DUB FX channel it runs before,
@@ -1512,6 +1516,9 @@ impl Engine {
             let n = (frames - done).min(SIREN_CHUNK);
             let scratch = &mut self.siren_scratch[..n * 2];
             scratch.fill(0.0);
+            self.box_siren[idx].process_block(scratch, 2, 0);
+            self.dub_snare[idx].process_block(scratch, 2, 0);
+            self.laser[idx].process_block(scratch, 2, 0);
             self.siren[idx].process_block(scratch, 2, 0);
             self.sn76477[idx].process_block(scratch, 2, 0);
             self.hk628[idx].process_block(scratch, 2, 0);
@@ -1536,6 +1543,9 @@ impl Engine {
         }
         let siren_code = self.siren[idx]
             .state_code()
+            .max(self.box_siren[idx].state_code())
+            .max(self.dub_snare[idx].state_code())
+            .max(self.laser[idx].state_code())
             .max(self.sn76477[idx].state_code())
             .max(self.hk628[idx].state_code());
         self.decks[idx].store_siren_state(siren_code);
@@ -1703,9 +1713,10 @@ impl Engine {
                 // rotation rate by ±0.1–0.3 % — ±0.5 BPM on a 175 BPM
                 // track. The canceller subtracts that component (phased
                 // off the decoded groove position) instead of averaging
-                // it, so the readout sits steady while a fine pitch
-                // move still shows in ~0.3 s. Update while cleanly
-                // locked; freeze through degraded/lifted blocks (so a
+                // it, and a one-second median outvotes the groove's
+                // bumps, so the readout sits steady while a fine pitch
+                // move still shows in ~0.5 s and a big one in 0.2 s.
+                // Update while cleanly locked; freeze through degraded/lifted blocks (so a
                 // flick doesn't drag the readout toward −100 %) and
                 // snap on re-lock. Display-only — playback uses the raw
                 // smoothed rate in the position seqlock.
@@ -2544,20 +2555,13 @@ impl Engine {
                 // The shot names its chip; an id past the bank is ignored.
                 let i = idx as usize;
                 if let Some(shot) = siren_shot(preset_id as usize).filter(|_| i < DECK_COUNT) {
-                    // Beat-matched: the echo the DJ hears takes the beat; a
-                    // shot without it goes back to the knob's time. Snapped
-                    // when nothing rings, so the first repeat does not dive.
-                    let beat_ms = if delay_frames_override > 0 {
-                        siren_sync_ms(delay_frames_override, self.sample_rate)
-                    } else {
-                        0.0
-                    };
+                    // Snapped when nothing rings, so the first repeat of a
+                    // new echo time does not dive.
+                    #[allow(clippy::cast_precision_loss)]
+                    let beat_ms =
+                        delay_frames_override as f32 / self.sample_rate.max(1.0) * 1_000.0;
                     self.siren_echo_beat_ms[i] = beat_ms;
-                    let echo_ms = if beat_ms > 0.0 {
-                        beat_ms
-                    } else {
-                        self.siren_echo_knob_ms[i]
-                    };
+                    let echo_ms = siren_bank::echo_ms(self.siren_echo_knob_ms[i], beat_ms);
                     if echo_ms > 0.0 {
                         self.siren_echo[i].set_delay_ms(echo_ms);
                         if !self.siren_echo_active[i] {
@@ -2566,6 +2570,16 @@ impl Engine {
                     }
                     let speed = self.siren_speed[i];
                     match shot.voice {
+                        SirenVoiceId::Box(tone) => {
+                            self.box_siren[i].press(tone);
+                            self.box_siren_key[i] = preset_id;
+                        }
+                        SirenVoiceId::Snare => {
+                            self.dub_snare[i].hit(usize::from(self.siren_snare));
+                        }
+                        SirenVoiceId::Laser => {
+                            self.laser[i].press(siren_bank::laser_every_ms(beat_ms));
+                        }
                         SirenVoiceId::Hk628(program) => {
                             self.hk628[i].trigger(dub_dsp::hk628_program(program));
                         }
@@ -2609,7 +2623,26 @@ impl Engine {
                     }
                 }
             }
+            Command::DeckLetGoSiren { idx, preset_id } => {
+                let i = idx as usize;
+                if i < DECK_COUNT {
+                    match siren_shot(preset_id as usize).map(|s| s.voice) {
+                        Some(SirenVoiceId::Laser) => self.laser[i].let_go(),
+                        _ if self.box_siren_key[i] == preset_id => self.box_siren[i].let_go(),
+                        _ => {}
+                    }
+                }
+            }
             Command::DeckReleaseSiren { idx } => {
+                if let Some(held) = self.box_siren.get_mut(idx as usize) {
+                    held.release();
+                }
+                if let Some(snare) = self.dub_snare.get_mut(idx as usize) {
+                    snare.release();
+                }
+                if let Some(laser) = self.laser.get_mut(idx as usize) {
+                    laser.let_go();
+                }
                 if let Some(siren) = self.siren.get_mut(idx as usize) {
                     siren.release();
                 }
@@ -2720,19 +2753,16 @@ impl Engine {
             } => {
                 let i = idx as usize;
                 if i < DECK_COUNT {
-                    // HK628 chip-clock (pitch + timing) now; the other voices
-                    // take the speed when they next fire.
+                    // The held siren, the laser and the HK628 bend now, under the hand;
+                    // the other voices take the speed when they next fire.
+                    self.box_siren[i].set_speed(speed);
+                    self.laser[i].set_speed(speed);
                     self.hk628[i].set_speed(speed);
                     self.siren_speed[i] = speed.clamp(0.25, 4.0);
-                    // Onboard PT2399 echo (all setters pure → RT-safe). A
-                    // beat-matched time from the last shot stands until the
-                    // next shot says otherwise.
+                    // Onboard echo (all setters pure → RT-safe). Beat-matched,
+                    // the knob moves it from one length on the beat to the next.
                     self.siren_echo_knob_ms[i] = delay_ms;
-                    let echo_ms = if self.siren_echo_beat_ms[i] > 0.0 {
-                        self.siren_echo_beat_ms[i]
-                    } else {
-                        delay_ms
-                    };
+                    let echo_ms = siren_bank::echo_ms(delay_ms, self.siren_echo_beat_ms[i]);
                     self.siren_echo[i].set_delay_ms(echo_ms);
                     self.siren_echo[i].set_feedback(feedback);
                     self.siren_echo[i].set_mix(mix);
@@ -2746,6 +2776,16 @@ impl Engine {
                         self.siren_echo_active[i] = true;
                     }
                     self.siren_volume[i] = volume.clamp(0.0, 2.0);
+                }
+            }
+            Command::DeckSetSirenSnareDub { idx, dub } => {
+                if let Some(snare) = self.dub_snare.get_mut(idx as usize) {
+                    snare.set_dub(dub);
+                }
+            }
+            Command::SetSirenSnare { id } => {
+                if usize::from(id) < dub_dsp::SNARE_PATCH_COUNT {
+                    self.siren_snare = id;
                 }
             }
             Command::DeckSetSirenVoice {
@@ -3844,28 +3884,40 @@ mod tests {
 
     #[test]
     fn siren_fire_preset_render_is_alloc_free() {
-        // M16 dub-siren runs on the audio thread every block. Firing presets
-        // (laser, machine gun), releasing, and rendering the slap-back tail
-        // must all stay allocation-free (the patch bank is precomputed off-RT).
+        // The siren runs on the audio thread every block: every key pressed,
+        // the DUB knob ridden, let go and stopped, with nothing allocated.
         let mut engine = engine_with_two_decks(0.3, 0.5);
         let mut out = vec![0.0_f32; 64];
         let mut rt = RealtimeContext::new();
         assert_no_alloc::assert_no_alloc(|| {
-            engine.apply_command(Command::DeckFireSirenPreset {
-                idx: 0,
-                preset_id: 2,
-                delay_frames_override: 0,
-            });
-            for _ in 0..200 {
-                engine.render_routed(&mut rt, &mut out, 4, &[Some(0), Some(2)]);
-            }
-            engine.apply_command(Command::DeckFireSirenPreset {
-                idx: 0,
-                preset_id: 4,
-                delay_frames_override: 9_600, // beat-matched echo override
-            });
-            for _ in 0..200 {
-                engine.render_routed(&mut rt, &mut out, 4, &[Some(0), Some(2)]);
+            for preset_id in 0..7 {
+                engine.apply_command(Command::DeckFireSirenPreset {
+                    idx: 0,
+                    preset_id,
+                    delay_frames_override: 9_600 * u32::from(preset_id % 2),
+                });
+                engine.apply_command(Command::SetSirenSnare { id: preset_id });
+                for n in 0..100_u8 {
+                    engine.apply_command(Command::DeckSetSirenSnareDub {
+                        idx: 0,
+                        dub: f32::from(n) * 0.01,
+                    });
+                    engine.apply_command(Command::DeckSetSirenControls {
+                        idx: 0,
+                        speed: 1.0 - f32::from(n) * 0.0035,
+                        delay_ms: 200.0 + f32::from(n) * 8.0,
+                        feedback: 0.7,
+                        mix: 0.8,
+                        volume: 1.0,
+                        filter: 0.3,
+                        echo_cut: false,
+                    });
+                    engine.render_routed(&mut rt, &mut out, 4, &[Some(0), Some(2)]);
+                }
+                engine.apply_command(Command::DeckLetGoSiren { idx: 0, preset_id });
+                for _ in 0..50 {
+                    engine.render_routed(&mut rt, &mut out, 4, &[Some(0), Some(2)]);
+                }
             }
             engine.apply_command(Command::DeckReleaseSiren { idx: 0 });
             for _ in 0..400 {
@@ -3991,7 +4043,7 @@ mod tests {
                 .deck(0)
                 .set_siren_controls(1.0, 200.0, feedback, mix, 1.0, 0.3, false)
                 .unwrap();
-            handle.deck(0).fire_siren_preset(0, 0).unwrap();
+            handle.deck(0).fire_siren_preset(5, 0).unwrap();
             let mut e = 0.0_f64;
             for b in 0..500 {
                 engine.render(&mut rt, &mut out);
@@ -4020,39 +4072,110 @@ mod tests {
         left
     }
 
-    /// "Beat-match the siren's echo" sets the echo's own time — the PT2399
-    /// the DJ hears — not the DS01E's internal slap-back, which is muted.
-    /// It used to do only the latter, so the preference changed nothing
-    /// (review, 2026-11-14). The DUB knob moving afterwards keeps the beat;
-    /// a shot without it goes back to the knob's time.
+    /// "Beat-match the siren's echo" keeps the repeats on the beat, and the
+    /// DUB knob still sets how long they are: it steps from one length on
+    /// the beat to the next. A press without a beat goes back to the knob's
+    /// own time.
     #[test]
-    fn beat_matched_siren_echo_sets_the_echo_time() {
+    fn beat_matched_siren_echo_stays_on_the_beat() {
         let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 256);
         let mut rt = RealtimeContext::new();
-        handle
-            .deck(0)
-            .set_siren_controls(1.0, 200.0, 0.5, 0.6, 1.0, 0.3, false)
-            .unwrap();
-        // One beat at 120 BPM.
-        handle.deck(0).fire_siren_preset(3, 24_000).unwrap();
-        let _ = render_left(&mut engine, &mut rt, 2);
-        assert!((engine.siren_echo[0].delay_ms() - 500.0).abs() < 1.0);
-        handle
-            .deck(0)
-            .set_siren_controls(1.0, 300.0, 0.6, 0.7, 1.0, 0.3, false)
-            .unwrap();
-        let _ = render_left(&mut engine, &mut rt, 1);
+        let mut time = |knob_ms: f32, beat_frames: Option<u32>| {
+            handle
+                .deck(0)
+                .set_siren_controls(1.0, knob_ms, 0.5, 0.6, 1.0, 0.3, false)
+                .unwrap();
+            if let Some(frames) = beat_frames {
+                handle.deck(0).fire_siren_preset(6, frames).unwrap();
+            }
+            let _ = render_left(&mut engine, &mut rt, 2);
+            engine.siren_echo[0].delay_ms()
+        };
+        // 70 BPM, a beat of 857 ms: three quarters of it at the knob's 640.
+        let at = |got: f32, want: f32| assert!((got - want).abs() < 1.0, "{got} ms, not {want}");
+        at(time(640.0, Some(41_143)), 642.9);
+        // The knob alone, the beat kept.
+        at(time(480.0, None), 428.6);
+        at(time(1_000.0, None), 857.1);
+        // 140 BPM: the same knob lands on a beat and a half.
+        at(time(640.0, Some(20_571)), 642.9);
+        // No beat: the knob's own time.
+        at(time(640.0, Some(0)), 640.0);
+    }
+
+    /// The box is held: it sounds until its key comes up. A key pressed over
+    /// another takes the box, and the first one's release is not its own.
+    #[test]
+    fn a_siren_key_sounds_until_that_key_comes_up() {
+        let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 256);
+        let mut rt = RealtimeContext::new();
+        let level = |x: &[f32]| x.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        handle.deck(0).fire_siren_preset(0, 0).unwrap();
+        let _ = render_left(&mut engine, &mut rt, 1_000);
         assert!(
-            (engine.siren_echo[0].delay_ms() - 500.0).abs() < 1.0,
-            "the knob took the beat away"
+            level(&render_left(&mut engine, &mut rt, 20)) > 0.05,
+            "it stopped by itself"
         );
-        // A beat longer than the chip's useful time halves: 70 BPM.
-        handle.deck(0).fire_siren_preset(3, 41_143).unwrap();
-        let _ = render_left(&mut engine, &mut rt, 1);
-        assert!((engine.siren_echo[0].delay_ms() - 428.6).abs() < 1.0);
-        handle.deck(0).fire_siren_preset(3, 0).unwrap();
-        let _ = render_left(&mut engine, &mut rt, 1);
-        assert!((engine.siren_echo[0].delay_ms() - 300.0).abs() < 1.0);
+        handle.deck(0).fire_siren_preset(1, 0).unwrap();
+        handle.deck(0).let_go_siren(0).unwrap();
+        let _ = render_left(&mut engine, &mut rt, 200);
+        assert!(
+            level(&render_left(&mut engine, &mut rt, 20)) > 0.05,
+            "the old key's release stopped the new one"
+        );
+        handle.deck(0).let_go_siren(1).unwrap();
+        let _ = render_left(&mut engine, &mut rt, 100);
+        assert_eq!(engine.deck(0).load_siren_state(), 0);
+        assert!(level(&render_left(&mut engine, &mut rt, 20)) < 1e-4);
+    }
+
+    /// A shot plays through however short the press; the laser held fires
+    /// again and again, and stops at the zap in the air.
+    #[test]
+    fn a_shot_plays_through_and_a_held_laser_keeps_firing() {
+        let mut rt = RealtimeContext::new();
+        for (id, plays) in [(5_u8, 15), (6, 40)] {
+            let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 256);
+            handle.deck(0).fire_siren_preset(id, 0).unwrap();
+            handle.deck(0).let_go_siren(id).unwrap();
+            let _ = render_left(&mut engine, &mut rt, plays);
+            assert_eq!(engine.deck(0).load_siren_state(), 1, "{id} was cut");
+            let _ = render_left(&mut engine, &mut rt, 100);
+            assert_eq!(engine.deck(0).load_siren_state(), 0, "{id} went on");
+        }
+
+        let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 256);
+        handle.deck(0).fire_siren_preset(6, 0).unwrap();
+        let _ = render_left(&mut engine, &mut rt, 400);
+        let held = render_left(&mut engine, &mut rt, 50);
+        assert!(held.iter().any(|s| s.abs() > 0.05), "it fired once");
+        handle.deck(0).let_go_siren(6).unwrap();
+        let _ = render_left(&mut engine, &mut rt, 70);
+        assert_eq!(engine.deck(0).load_siren_state(), 0);
+    }
+
+    /// The snare key plays the drum the DJ chose, and the DUB knob opens its
+    /// room; a drum past the end changes nothing.
+    #[test]
+    fn the_snare_is_the_one_chosen_and_follows_the_knob() {
+        let play = |snare: Option<u8>, dub: f32| {
+            let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 256);
+            let mut rt = RealtimeContext::new();
+            if let Some(id) = snare {
+                handle.set_siren_snare(id).unwrap();
+            }
+            handle.deck(0).set_siren_snare_dub(dub).unwrap();
+            handle.deck(0).fire_siren_preset(5, 0).unwrap();
+            render_left(&mut engine, &mut rt, 188)
+        };
+        let of_choice = [play(Some(0), 0.0), play(Some(1), 0.0), play(Some(2), 0.0)];
+        assert_eq!(play(None, 0.0), of_choice[1], "a fresh engine plays Fat");
+        assert_eq!(play(Some(3), 0.0), of_choice[1]);
+        assert_ne!(of_choice[0], of_choice[1]);
+        assert_ne!(of_choice[1], of_choice[2]);
+
+        let tail = |x: &[f32]| x[24_000..].iter().map(|s| s * s).sum::<f32>();
+        assert!(tail(&play(Some(1), 0.55)) > tail(&of_choice[1]) * 10.0);
     }
 
     /// The siren adds to a track already near full scale; on its own it
@@ -4091,7 +4214,8 @@ mod tests {
             .deck(0)
             .set_siren_controls(1.0, 300.0, 0.8, 0.8, 1.0, 0.3, false)
             .unwrap();
-        handle.deck(0).fire_siren_preset(3, 0).unwrap();
+        handle.deck(0).fire_siren_preset(6, 0).unwrap();
+        handle.deck(0).let_go_siren(6).unwrap();
         // Two repeats into the Laser's tail.
         let ringing = render_left(&mut engine, &mut rt, 120);
         let before = ringing[ringing.len() - 96..]
@@ -4118,8 +4242,9 @@ mod tests {
         assert!(replay < 1e-3, "the old tail came back at {replay}");
     }
 
-    /// The DUB knob's "slower and deeper" reaches every shot, not only
-    /// the two HK628 ones: at speed 0.65 each shot crosses zero less often.
+    /// The DUB knob's "slower and deeper" reaches every pitched key: at speed
+    /// 0.65 each crosses zero less often. (The snare is mostly noise, and
+    /// takes the knob its own way.)
     #[test]
     fn dub_speed_deepens_every_shot() {
         let crossings = |id: u8, speed: f32| -> usize {
@@ -4139,6 +4264,9 @@ mod tests {
                 .count()
         };
         for (id, shot) in SIREN_BANK.iter().enumerate() {
+            if shot.voice == SirenVoiceId::Snare {
+                continue;
+            }
             let id = u8::try_from(id).unwrap();
             let (native, deep) = (crossings(id, 1.0), crossings(id, 0.65));
             assert!(
@@ -4151,9 +4279,8 @@ mod tests {
 
     #[test]
     fn siren_bank_routes_each_shot_to_its_chip() {
-        // One flat bank, three chips: firing a shot wakes exactly the voice
-        // it names and leaves the other two idle. An id past the bank does
-        // nothing.
+        // One flat bank, several voices: a key wakes exactly the one it
+        // names and leaves the others idle. An id past the bank does nothing.
         let mut rt = RealtimeContext::new();
         let mut out = vec![0.0_f32; 256 * 2];
         for (id, shot) in SIREN_BANK.iter().enumerate() {
@@ -4161,15 +4288,26 @@ mod tests {
             let id = u8::try_from(id).unwrap();
             handle.deck(0).fire_siren_preset(id, 0).unwrap();
             engine.render(&mut rt, &mut out);
+            let held = engine.box_siren[0].is_sounding();
+            let snare = engine.dub_snare[0].is_sounding();
+            let laser = engine.laser[0].is_sounding();
             let hk = engine.hk628[0].state() == dub_dsp::Hk628State::Sounding;
             let ds = engine.siren[0].state() == dub_dsp::SirenState::Sounding;
             let sn = engine.sn76477[0].state_code() != 0;
             let expected = match shot.voice {
-                SirenVoiceId::Hk628(_) => (true, false, false),
-                SirenVoiceId::Ds01e(_) => (false, true, false),
-                SirenVoiceId::Sn76477(_) => (false, false, true),
+                SirenVoiceId::Box(_) => [true, false, false, false, false, false],
+                SirenVoiceId::Snare => [false, true, false, false, false, false],
+                SirenVoiceId::Laser => [false, false, true, false, false, false],
+                SirenVoiceId::Hk628(_) => [false, false, false, true, false, false],
+                SirenVoiceId::Ds01e(_) => [false, false, false, false, true, false],
+                SirenVoiceId::Sn76477(_) => [false, false, false, false, false, true],
             };
-            assert_eq!((hk, ds, sn), expected, "{} woke the wrong chip", shot.name);
+            assert_eq!(
+                [held, snare, laser, hk, ds, sn],
+                expected,
+                "{} woke the wrong voice",
+                shot.name
+            );
         }
 
         let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 64);
@@ -4183,8 +4321,8 @@ mod tests {
 
     #[test]
     fn siren_preset_fire_drives_published_state() {
-        // Simple-mode presets route to the HK628 chip voice; firing one must
-        // drive the published telemetry the UI polls, and it must self-terminate.
+        // Firing a shot drives the published telemetry the UI polls, and
+        // it ends by itself.
         let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 64);
         let mut rt = RealtimeContext::new();
         let mut out = vec![0.0_f32; 256 * 2];
@@ -4192,10 +4330,8 @@ mod tests {
         engine.render(&mut rt, &mut out);
         assert_eq!(engine.deck(0).load_siren_state(), 0);
 
-        // Alarm (shot 1) is an HK628 program bounded by its `total_ms`.
-        handle.deck(0).fire_siren_preset(1, 0).unwrap();
+        handle.deck(0).fire_siren_preset(5, 0).unwrap();
         engine.render(&mut rt, &mut out);
-        assert_eq!(engine.hk628[0].state(), dub_dsp::Hk628State::Sounding);
         assert_eq!(engine.deck(0).load_siren_state(), 1);
 
         let mut idled = false;
@@ -4206,7 +4342,7 @@ mod tests {
                 break;
             }
         }
-        assert!(idled, "HK628 one-shot never returned to idle");
+        assert!(idled, "the snare never returned to idle");
     }
 
     #[test]
@@ -4218,11 +4354,11 @@ mod tests {
         let mut rt = RealtimeContext::new();
         let mut out = vec![0.0_f32; 64 * 2];
 
-        // Echo first (mutes the — absent — dry), then fire preset 0 (HK628
-        // Rifle) summed on top.
+        // Echo first (mutes the — absent — dry), then fire the
+        // snare summed on top.
         let lp = dub_dsp::one_pole_coeff(8_000.0, 48_000.0);
         handle.deck(0).engage_echo(256, 0.6, lp, f64::NAN).unwrap();
-        handle.deck(0).fire_siren_preset(0, 0).unwrap();
+        handle.deck(0).fire_siren_preset(5, 0).unwrap();
 
         let mut peak = 0.0_f32;
         for _ in 0..40 {
@@ -4231,9 +4367,7 @@ mod tests {
                 peak = peak.max(s.abs());
             }
         }
-        // The HK628 voice is trimmed to ~-14 LUFS (music level), so a fired
-        // preset peaks ~0.14, not full-scale; 0.05 confirms it's audible (not
-        // silenced by the echo dry-mute) without assuming the old hot level.
+        // 0.05 is audible, not silenced by the echo's dry-mute.
         assert!(
             peak > 0.05,
             "siren inaudible with echo engaged: peak {peak}"
@@ -4875,7 +5009,7 @@ mod tests {
         // On a music deck the siren renders AFTER the rack, untouched — a
         // siren through the Big Knob would lose its bottom. On the DUB FX
         // channel the deck IS the rack and the siren is routed into it on
-        // purpose (the `→ FX` pill): fire the Sine shot with the Big Knob at
+        // purpose (the `→ FX` pill): hold the Rise tone with the Big Knob at
         // its top detent and the FX deck's output must be the high-passed
         // remainder, well below the music deck's untouched siren.
         let energy = |mode: ControlMode| {
@@ -6125,13 +6259,14 @@ mod tests {
         );
     }
 
-    /// A track loaded onto a record that is already turning starts two
-    /// seconds before its start: the hand is still on the laptop, and by
+    /// A track loaded onto a record that is already turning starts one
+    /// second before its start: the hand is still on the laptop, and by
     /// the time it reaches the platter the first beat would be gone and
-    /// the record need winding back (Daniel, 2026-11-29). A stopped
-    /// record, or a deck on its own clock, loads at the start as ever.
+    /// the record need winding back (Daniel, 2026-11-29; 2 s → 1 s
+    /// 2026-12-05). A stopped record, or a deck on its own clock, loads at
+    /// the start as ever.
     #[test]
-    fn a_load_onto_a_turning_record_starts_two_seconds_early() {
+    fn a_load_onto_a_turning_record_starts_one_second_early() {
         let sr = 48_000.0_f32;
         let block = 256_usize;
         let (mut engine, mut tx) = engine_with_tc_deck0(sr, block);
@@ -6171,8 +6306,12 @@ mod tests {
         load(&mut engine);
         let at = engine.deck(0).position_frames();
         assert!(
-            (at + 2.0 * 48_000.0).abs() < 1.0,
-            "loaded at {at}, not two seconds before the start"
+            (at + LOAD_LEAD_SECS * 48_000.0).abs() < 1.0,
+            "loaded at {at}, not {LOAD_LEAD_SECS} s before the start"
+        );
+        assert!(
+            (LOAD_LEAD_SECS - 1.0).abs() < f64::EPSILON,
+            "the lead is one second (Daniel, 2026-12-05)"
         );
         turn(&mut engine, 100, 1.0);
         let moved = engine.deck(0).position_frames() - at;
@@ -9508,9 +9647,9 @@ mod tests {
 
 #[cfg(test)]
 mod siren_bank_tests {
-    //! What the five shots sound like through the deck bus, as a fence:
+    //! What the bank sounds like through the deck bus, as a fence:
     //! their level and how promptly they report idle. Both were wrong
-    //! once — Laser and Siren sat ten dB over the chip shots, and the
+    //! once — two chip shots sat ten dB over the others, and the
     //! Sine voice reported "sounding" for two silent seconds after its
     //! release, which the meter faithfully drew as a needle that would
     //! not fall.
@@ -9522,6 +9661,9 @@ mod siren_bank_tests {
     /// sampler's auto-gain and the HK628's output trim aim at
     /// (`SIREN_BUS_TRIM`).
     const TARGET_LUFS: f64 = -17.0;
+    /// The snare's: 2 dB over the tones, the balance Daniel picked the three
+    /// drums at. A hit is over before the ear has finished adding it up.
+    const SNARE_LUFS: f64 = -15.0;
 
     struct Rendered {
         lufs: f64,
@@ -9531,13 +9673,19 @@ mod siren_bank_tests {
         idle_at: f32,
     }
 
-    fn render_shot(id: usize) -> Rendered {
+    /// Key `id` pressed, and let go after a second and a half. The snare is
+    /// measured with its room where the knob was voiced (55 %), and by its
+    /// first 400 ms, one loudness block: averaged over the tail, a hit reads
+    /// quieter the longer it rings.
+    fn render_shot(id: usize, snare: u8) -> Rendered {
         const SR: u32 = 48_000;
         #[allow(clippy::cast_precision_loss)]
         let sr = SR as f32;
         let (mut engine, mut handle) = Engine::new_with_handle(sr, 64);
         let mut rt = RealtimeContext::new();
         let mut out = vec![0.0_f32; 256 * 2];
+        handle.set_siren_snare(snare).unwrap();
+        handle.deck(0).set_siren_snare_dub(0.55).unwrap();
         handle
             .deck(0)
             .fire_siren_preset(u8::try_from(id).unwrap(), 0)
@@ -9546,6 +9694,10 @@ mod siren_bank_tests {
         let mut idle_block: Option<usize> = None;
         let blocks = SR as usize * 8 / 256;
         for b in 0..blocks {
+            if b == SR as usize * 3 / 2 / 256 {
+                let id = u8::try_from(id).unwrap();
+                handle.deck(0).let_go_siren(id).unwrap();
+            }
             out.fill(0.0);
             engine.render(&mut rt, &mut out);
             all.extend_from_slice(&out);
@@ -9560,7 +9712,12 @@ mod siren_bank_tests {
             .map_or(0.0, |i| i as f32 / 2.0 / sr);
         #[allow(clippy::cast_precision_loss)]
         let idle_at = idle_block.map_or(f32::INFINITY, |b| b as f32 * 256.0 / sr);
-        let lufs = dub_dsp::measure_clip_loudness(&all, SR, 2)
+        let heard = if SIREN_BANK[id].voice == SirenVoiceId::Snare {
+            &all[..19_200 * 2]
+        } else {
+            &all[..]
+        };
+        let lufs = dub_dsp::measure_clip_loudness(heard, SR, 2)
             .lufs_i
             .expect("a shot is loud enough to measure");
         Rendered {
@@ -9573,20 +9730,26 @@ mod siren_bank_tests {
     #[test]
     fn siren_bank_shots_are_level_matched() {
         for (id, shot) in SIREN_BANK.iter().enumerate() {
-            let r = render_shot(id);
-            assert!(
-                (r.lufs - TARGET_LUFS).abs() <= 1.0,
-                "{} measures {:.1} LUFS, target {TARGET_LUFS} ± 1",
-                shot.name,
-                r.lufs
-            );
+            let (drums, target) = if shot.voice == SirenVoiceId::Snare {
+                (0..3, SNARE_LUFS)
+            } else {
+                (1..2, TARGET_LUFS)
+            };
+            for snare in drums {
+                let lufs = render_shot(id, snare).lufs;
+                assert!(
+                    (lufs - target).abs() <= 1.0,
+                    "{} ({snare}) measures {lufs:.1} LUFS, target {target} ± 1",
+                    shot.name
+                );
+            }
         }
     }
 
     #[test]
     fn siren_bank_shots_report_idle_as_soon_as_they_are_quiet() {
         for (id, shot) in SIREN_BANK.iter().enumerate() {
-            let r = render_shot(id);
+            let r = render_shot(id, 1);
             assert!(r.idle_at.is_finite(), "{} never reported idle", shot.name);
             let lag = r.idle_at - r.audible_until;
             assert!(

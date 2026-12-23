@@ -72,6 +72,24 @@
 use ringbuf::traits::{Consumer, Observer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 
+/// Target ring fill, in render blocks, that [`ThruSource::render_into`]
+/// resyncs down to after a render-thread stall.
+///
+/// The input IOProc keeps filling the ring whenever the render thread is
+/// starved — a CPU spike from another app launching is the real-world
+/// case (observed 2026-12-04: opening a browser mid-set). Popping exactly
+/// one block per block never drains that backlog, so it would bank as
+/// *permanent* added latency until the app restarts (the only thing that
+/// empties the ring). When the fill has grown past this many blocks, we
+/// skip the oldest excess so latency self-heals back to target.
+///
+/// Two blocks leaves one block of jitter slack after the block this call
+/// pops — enough to ride normal input/output interleave without a false
+/// resync, while capping banked latency at ~one block instead of letting
+/// a stall's backlog persist. Steady-state fill sits below one block, so
+/// the skip never fires in normal play.
+const THRU_RESYNC_TARGET_BLOCKS: usize = 2;
+
 /// Off-RT config for [`ThruSource::new`]. Validated against the engine
 /// sample rate by [`ThruInputConfig::validate`] before attach.
 #[derive(Debug, Clone, Copy)]
@@ -331,10 +349,27 @@ impl ThruSource {
             return;
         }
 
+        // Resync after a stall: if the ring has banked more than
+        // `THRU_RESYNC_TARGET_BLOCKS` blocks (the render thread was
+        // starved while the input IOProc kept filling), skip the oldest
+        // excess so latency returns to target instead of persisting
+        // forever. Dropping the most-stale samples is a one-off ~ms
+        // discontinuity — vastly better than seconds of banked lag that
+        // only a restart would clear. Whole stereo frames only, so L/R
+        // alignment is preserved. RT-safe: `occupied_len` is an atomic
+        // load and `skip` advances the read index with no allocation.
+        let block_samples = frames * 2;
+        let target = block_samples.saturating_mul(THRU_RESYNC_TARGET_BLOCKS);
+        let occupied = self.rx.occupied_len();
+        if occupied > target {
+            let excess = (occupied - target) & !1;
+            self.rx.skip(excess);
+        }
+
         // Pull n stereo frames from the input ring. Cap at scratch
         // size — any overflow simply waits for the next block (a
         // 4 s ring at 48 kHz absorbs any plausible block size).
-        let want = (frames * 2).min(self.scratch.len());
+        let want = block_samples.min(self.scratch.len());
         let popped = self.rx.pop_slice(&mut self.scratch[..want]);
         // Defensive: align to whole stereo frames. The IOProc only
         // ever pushes whole frames (channels × N), so `popped` is
@@ -1186,5 +1221,76 @@ mod tests {
                 "frame {i}: record tap must stay interleaved stereo"
             );
         }
+    }
+
+    // -------- Stall recovery (resync) --------
+
+    #[test]
+    fn a_stall_backlog_resyncs_instead_of_banking_latency() {
+        // A render-thread stall lets the input IOProc pile samples into
+        // the ring. Model it: prime the ring with many blocks of backlog,
+        // then render one normal block. Without resync, one block/block
+        // leaves the backlog in the ring as permanent latency. With
+        // resync, the fill drops to the target in a single render.
+        let cfg = cfg_default(); // 256-frame blocks
+        let frames = 256;
+        let (mut src, mut tx) = build(cfg, 48_000);
+
+        // 40 blocks of backlog = ~0.21 s banked at 48 kHz.
+        let backlog_frames = frames * 40;
+        let pushed = push_const(&mut tx, backlog_frames, 0.5, -0.5);
+        assert_eq!(pushed, backlog_frames * 2);
+        assert_eq!(src.available(), backlog_frames * 2);
+
+        let mut out = zeros(frames);
+        src.render_into(&mut out, 1.0, 2, 0);
+
+        // After one render the fill must be back at the target
+        // (THRU_RESYNC_TARGET_BLOCKS blocks) minus the block just popped,
+        // i.e. ~one block of jitter slack — NOT the whole backlog.
+        let ceiling = THRU_RESYNC_TARGET_BLOCKS * frames * 2;
+        assert!(
+            src.available() <= ceiling,
+            "banked latency not drained: {} samples still queued (ceiling {ceiling})",
+            src.available()
+        );
+    }
+
+    #[test]
+    fn a_modest_fill_is_not_resynced() {
+        // A fill at or below the target must pass through untouched — no
+        // samples dropped in normal play, where the ring oscillates below
+        // one block as input and output interleave.
+        let cfg = cfg_default(); // 256-frame blocks
+        let frames = 256;
+        let (mut src, mut tx) = build(cfg, 48_000);
+
+        // Exactly one block queued — well under the target; nothing skipped.
+        push_const(&mut tx, frames, 0.25, -0.25);
+
+        let mut out = zeros(frames);
+        src.render_into(&mut out, 1.0, 2, 0);
+
+        // Every queued frame was played, none skipped: the output carries
+        // the pushed constant and the ring is empty afterwards.
+        assert_eq!(src.available(), 0, "a sub-target fill must not be skipped");
+        for i in 0..frames {
+            assert!(
+                (out[i * 2] - 0.25).abs() < 1e-6 && (out[i * 2 + 1] + 0.25).abs() < 1e-6,
+                "frame {i}: a modest fill must pass through unskipped"
+            );
+        }
+    }
+
+    #[test]
+    fn resync_skip_is_alloc_free() {
+        let cfg = cfg_default();
+        let frames = 256;
+        let (mut src, mut tx) = build(cfg, 48_000);
+        push_const(&mut tx, frames * 40, 0.5, -0.5);
+        let mut out = zeros(frames);
+        assert_no_alloc(|| {
+            src.render_into(&mut out, 1.0, 2, 0);
+        });
     }
 }

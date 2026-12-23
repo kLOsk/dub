@@ -506,8 +506,8 @@ const HK628_PROGRAMS: [Hk628Program; 8] = [
         repeat: true,
         total_ms: 1486.0,
         echo: false,
-        // Level-matched to the bank's −14 LUFS with Alarm, Sine, Laser and
-        // Siren (`dub-engine` `siren_bank_shots_are_level_matched`).
+        // Level-matched to the siren bank's −14 LUFS (`dub-engine`
+        // `siren_bank_shots_are_level_matched`).
         volume: 0.77,
     },
     Hk628Program {

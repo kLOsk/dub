@@ -1129,6 +1129,9 @@ struct LibraryView: View {
     /// tokens", which is exactly what `DubLibrary.search`
     /// implements.
     @State private var searchText: String = ""
+    /// The search box was emptied by picking a list, not by the DJ's
+    /// typing — see `openList`.
+    @State private var searchClearedByPick = false
 
     /// Materialised track-row buffer. Refreshed whenever the
     /// source / search / library-state changes. M11d.2 still
@@ -1342,6 +1345,13 @@ struct LibraryView: View {
             // keystroke survives the sleep.
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
+            // A search ended by picking a list: that pick has fetched the
+            // list already, and a second fetch here would drop the row
+            // the DJ selected in the meantime.
+            if searchClearedByPick {
+                searchClearedByPick = false
+                if searchText.isEmpty { return }
+            }
             refreshTracks()
         }
         .onChange(of: libraryModel.analysisGeneration) { _ in
@@ -1838,7 +1848,28 @@ struct LibraryView: View {
         LibraryListTiming.picked()
         searchFocused = false
         NSApp.keyWindow?.makeFirstResponder(nil)
-        selectedSource = source
+        openList(source)
+    }
+
+    /// Put a list on screen — the whole list. A search left in the box
+    /// kept narrowing whatever was picked next, and with its matches from
+    /// elsewhere underneath the picked playlist looked exactly like the
+    /// search it replaced: "clicking on a playlist doesn't open the
+    /// playlist, I have to remove the search first" (Daniel, 2026-12-06).
+    /// So picking a list ends the search. The list already on screen,
+    /// picked again, is fetched afresh here; any other is fetched by the
+    /// change of source, and `refreshTracks` reads the box as it is now.
+    private func openList(_ source: LibrarySource) {
+        let hadSearch = !searchText.isEmpty
+        if hadSearch {
+            searchText = ""
+            searchClearedByPick = true
+        }
+        if selectedSource != source {
+            selectedSource = source
+        } else if hadSearch {
+            refreshTracks()
+        }
     }
 
     // MARK: - Right pane (search + track list)
@@ -1977,7 +2008,7 @@ struct LibraryView: View {
         // on the last re-scan) renders dimmed.
         let stale = slot != nil && slot?.resolvedId == nil
         Button {
-            if slot != nil { selectedSource = .favoriteSlot(slot: index) }
+            if slot != nil { openList(.favoriteSlot(slot: index)) }
         } label: {
             HStack(spacing: DubSpacing.xs) {
                 Image(systemName: slot == nil ? "plus" : "star.fill")
@@ -3812,7 +3843,7 @@ struct LibraryView: View {
     private func selectSidebar(_ source: LibrarySource) {
         searchFocused = false
         NSApp.keyWindow?.makeFirstResponder(nil)
-        selectedSource = source
+        openList(source)
     }
 
     /// The row a browse lands on — pure, so it is tested without a view.

@@ -90,7 +90,8 @@ struct GlobalRackBar: View {
             group(flexible: false) {
                 SirenRackGroup(
                     state: siren,
-                    onPreset: callbacks.onSirenPreset,
+                    onPress: callbacks.onSirenPress,
+                    onLetGo: callbacks.onSirenLetGo,
                     onDubMacro: callbacks.onSirenDubMacro,
                     onOutput: callbacks.onSirenOutput)
             }

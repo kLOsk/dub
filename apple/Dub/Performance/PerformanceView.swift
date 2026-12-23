@@ -644,8 +644,8 @@ struct PerformanceView: View {
                     presetNames: model.sirenPresetLabels,
                     sounding: sounding,
                     lastShot: model.lastSirenShot,
-                    fireCount: model.sirenFireCount,
                     dubMacro: model.sirenDub,
+                    echoBeats: model.sirenEchoBeats,
                     legends: sirenPresetKeys)
                 : nil,
             sampler: sampleShelfState(output: model.samplerOutputState),
@@ -765,7 +765,8 @@ struct PerformanceView: View {
     /// same discipline `KeyEventMonitorHost` uses.
     private var rackBarCallbacks: GlobalRackBarCallbacks {
         GlobalRackBarCallbacks(
-            onSirenPreset: { idx in model.fireSirenPresetOnRack(index: idx) },
+            onSirenPress: { idx in model.pressSiren(index: idx) },
+            onSirenLetGo: { idx in model.letGoSiren(index: idx) },
             onSirenDubMacro: { value in model.setSirenDubOnRack(value) },
             onSirenOutput: { output in model.sirenOutput = output },
             sampler: sampleShelfCallbacks)

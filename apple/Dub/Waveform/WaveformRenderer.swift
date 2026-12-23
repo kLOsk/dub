@@ -46,7 +46,7 @@ import DubCore
 /// order, type, and padding match exactly so we `memcpy` it into
 /// the uniforms buffer with no per-frame allocation.
 ///
-/// Eleven 4-byte fields = 44 bytes total. Padded out to 64 bytes by
+/// Fifteen 4-byte fields = 60 bytes total. Padded out to 64 bytes by
 /// the per-region stride below (see `uniformStridePerRegion`).
 private struct WaveformUniforms {
     /// First *raw* broadband chunk for this region (ring offset).
@@ -141,6 +141,15 @@ private struct WaveformUniforms {
     /// (which warped + wobbled the lead-in on long tracks). `1.0`
     /// reproduces the original full-span mapping exactly.
     var regionFillFrac: Float
+    /// The track's own chunk index of this region's first raw chunk
+    /// (negative in the lead-in), and the track's chunk count. The shader
+    /// draws a column outside `[0, peaksLen)` as silence whatever its
+    /// ring slot holds — `reset()` does not clear the ring, so the slots
+    /// either side of a track keep the last source's peaks: the "ghost
+    /// waveform" before a track's start and after its end (Daniel,
+    /// 2026-12-06).
+    var firstGlobalChunk: Int32
+    var peaksLen: UInt32
 }
 
 /// Renderer orientation. Vertical is the Performance-mode default
@@ -359,93 +368,146 @@ private struct BeatGridVertexLayout {
     var visibleHalfNDC: Float
 }
 
+/// The pitch the time axis is drawn at: the fader's, and not the hand's.
+///
+/// The axis is in room seconds, so it has to know how fast the record
+/// runs. Three rules have picked that speed:
+///
+/// - *The held pitch* (to 2026-09-23) moved once the platter had been
+///   still for a third of a second: a −8 → +8 sweep scrolled at the old
+///   scale and then jumped into the new one.
+/// - *The platter, live* (to 2026-12-22) followed the sweep, and every
+///   brake at the spindle with it. A brake of 3 % for two seconds moves
+///   the beat 60 ms; the stretch alone moved a line two seconds ahead
+///   another 60 ms the same way and took it back on release, so a DJ
+///   matching two strips by eye saw more correction than they had made.
+/// - *This one* follows a slow change and holds the scale through a quick
+///   one, until the speed is back or has settled somewhere else. Then it
+///   glides. While it holds, the picture says where the beats will fall
+///   when the hand lets go.
+///
+/// **What parts them is how still the speed sits afterwards.** How fast
+/// it changes does not: a brake and a fader thrown to a new tempo both
+/// run at 10–30 %/s. But a finger dragging on a platter does not hold it
+/// inside ±0.35 % for a second, and a fader does. On the first set (23
+/// hand nudges, 31 fader moves) see `docs/history/CURRENT.md`.
+///
+/// STOP, START, a scratch and a needle in the air are quick, out of the
+/// band, or no reading at all, so they hold the scale the same way.
+struct PlatterAxisFollower {
+    /// A turntable fader's widest range; past it is a hand on the record.
+    static let band: Double = 50
+    /// Pitch-% a second. Slower than this is followed as it goes.
+    static let followSlew: Double = 3
+    /// How far behind the platter the axis follows: long enough for the
+    /// start of a brake to show its speed before it reaches the picture.
+    static let lagSecs: Double = 0.3
+    /// What one reading may stray from the next on a steady record.
+    static let jitter: Double = 1.2
+    /// A new speed is the fader's once it has sat this long…
+    static let settleSecs: Double = 1
+    /// …inside plus or minus this much.
+    static let settleWithin: Double = 0.35
+    /// This near the scale already drawn, the hand has let go.
+    static let backWithin: Double = 0.4
+    static let glideSecs: Double = 0.2
+    /// The fastest the picture rescales, pitch-% a second.
+    static let maxGlide: Double = 40
+
+    /// Readings are averaged into slices, so the rule sees the same
+    /// history at 60 frames a second and at 120.
+    private static let sliceSecs: Double = 0.025
+    private static let lagSlices = Int((lagSecs / sliceSecs).rounded())
+    private static let settleSlices = Int((settleSecs / sliceSecs).rounded())
+    /// The slices a speed is read off at either end of the lag.
+    private static let edge = 3
+
+    private(set) var axisPitch: Double = 0
+    private var target: Double = 0
+    private var holding = true
+    /// Newest at `head - 1`; `nil` = not a tempo (stopped or out of
+    /// band). A fixed ring — this runs on the render thread.
+    private var slices = [Double?](repeating: nil, count: settleSlices)
+    private var head = 0
+    private var sliceSum: Double = 0
+    private var sliceTime: Double = 0
+    private var sliceIsATempo = true
+
+    mutating func step(livePitch: Double?, dt: Double) -> Double {
+        let dt = min(max(dt.isFinite ? dt : 0, 0), 0.1)
+        if let live = livePitch, live.isFinite, abs(live) <= Self.band {
+            sliceSum += live * dt
+        } else {
+            sliceIsATempo = false
+        }
+        sliceTime += dt
+        if sliceTime >= Self.sliceSecs {
+            slices[head] = sliceIsATempo ? sliceSum / sliceTime : nil
+            head = (head + 1) % slices.count
+            (sliceSum, sliceTime, sliceIsATempo) = (0, 0, true)
+            judge()
+        }
+        guard !holding else { return axisPitch }
+        let eased = (target - axisPitch) * (1 - exp(-dt / Self.glideSecs))
+        let cap = Self.maxGlide * dt
+        axisPitch += min(max(eased, -cap), cap)
+        return axisPitch
+    }
+
+    /// Whether the newest slice leaves the axis following or holding.
+    private mutating func judge() {
+        guard let recent = spread(back: 0, count: Self.lagSlices),
+              let now = spread(back: 0, count: Self.edge)?.mean,
+              let was = spread(back: Self.lagSlices - Self.edge, count: Self.edge)?.mean
+        else {
+            holding = true
+            return
+        }
+        let slow = Self.followSlew * Self.lagSecs
+        if abs(now - was) > slow || recent.high - recent.low > slow + Self.jitter {
+            holding = true
+        } else if holding, abs(recent.mean - axisPitch) <= Self.backWithin || hasSettled() {
+            holding = false
+        }
+        if !holding { target = was }
+    }
+
+    /// The last `settleSecs`, a quarter at a time, all at one speed.
+    private func hasSettled() -> Bool {
+        let quarter = slices.count / 4
+        var low = Double.infinity
+        var high = -Double.infinity
+        for k in 0..<4 {
+            guard let mean = spread(back: k * quarter, count: quarter)?.mean else { return false }
+            low = min(low, mean)
+            high = max(high, mean)
+        }
+        return high - low <= 2 * Self.settleWithin
+    }
+
+    /// `count` slices ending `back` before the newest; `nil` if any of
+    /// them was not a tempo.
+    private func spread(back: Int, count: Int) -> (mean: Double, low: Double, high: Double)? {
+        var sum = 0.0
+        var low = Double.infinity
+        var high = -Double.infinity
+        for k in 1...count {
+            guard let v = slices[(head - back - k + 2 * slices.count) % slices.count] else {
+                return nil
+            }
+            sum += v
+            low = min(low, v)
+            high = max(high, v)
+        }
+        return (sum / Double(count), low, high)
+    }
+}
+
 /// Lock-protected snapshot of every SwiftUI-pushed renderer
 /// property (M11d.6 round 5). The main thread updates this via
 /// the per-field setters at `updateNSView` time; the render
 /// thread snapshots the whole struct once per draw with a single
 /// lock acquisition.
-/// The pitch the time axis is drawn at — the platter's, followed
-/// while the fader moves, held exactly through everything else.
-///
-/// The axis used to take the deck's *held* pitch, which only moved
-/// once the platter had been still for a third of a second: a −8 → +8
-/// sweep scrolled faster at the old scale and then jumped into the
-/// new one at the end (rig, 2026-09-23). Serato stretches the picture
-/// with the fader, and so does this.
-///
-/// **A fader is slow; nothing else is.** A hand on the pitch fader
-/// moves it at tens of percent a second; STOP brakes the platter by
-/// hundreds, START spins it up as fast, and a scratch — even a slow
-/// drag that never leaves the fader's band — faster still. So the
-/// follower measures the rate of change over `slewWindowSecs`, and any
-/// motion above `maxFaderSlew`, or any reading outside the band or
-/// with the deck stopped, counts as not-a-tempo. The axis then keeps
-/// *exactly* the zoom it had: it follows the pitch as it was `lagSecs`
-/// ago, which is longer than a scratch or a brake takes to show its
-/// speed, so their first frames never reach it. It rejoins once the
-/// platter has been calm for `rejoinSecs` — after STOP/START or a
-/// scratch that is the same fader position, so the picture never moves.
-struct PlatterAxisFollower {
-    /// A turntable fader's widest range; past it is a hand on the record.
-    static let band: Double = 50
-    /// Faster than this (pitch-% a second) is not a fader.
-    static let maxFaderSlew: Double = 40
-    static let slewWindowSecs: Double = 0.1
-    /// Longer than a brake or a scratch takes to exceed `maxFaderSlew`.
-    static let lagSecs: Double = 0.08
-    static let rejoinSecs: Double = 0.35
-    /// Takes the edge off per-frame jitter without trailing the hand.
-    static let smoothingSecs: Double = 0.05
-    /// The fastest the picture rescales on its way back after a hold.
-    static let maxSlewPerSec: Double = 60
-
-    private(set) var axisPitch: Double = 0
-    private var now: Double = 0
-    private var calmSince: Double = 0
-    /// Recent readings, newest last; `nil` = not a tempo (stopped or
-    /// out of band). A fixed ring — this runs on the render thread.
-    private var times = [Double](repeating: -.infinity, count: 48)
-    private var values = [Double?](repeating: nil, count: 48)
-    private var head = 0
-
-    /// The newest reading at or before `t`.
-    private func reading(at t: Double) -> Double?? {
-        var k = head
-        for _ in 0..<times.count {
-            k = (k - 1 + times.count) % times.count
-            if times[k] <= t { return .some(values[k]) }
-        }
-        return .none
-    }
-
-    mutating func step(livePitch: Double?, dt: Double) -> Double {
-        let dt = min(max(dt.isFinite ? dt : 0, 0), 0.1)
-        now += dt
-        let live = livePitch.flatMap { $0.isFinite && abs($0) <= Self.band ? $0 : nil }
-        times[head] = now
-        values[head] = live
-        head = (head + 1) % times.count
-
-        var calm = live != nil
-        if let live, case .some(let earlier) = reading(at: now - Self.slewWindowSecs) {
-            if let earlier {
-                calm = abs(live - earlier) <= Self.maxFaderSlew * Self.slewWindowSecs
-            } else {
-                calm = false
-            }
-        }
-        if !calm { calmSince = now }
-        guard now - calmSince >= Self.rejoinSecs,
-              case .some(.some(let target)) = reading(at: now - Self.lagSecs)
-        else { return axisPitch }
-
-        let eased = (target - axisPitch) * (1 - exp(-dt / Self.smoothingSecs))
-        let cap = Self.maxSlewPerSec * dt
-        axisPitch += min(max(eased, -cap), cap)
-        return axisPitch
-    }
-}
-
 struct RendererAppearance {
     var palette: WaveformPalette = .serato
     var orientation: WaveformOrientation = .vertical
@@ -453,8 +515,8 @@ struct RendererAppearance {
     var timeAxisZoom: Double = 1.0
     /// The rate the time axis is scaled by (1.0 = unity), putting it in
     /// *room* seconds — see `WaveformRenderer.effectiveTimeAxisZoom`.
-    /// `nil` follows the platter live (`PlatterAxisFollower`), which is
-    /// what Performance does; Prep has no platter and passes 1.0.
+    /// `nil` follows the fader (`PlatterAxisFollower`), which is what
+    /// Performance does; Prep has no platter and passes 1.0.
     var platterRate: Double? = 1.0
     var beatGridEnabled: Bool = true
 
@@ -773,9 +835,8 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
     /// tempo ⇒ equal beat spacing, and equal scroll speed, on both
     /// decks.
     ///
-    /// **`rate` is the fader, not the hand.** It comes from the deck's
-    /// held pitch (`DeckState.tempoPitchPercent`), never the
-    /// instantaneous rate: the smoothed rate swings past ±100 % under a
+    /// **`rate` is the fader, not the hand.** It comes from
+    /// `PlatterAxisFollower`, never the instantaneous rate: the smoothed rate swings past ±100 % under a
     /// scratch and goes negative on a pull-back, and feeding that in
     /// would zoom the picture in and out on every cut. Clamped anyway,
     /// so a bad value degrades to a slightly wrong scale rather than a
@@ -1775,36 +1836,21 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             }
         }
 
-        // Empty-groove headroom (PRD §9.6): when the ring buffer
-        // has enough unused (zero-initialised) slots past the
-        // loaded peak range, let the past and future regions draw
-        // their full pixel extent regardless of how close the
-        // playhead is to a track edge. Slots ≥ `peaksLenGlobal`
-        // are guaranteed zero by `reset()` + the bounded
-        // `ingestNewChunks` writer, and so are the slots reached
-        // by wrapping the past region's chunk index below 0 (they
-        // fall in the same `[peaksLen, chunkCapacity)` zero zone
-        // when there is enough headroom). The shader then renders
-        // those columns as flat silence — the visual "empty
-        // groove" before a track's first frame and after its
-        // last, mirroring a real platter's lead-in / lead-out and
-        // letting the user push the playhead off the edges of the
-        // track without the past/future regions collapsing.
-        //
-        // The condition needs to keep both edges' worth of
-        // headroom clear; tracks long enough to violate it
-        // (typically > ~25 min at the broadband 64-sample chunk
-        // cadence) fall back to the pre-existing collapse-at-
-        // edges behaviour rather than risk wrapping a column back
-        // into real loaded data.
+        // Empty groove (PRD §9.6): the past and future regions draw
+        // their full pixel extent however close the playhead is to a
+        // track edge — and past it — so the lead-in before a track's
+        // first frame and the run-out after its last scroll by like a
+        // real platter's, and the regions never collapse. The columns
+        // off the track are silence because the shader says so
+        // (`WaveformUniforms.firstGlobalChunk` / `peaksLen`), not
+        // because their ring slots happen to be zero: `reset()` does not
+        // clear the ring, and those slots keep the last source's peaks.
+        // That also frees this of the ring's size — a track longer than
+        // the ring (~25 min) used to fall back to collapsing at its
+        // edges rather than risk a wrapped column drawing real data.
         let drawnAboveFull = max(0, drawnAbovePixels)
         let drawnBelowFull = max(0, drawnBelowPixels)
-        let neededHeadroom =
-            UInt64(drawnAboveFull * agg + drawnBelowFull * agg) &+ peaksLenGlobal
-        let zeroPadFits =
-            hasFuture
-            && peaksLenGlobal > 0
-            && neededHeadroom < UInt64(WaveformRenderer.chunkCapacity)
+        let zeroPadFits = hasFuture && peaksLenGlobal > 0
 
         let drawnAbove: Int
         let drawnBelow: Int
@@ -1850,14 +1896,11 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         // Per-region chunk + band offsets. The shader's vertex
         // stage addresses raw chunks as `chunkOffset + chunkInWindow
         // × chunksPerColumn`, so `chunkOffset` is in *raw* units
-        // here. The signed-Int64 arithmetic + Euclidean modulo lets
-        // negative global chunk indices (playhead pushed past the
-        // start of the file) and overshoot indices (playhead past
-        // the end) wrap into the zero-initialised tail of the ring
-        // buffer rather than aliasing into loaded peak data. See
-        // §9.6 "Empty-groove rendering at track edges" + the
-        // `zeroPadFits` headroom check above for why this is safe
-        // for tracks ≤ ~25 min at the broadband chunk cadence.
+        // here. The signed-Int64 arithmetic + Euclidean modulo keeps the
+        // ring offset well-defined for negative global chunk indices
+        // (playhead before the start of the file) and overshoot indices
+        // (playhead past the end); what those slots hold does not
+        // matter, the shader draws columns off the track as silence.
         let capacitySigned = Int64(WaveformRenderer.chunkCapacity)
         let bandCapacitySigned = Int64(WaveformRenderer.bandChunkCapacity)
         let bandPerSampleSigned = max(Int64(samplesPerBandChunk), 1)
@@ -2051,7 +2094,9 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             chunksPerColumn: UInt32(agg),
             bandStartPhaseSamples: UInt32(pastBandPhase),
             subChunkOffsetNDC: pastSubChunkOffsetNDC,
-            regionFillFrac: pastFillFrac)
+            regionFillFrac: pastFillFrac,
+            firstGlobalChunk: Int32(clamping: pastFirstGlobalSigned),
+            peaksLen: UInt32(clamping: peaksLenGlobal))
         let futureUniforms = WaveformUniforms(
             chunkOffset: UInt32(futureFirstRingOffset),
             chunksVisible: UInt32(drawnBelow),
@@ -2065,7 +2110,9 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             chunksPerColumn: UInt32(agg),
             bandStartPhaseSamples: UInt32(futureBandPhase),
             subChunkOffsetNDC: futureSubChunkOffsetNDC,
-            regionFillFrac: futureFillFrac)
+            regionFillFrac: futureFillFrac,
+            firstGlobalChunk: Int32(clamping: futureFirstGlobalSigned),
+            peaksLen: UInt32(clamping: peaksLenGlobal))
         let uniformBuffer = uniformBuffers[uniformIndex]
         let uniformStride = WaveformRenderer.uniformStridePerRegion
         let bufBase = uniformBuffer.contents()
@@ -2132,9 +2179,13 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             && beats.confidence > 0
             && !beats.beats.isEmpty
         let predicted = thruBeats(hasTrack: pos.hasTrack)
+        // `pos.hasTrack` on its own too: the lead-in groove belongs to any
+        // loaded track, grid or none. With nothing to draw the pass ends
+        // before it touches the GPU.
         if framesSinceSourceSwap > 20,
            peakChunkDurationSecs > 0,
            drawBeats || !hotCueMarkers.isEmpty || loopBounds != nil || predicted != nil
+               || pos.hasTrack
         {
             drawBeatGrid(
                 encoder: encoder,
@@ -2594,6 +2645,125 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         return lo
     }
 
+    /// Whether the beat at grid index `index` is a bar's 1. `index` may be
+    /// negative (a beat before the grid's first, in the lead-in) or past
+    /// the last: the bar phase runs on through both, so the carried-on
+    /// grid keeps the track's bars. Euclidean, because Swift's `%` keeps
+    /// the dividend's sign and −3 % 4 would never equal a phase.
+    static func isGridDownbeat(index: Int, beatsPerBar: Int, barPhase: Int) -> Bool {
+        guard beatsPerBar > 0 else { return false }
+        return ((index % beatsPerBar) + beatsPerBar) % beatsPerBar == barPhase
+    }
+
+    /// The grid carried on past the music: beats before its first and
+    /// after its last, at its average spacing, through the empty groove
+    /// either side of the track (Daniel, 2026-12-05). Calls
+    /// `body(secs, isDownbeat)` for each one inside
+    /// `[visibleStart, visibleEnd]`, jumping straight to the window rather
+    /// than stepping out from the grid's ends. Fewer than two beats have no
+    /// spacing to carry, and a spacing under one peak chunk is not a grid;
+    /// both draw nothing. Runs on the render thread every frame: the
+    /// closure is non-escaping and nothing here allocates.
+    static func forEachExtendedBeat(
+        beats: [Double],
+        beatsPerBar: Int,
+        barPhase: Int,
+        peakDur: Double,
+        visibleStart: Double,
+        visibleEnd: Double,
+        _ body: (Double, Bool) -> Void
+    ) {
+        let count = beats.count
+        guard count >= 2, peakDur > 0, let first = beats.first, let last = beats.last else {
+            return
+        }
+        let period = (last - first) / Double(count - 1)
+        guard period.isFinite, period >= peakDur, visibleEnd >= visibleStart else { return }
+        // A bound on top of the window's own, so no grid can spin the
+        // render thread whatever it holds.
+        let cap = 4_096
+
+        // Before the first: `first - k·period`, index `-k`.
+        let beforeLo = max(1.0, ((first - visibleEnd) / period).rounded(.up))
+        let beforeHi = ((first - visibleStart) / period).rounded(.down)
+        if beforeHi >= beforeLo, beforeHi - beforeLo < Double(cap) {
+            var k = Int(beforeLo)
+            while Double(k) <= beforeHi {
+                body(
+                    first - Double(k) * period,
+                    isGridDownbeat(index: -k, beatsPerBar: beatsPerBar, barPhase: barPhase))
+                k += 1
+            }
+        }
+
+        // After the last: `last + k·period`, index `count - 1 + k`.
+        let afterLo = max(1.0, ((visibleStart - last) / period).rounded(.up))
+        let afterHi = ((visibleEnd - last) / period).rounded(.down)
+        if afterHi >= afterLo, afterHi - afterLo < Double(cap) {
+            var k = Int(afterLo)
+            while Double(k) <= afterHi {
+                body(
+                    last + Double(k) * period,
+                    isGridDownbeat(
+                        index: count - 1 + k, beatsPerBar: beatsPerBar, barPhase: barPhase))
+                k += 1
+            }
+        }
+    }
+
+    /// The lead-in's run-in groove (Daniel, 2026-12-05 — option C of the
+    /// three drawn up): where its hatch lines cross the strip. One line
+    /// every `spacingSecs` back from the track's start, so the groove is
+    /// fixed to the record and scrolls with it, as far back as the strip
+    /// shows (`visibleStart`). Track time below zero is exactly the groove
+    /// before the first frame, so nothing here ever lands on the music.
+    /// Bounded by `maxLines`, for the render thread.
+    static func forEachLeadInGrooveTime(
+        visibleStart: Double,
+        spacingSecs: Double,
+        maxLines: Int,
+        _ body: (Double) -> Void
+    ) {
+        guard visibleStart < 0, spacingSecs.isFinite, spacingSecs > 0, maxLines > 0 else {
+            return
+        }
+        var k = 1
+        while k <= maxLines {
+            let secs = -Double(k) * spacingSecs
+            if secs < visibleStart { break }
+            body(secs)
+            k += 1
+        }
+    }
+
+    /// Time-axis / cross-axis NDC to a clip-space point. The horizontal
+    /// strip mirrors time across X (`xNDC = -timeNDC`), as the waveform's
+    /// vertex shader and `appendCrossAxisStrip` do.
+    static func clipPoint(
+        orientation: WaveformOrientation, timeNDC: Float, crossNDC: Float
+    ) -> SIMD2<Float> {
+        switch orientation {
+        case .vertical: return SIMD2(crossNDC, timeNDC)
+        case .horizontal: return SIMD2(-timeNDC, crossNDC)
+        }
+    }
+
+    // Lead-in groove and carried-on grid, as drawn. By eye against the
+    // mock Daniel picked; all of it is a rig call.
+
+    /// Device pixels between groove lines along the time axis.
+    private static let leadInGrooveSpacingPx: Float = 28
+    /// How far each line leans along the time axis, as a fraction of the
+    /// strip's width across — about 70° off the time axis, a groove's run.
+    private static let leadInGrooveSlant: Float = 0.35
+    private static let leadInGrooveVisibleHalfPx: Float = 0.7
+    private static let leadInGrooveAlpha: Float = 0.14
+    private static let leadInGrooveMaxLines = 128
+    /// The carried-on grid is dimmer than the track's own: nothing plays
+    /// on those beats, and the strip should not suggest otherwise.
+    private static let extendedDownbeatAlpha: Float = 0.5
+    private static let extendedTickAlpha: Float = 0.4
+
     private func drawBeatGrid(
         encoder: MTLRenderCommandEncoder,
         drawableSize: CGSize,
@@ -2762,6 +2932,53 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             }
         }
 
+        // The lead-in's run-in groove: faint diagonal hatch over the empty
+        // groove before the track's first frame, so a track loaded onto a
+        // turning record reads as a record that has not reached its music
+        // yet. Appended before the beats so the carried-on grid lies over
+        // it. A THRU deck has no track start to lead into.
+        if predicted == nil, visibleStart < 0 {
+            let crossAxisPixels: Float
+            switch appearance.orientation {
+            case .vertical: crossAxisPixels = max(1, Float(drawableSize.width))
+            case .horizontal: crossAxisPixels = max(1, Float(drawableSize.height))
+            }
+            let slantNDC = Self.leadInGrooveSlant * crossAxisPixels * pxToNDC
+            // Seconds per time-axis NDC unit. Past and future share one
+            // pixel density (25 % / 75 % of the axis for `drawnAbove` /
+            // `drawnBelow` columns); the future side is read here.
+            let secsPerNDC =
+                Double(max(drawnBelow - 1, 1)) * Double(chunksPerColumn) * peakDur / 1.5
+            let spacingSecs = Double(Self.leadInGrooveSpacingPx * pxToNDC) * secsPerNDC
+            let grooveQuadHalfNDC = (Self.leadInGrooveVisibleHalfPx + 1.0) * pxToNDC
+            let grooveVisibleHalfNDC = Self.leadInGrooveVisibleHalfPx * pxToNDC
+            let grooveColor = Self.beatTickRGBA(alpha: Self.leadInGrooveAlpha)
+            let orientation = appearance.orientation
+            Self.forEachLeadInGrooveTime(
+                visibleStart: visibleStart, spacingSecs: spacingSecs,
+                maxLines: Self.leadInGrooveMaxLines
+            ) { secs in
+                let t0 = Float(
+                    Self.beatTimeNDC(
+                        beatSecs: secs, peakDur: peakDur,
+                        chunksPerColumn: Double(chunksPerColumn), snappedChunkF: snappedChunkF,
+                        drawnAbove: drawnAbove, drawnBelow: drawnBelow,
+                        pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
+                        futureSubChunkOffsetNDC: futureSubChunkOffsetNDC))
+                // Earlier track time is larger time-axis NDC on both sides
+                // of the playhead, so `+ slant` leans each line further
+                // into the lead-in, away from the music.
+                Self.appendDiagonalStrip(
+                    vertices: &beatGridScratchVertices,
+                    from: Self.clipPoint(orientation: orientation, timeNDC: t0, crossNDC: -1),
+                    to: Self.clipPoint(
+                        orientation: orientation, timeNDC: t0 + slantNDC, crossNDC: 1),
+                    quadHalfNDC: grooveQuadHalfNDC,
+                    visibleHalfNDC: grooveVisibleHalfNDC,
+                    color: grooveColor)
+            }
+        }
+
         // A THRU deck's beats, from the phase its onsets settled on: dashed
         // and bright below the playhead, where the record has not played
         // yet and the line is the only thing to match the other deck to;
@@ -2852,9 +3069,8 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
                     drawnBelow: drawnBelow,
                     pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
                     futureSubChunkOffsetNDC: futureSubChunkOffsetNDC)
-                let isDownbeat =
-                    beats.beatsPerBar > 0
-                    && (idx % beats.beatsPerBar == beats.barPhase)
+                let isDownbeat = Self.isGridDownbeat(
+                    index: idx, beatsPerBar: beats.beatsPerBar, barPhase: beats.barPhase)
                 if isDownbeat {
                     Self.appendBeatLineQuad(
                         vertices: &beatGridScratchVertices,
@@ -2872,6 +3088,40 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
                         quadHalfNDC: beatQuadHalfNDC,
                         visibleHalfNDC: beatVisibleHalfNDC,
                         color: Self.beatTickRGBA(alpha: 0.88))
+                }
+            }
+
+            // The grid carried on through the empty groove either side of
+            // the music — the lead-in before the start, the run-out after
+            // the end (Daniel, 2026-12-05). Same bars, dimmer lines.
+            Self.forEachExtendedBeat(
+                beats: beats.beats, beatsPerBar: beats.beatsPerBar, barPhase: beats.barPhase,
+                peakDur: peakDur, visibleStart: visibleStart, visibleEnd: visibleEnd
+            ) { secs, isDownbeat in
+                let timeNDC = Float(
+                    Self.beatTimeNDC(
+                        beatSecs: secs, peakDur: peakDur,
+                        chunksPerColumn: Double(chunksPerColumn), snappedChunkF: snappedChunkF,
+                        drawnAbove: drawnAbove, drawnBelow: drawnBelow,
+                        pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
+                        futureSubChunkOffsetNDC: futureSubChunkOffsetNDC))
+                if isDownbeat {
+                    Self.appendBeatLineQuad(
+                        vertices: &beatGridScratchVertices,
+                        orientation: appearance.orientation,
+                        timeNDC: timeNDC,
+                        quadHalfNDC: barQuadHalfNDC,
+                        visibleHalfNDC: barVisibleHalfNDC,
+                        color: Self.downbeatRGBA(alpha: Self.extendedDownbeatAlpha),
+                        isDownbeat: true)
+                } else {
+                    Self.appendMirroredBeatTick(
+                        vertices: &beatGridScratchVertices,
+                        orientation: appearance.orientation,
+                        timeNDC: timeNDC,
+                        quadHalfNDC: beatQuadHalfNDC,
+                        visibleHalfNDC: beatVisibleHalfNDC,
+                        color: Self.beatTickRGBA(alpha: Self.extendedTickAlpha))
                 }
             }
         }
@@ -3112,6 +3362,45 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             vertices.append(.init(position: SIMD2(x0, y1), color: color,
                                   signedTimeAxisDistNDC: pos, visibleHalfNDC: visibleHalfNDC))
         }
+    }
+
+    /// One straight line between two clip-space points at any angle — the
+    /// lead-in groove's hatch; the strips above can only lie across the
+    /// time axis. `signedTimeAxisDistNDC` carries the signed distance from
+    /// the line's centre *across the line* (±`quadHalfNDC` on its two long
+    /// edges). That scalar is all `beatGridFragment` reads, and it measures
+    /// one pixel of it with `fwidth`, so the same analytic edge holds at
+    /// any angle.
+    private static func appendDiagonalStrip(
+        vertices: inout [BeatGridVertexLayout],
+        from a: SIMD2<Float>,
+        to b: SIMD2<Float>,
+        quadHalfNDC: Float,
+        visibleHalfNDC: Float,
+        color: SIMD4<Float>
+    ) {
+        let d = b - a
+        let len = (d.x * d.x + d.y * d.y).squareRoot()
+        guard len > 1e-6 else { return }
+        let offset = SIMD2<Float>(-d.y / len, d.x / len) * quadHalfNDC
+        let a0 = a - offset
+        let a1 = a + offset
+        let b0 = b - offset
+        let b1 = b + offset
+        let neg = -quadHalfNDC
+        let pos = +quadHalfNDC
+        vertices.append(.init(position: a0, color: color,
+                              signedTimeAxisDistNDC: neg, visibleHalfNDC: visibleHalfNDC))
+        vertices.append(.init(position: b0, color: color,
+                              signedTimeAxisDistNDC: neg, visibleHalfNDC: visibleHalfNDC))
+        vertices.append(.init(position: a1, color: color,
+                              signedTimeAxisDistNDC: pos, visibleHalfNDC: visibleHalfNDC))
+        vertices.append(.init(position: b0, color: color,
+                              signedTimeAxisDistNDC: neg, visibleHalfNDC: visibleHalfNDC))
+        vertices.append(.init(position: b1, color: color,
+                              signedTimeAxisDistNDC: pos, visibleHalfNDC: visibleHalfNDC))
+        vertices.append(.init(position: a1, color: color,
+                              signedTimeAxisDistNDC: pos, visibleHalfNDC: visibleHalfNDC))
     }
 
 }

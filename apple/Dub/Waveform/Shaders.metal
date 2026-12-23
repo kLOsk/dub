@@ -144,7 +144,19 @@ struct Uniforms {
     /// density anchored at the playhead; the rest stays background.
     /// See the host-side `WaveformUniforms.regionFillFrac` doc.
     float regionFillFrac;
+    /// The track's chunk index of this region's first raw chunk — below
+    /// zero in the lead-in — and how many chunks the track has. A column
+    /// outside `[0, peaksLen)` is empty groove and draws as silence
+    /// whatever its ring slot holds: the ring is never cleared between
+    /// sources, so those slots keep the last track's peaks, or THRU's.
+    int firstGlobalChunk;
+    uint peaksLen;
 };
+
+/// Whether a chunk index is on the track.
+static inline bool chunkOnTrack(int global, uint len) {
+    return global >= 0 && uint(global) < len;
+}
 
 /// One element of the broadband-peak ring. CPU-side
 /// `PeakChunkLayout` mirror — 12 bytes, no padding.
@@ -213,6 +225,9 @@ vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
     // strip's row height drops below 1 px.
     const uint colStart = u.chunkOffset + chunkInWindow * u.chunksPerColumn;
     const uint nAgg     = max(u.chunksPerColumn, 1u);
+    // The same column on the track's own index, for telling the track
+    // from the empty groove either side of it.
+    const int colGlobal = u.firstGlobalChunk + int(chunkInWindow * u.chunksPerColumn);
 
     // **3-tap horizontal envelope smoothing (M11d.5 follow-up).**
     //
@@ -246,6 +261,7 @@ vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
         float centrePos = 0.0;
         float centreNeg = 0.0;
         for (uint i = 0u; i < nAgg; ++i) {
+            if (!chunkOnTrack(colGlobal + int(i), u.peaksLen)) { continue; }
             const PeakChunk pc = chunks[(colStart + i) & (1048576u - 1u)];
             centrePos = max(centrePos, pc.maxSample);
             centreNeg = max(centreNeg, fabs(pc.minSample));
@@ -258,6 +274,9 @@ vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
             leftPos = 0.0;
             leftNeg = 0.0;
             for (uint i = 0u; i < nAgg; ++i) {
+                if (!chunkOnTrack(colGlobal - int(u.chunksPerColumn) + int(i), u.peaksLen)) {
+                    continue;
+                }
                 const PeakChunk pc = chunks[(leftStart + i) & (1048576u - 1u)];
                 leftPos = max(leftPos, pc.maxSample);
                 leftNeg = max(leftNeg, fabs(pc.minSample));
@@ -271,6 +290,9 @@ vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
             rightPos = 0.0;
             rightNeg = 0.0;
             for (uint i = 0u; i < nAgg; ++i) {
+                if (!chunkOnTrack(colGlobal + int(u.chunksPerColumn) + int(i), u.peaksLen)) {
+                    continue;
+                }
                 const PeakChunk pc = chunks[(rightStart + i) & (1048576u - 1u)];
                 rightPos = max(rightPos, pc.maxSample);
                 rightNeg = max(rightNeg, fabs(pc.minSample));
@@ -331,10 +353,14 @@ vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
     const uint bandIdx = u.bandChunkOffset
         + (u.bandStartPhaseSamples + localSampleIdx) / u.samplesPerBandChunk;
     const BandPeakChunk bc = bands[bandIdx & (u.bandCapacity - 1u)];
-    const float maxSubBass = bc.b0;
-    const float maxBass    = max(bc.b0, bc.b1);
-    const float maxMid     = max(max(max(bc.b2, bc.b3), bc.b4), bc.b5 * 0.92);
-    const float maxHigh    = max(max(bc.b5 * 0.35, bc.b6), bc.b7);
+    // Off the track there is no colour either.
+    const float onTrack =
+        (chunkOnTrack(colGlobal, u.peaksLen)
+         || chunkOnTrack(colGlobal + int(nAgg) - 1, u.peaksLen)) ? 1.0 : 0.0;
+    const float maxSubBass = onTrack * bc.b0;
+    const float maxBass    = onTrack * max(bc.b0, bc.b1);
+    const float maxMid     = onTrack * max(max(max(bc.b2, bc.b3), bc.b4), bc.b5 * 0.92);
+    const float maxHigh    = onTrack * max(max(bc.b5 * 0.35, bc.b6), bc.b7);
 
     out.bands = float3(maxBass, maxMid, maxHigh);
     out.subBass = maxSubBass;

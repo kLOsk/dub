@@ -22,21 +22,21 @@ struct SirenRackState: Equatable {
     /// Where the keys fire — the master by default, or the deck(s) the
     /// DJ pinned the rack to.
     var output: RackOutputState
-    /// The five shots, in fire order.
+    /// The keys, in order: the held tones, then the snare and the laser.
     var presetNames: [String]
     var sounding: Bool
     /// The shot last fired, as an index into `presetNames`. The display
     /// keeps its name after the tail; the key it lit sinks only while
     /// `sounding`. `nil` before the first press.
     var lastShot: Int? = nil
-    /// Counts presses. A re-hit of the shot already sounding changes
-    /// nothing else in this state, and the meter still has to kick.
-    var fireCount: Int = 0
     /// The DUB knob, 0…1.
     var dubMacro: Double = 0
-    /// The caps on the five keys, from the map — `""` for an unbound
-    /// shot. State rather than a global so a rebind re-renders.
-    var legends: [String] = ["", "", "", "", ""]
+    /// The echo's length in beats while it keeps to the deck's beat; 0
+    /// when it is the knob's own time (no tempo, or the preference off).
+    var echoBeats: Double = 0
+    /// The caps on the keys, from the map — `""` for an unbound one.
+    /// State rather than a global so a rebind re-renders.
+    var legends: [String] = []
 }
 
 /// Everything the bar draws.
@@ -58,7 +58,9 @@ struct GlobalRackBarState: Equatable {
 /// What the bar fires. Separate from the state so the state stays
 /// `Equatable`.
 struct GlobalRackBarCallbacks {
-    var onSirenPreset: (_ index: Int) -> Void = { _ in }
+    /// A siren key went down, and came up: a tone sounds in between.
+    var onSirenPress: (_ index: Int) -> Void = { _ in }
+    var onSirenLetGo: (_ index: Int) -> Void = { _ in }
     var onSirenDubMacro: (_ value: Double) -> Void = { _ in }
     /// The siren pill's right-click: pin the rack's output or let it
     /// follow the master again.

@@ -838,6 +838,27 @@ impl AudioOutput {
         self.callback_count.load(Ordering::Relaxed)
     }
 
+    /// The bound output device's current nominal sample rate (Hz), or
+    /// `None` if it can't be read. A plain property read — no HAL
+    /// callback, nothing on the audio thread.
+    #[must_use]
+    pub fn device_nominal_sample_rate(&self) -> Option<f32> {
+        let id = device_id_from_audio_unit(&self.audio_unit).ok()?;
+        #[allow(clippy::cast_possible_truncation)]
+        get_device_nominal_sample_rate(id).ok().map(|sr| sr as f32)
+    }
+
+    /// Whether the bound output device's nominal rate is no longer the
+    /// one this `AudioOutput` was opened at: another app sharing the
+    /// device changed it. A backed-up ring heals itself in the engine; a
+    /// changed rate does not, so the app asks once a second
+    /// (`DubEngine::audio_rate_change`) and tells the DJ. `false` if the
+    /// rate can't be read — no false alarms.
+    #[must_use]
+    pub fn sample_rate_drifted(&self) -> bool {
+        rate_drifted(self.sample_rate, self.device_nominal_sample_rate())
+    }
+
     /// Stop the AudioUnit explicitly. `Drop` does this too; calling stop
     /// directly is useful when you want to deterministically wait for the
     /// last callback to finish before tearing down the parent struct.
@@ -1282,6 +1303,16 @@ fn set_buffer_frame_size(device: AudioObjectID, frames: u32) -> Result<(), Audio
         )));
     }
     Ok(())
+}
+
+/// Pure drift test, factored out so it is unit-testable without a
+/// device: `true` iff `current` is present and differs from `opened` by
+/// more than 0.5 Hz (the same tolerance the open path uses when it
+/// decides whether to set a device's rate). A missing `current` (read
+/// failed) is never a drift — we never raise a false alarm on a flaky
+/// property read.
+fn rate_drifted(opened: f32, current: Option<f32>) -> bool {
+    current.is_some_and(|sr| (sr - opened).abs() > 0.5)
 }
 
 /// Read a device's *hardware* nominal sample rate.
@@ -2362,6 +2393,20 @@ mod tests {
     };
     use ringbuf::traits::{Consumer, Split};
     use ringbuf::HeapRb;
+
+    #[test]
+    fn rate_drift_only_fires_past_half_a_hz_and_never_on_a_missing_read() {
+        // Exact match and sub-0.5 Hz jitter are not drift.
+        assert!(!rate_drifted(48_000.0, Some(48_000.0)));
+        assert!(!rate_drifted(48_000.0, Some(48_000.4)));
+        assert!(!rate_drifted(48_000.0, Some(47_999.6)));
+        // A real rate change (the browser bumped a shared device to
+        // 44.1 kHz) is drift.
+        assert!(rate_drifted(48_000.0, Some(44_100.0)));
+        assert!(rate_drifted(44_100.0, Some(48_000.0)));
+        // A failed property read is never a false alarm.
+        assert!(!rate_drifted(48_000.0, None));
+    }
 
     /// USB / Thunderbolt / FireWire / PCI / AVB all map to `External`.
     /// AVB has a separate constant we don't import to keep the test

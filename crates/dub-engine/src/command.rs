@@ -241,6 +241,12 @@ pub enum Command {
     /// sounding.
     DeckReleaseSiren { idx: u8 },
 
+    /// Key `preset_id` of the siren box came up on deck `idx`. A held tone
+    /// stops if it is still the one sounding (a newer press has the box);
+    /// the laser stops firing; a shot in the air plays on. The echo rings
+    /// either way.
+    DeckLetGoSiren { idx: u8, preset_id: u8 },
+
     /// Set the vintage-FX rack slot `slot` on deck `idx`: toggle it `active`
     /// and apply its Advanced super-knob (`macro_value`, 0..1). The macro is
     /// RT-safe to apply (each effect precomputes its transcendental
@@ -329,6 +335,16 @@ pub enum Command {
         filter: f32,
         echo_cut: bool,
     },
+
+    /// The DUB knob itself (0..1), for the siren's snare on deck `idx`: how
+    /// big its room and spring are. The other voices take what the knob sets
+    /// through [`Self::DeckSetSirenControls`].
+    DeckSetSirenSnareDub { idx: u8, dub: f32 },
+
+    /// Which of [`dub_dsp::SNARE_PATCHES`] the siren's snare key plays, on
+    /// every deck, from the next hit (Preferences ▸ FX). Past the end it is
+    /// ignored.
+    SetSirenSnare { id: u8 },
 
     /// Set the Benidub DS01E voice controls on deck `idx`: `pitch_factor`
     /// (PITCH selector — multiplies the MODE's base frequency), `rate_hz` (RATE
@@ -654,6 +670,11 @@ impl std::fmt::Debug for Command {
                 .debug_struct("DeckReleaseSiren")
                 .field("idx", idx)
                 .finish(),
+            Self::DeckLetGoSiren { idx, preset_id } => f
+                .debug_struct("DeckLetGoSiren")
+                .field("idx", idx)
+                .field("preset_id", preset_id)
+                .finish(),
             Self::DeckSetRackFx {
                 idx,
                 slot,
@@ -778,6 +799,12 @@ impl std::fmt::Debug for Command {
                 .field("idx", idx)
                 .finish(),
             Self::DeckTestTone { idx } => f.debug_struct("DeckTestTone").field("idx", idx).finish(),
+            Self::DeckSetSirenSnareDub { idx, dub } => f
+                .debug_struct("DeckSetSirenSnareDub")
+                .field("idx", idx)
+                .field("dub", dub)
+                .finish(),
+            Self::SetSirenSnare { id } => f.debug_struct("SetSirenSnare").field("id", id).finish(),
             Self::SetPhaseCounting { on } => {
                 f.debug_struct("SetPhaseCounting").field("on", on).finish()
             }

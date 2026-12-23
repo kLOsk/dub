@@ -637,7 +637,21 @@ pub use rip::{
 ///       [`DubEngine::set_phase_counting`], [`DeckTelemetry::vinyl_synthetic`]
 ///       and [`DeckTelemetry::vinyl_counted`]: a deck that names Phase can
 ///       follow it by counting its cycles.
-pub const FFI_VERSION: u32 = 96;
+///   97. **A sample rate changed underneath.** [`DubEngine::audio_rate_change`]:
+///       the interface's rate when Dub opened it and now, when another app
+///       has changed it.
+///   98. **A siren that is held.** [`DubEngine::let_go_siren`]: the bank's
+///       first five keys are tones of a held siren that sound until their
+///       key comes up; [`siren_preset_is_held`] says which keys those are,
+///       [`siren_echo_beats`] how long the echo is on the beat.
+///       The bank is seven keys, five tones and two lickshots, and the DUB
+///       knob's curve is new.
+///   99. **A snare and a new laser on the siren.** The bank's sixth key is a
+///       dub snare in place of the rifle: [`siren_snare_names`] lists its
+///       drums and [`DubEngine::set_siren_snare`] picks one. The laser keeps
+///       firing while its key is held, so [`DubEngine::let_go_siren`] ends
+///       that too.
+pub const FFI_VERSION: u32 = 99;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -1140,7 +1154,6 @@ struct RunningState {
     handle: EngineHandle,
     /// Live CoreAudio output AudioUnit. Held for `Drop`; renderer
     /// never touches it.
-    #[allow(dead_code)]
     output: AudioOutput,
     /// Live CoreAudio input AudioUnit. `Some` in Thru mode (M9),
     /// `None` in output-only / File-only mode (M10.5).
@@ -2660,6 +2673,26 @@ impl DubEngine {
             .map_err(map_command_error)
     }
 
+    /// The output interface's sample rate, if it is no longer the one Dub
+    /// opened it at: another app that shares the device has changed it.
+    /// `None` while it is as it was, while it cannot be read, and while
+    /// the engine is stopped. One device property read; ask about once a
+    /// second. FFI 97.
+    #[must_use]
+    pub fn audio_rate_change(&self) -> Option<AudioRateChange> {
+        let state = lock_state(&self.state);
+        let EngineState::Running(running) = &*state else {
+            return None;
+        };
+        if !running.output.sample_rate_drifted() {
+            return None;
+        }
+        Some(AudioRateChange {
+            opened_hz: running.output.sample_rate(),
+            now_hz: running.output.device_nominal_sample_rate()?,
+        })
+    }
+
     /// What `deck_idx`'s echo-out follows once its beat is in: the master
     /// deck `master_idx`'s beat, placed on its grid where it has one, and
     /// `room_bpm` (the master's tempo as the room hears it) where it has
@@ -2866,6 +2899,26 @@ impl DubEngine {
             .handle
             .deck(idx)
             .release_siren()
+            .map_err(map_command_error)
+    }
+
+    /// Key `preset_id` of the siren box came up on `deck_idx`. A held tone
+    /// stops, unless a newer press has the box; the laser stops firing; a
+    /// snare plays on. The echo rings either way. Idempotent.
+    ///
+    /// # Errors
+    /// [`EngineError::NotRunning`] if the engine isn't running;
+    /// [`EngineError::InvalidDeck`] on a bad index.
+    pub fn let_go_siren(&self, deck_idx: u64, preset_id: u32) -> Result<(), EngineError> {
+        let idx = deck_idx_to_usize(deck_idx)?;
+        let mut state = lock_state(&self.state);
+        let EngineState::Running(running) = &mut *state else {
+            return Err(EngineError::NotRunning);
+        };
+        running
+            .handle
+            .deck(idx)
+            .let_go_siren(u8::try_from(preset_id).unwrap_or(u8::MAX))
             .map_err(map_command_error)
     }
 
@@ -3166,6 +3219,25 @@ impl DubEngine {
             .handle
             .deck(idx)
             .set_siren_controls(speed, delay_ms, feedback, mix, volume, filter, false)
+            .and_then(|()| running.handle.deck(idx).set_siren_snare_dub(macro_value))
+            .map_err(map_command_error)
+    }
+
+    /// Which snare the siren's snare key plays (Preferences ▸ FX), on both
+    /// decks, from the next hit: an index into [`siren_snare_names`], past
+    /// whose end it is ignored. A fresh engine plays Fat, so set it again after
+    /// a start.
+    ///
+    /// # Errors
+    /// [`EngineError::NotRunning`] if the engine isn't running.
+    pub fn set_siren_snare(&self, snare_id: u32) -> Result<(), EngineError> {
+        let mut state = lock_state(&self.state);
+        let EngineState::Running(running) = &mut *state else {
+            return Err(EngineError::NotRunning);
+        };
+        running
+            .handle
+            .set_siren_snare(u8::try_from(snare_id).unwrap_or(u8::MAX))
             .map_err(map_command_error)
     }
 
@@ -5135,6 +5207,16 @@ impl EngineState {
     }
 }
 
+/// An interface whose sample rate was changed while Dub plays on it
+/// ([`DubEngine::audio_rate_change`]).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AudioRateChange {
+    /// The rate Dub opened the interface at, in Hz.
+    pub opened_hz: f32,
+    /// The rate it runs at now.
+    pub now_hz: f32,
+}
+
 /// Snapshot of a deck's playhead state in wall-clock seconds.
 ///
 /// All fields are zero for an empty / stopped deck (`has_track =
@@ -5718,7 +5800,7 @@ pub fn spring_tone_hz(tone: f32) -> f32 {
 
 /// The display names of the dub siren's shots, in fire order — the index is
 /// what [`DubEngine::fire_siren_preset`] takes and the key's position on the
-/// box, left to right. One flat bank across the three chip recreations
+/// box: the held siren's tones, then the snare and the laser. One flat bank
 /// (`dub_engine::SIREN_BANK`); there is no unit to select. A free function
 /// (no engine instance needed) so the UI can lay out its keys before /
 /// regardless of engine state.
@@ -5738,12 +5820,44 @@ pub fn siren_preset_count() -> u32 {
     dub_engine::SIREN_BANK_COUNT as u32
 }
 
+/// Whether key `preset_id` sounds while it is held ([`DubEngine::let_go_siren`]
+/// stops it). `false` for a shot, which a tap plays through (the laser held
+/// fires one after another), and past the bank.
+#[uniffi::export]
+#[must_use]
+pub fn siren_preset_is_held(preset_id: u32) -> bool {
+    dub_engine::siren_shot(preset_id as usize).is_some_and(dub_engine::SirenShot::is_held)
+}
+
+/// The snares the siren's snare key can play, by name, in the order
+/// [`DubEngine::set_siren_snare`] takes them.
+#[uniffi::export]
+#[must_use]
+pub fn siren_snare_names() -> Vec<String> {
+    dub_dsp::SNARE_PATCHES
+        .iter()
+        .map(|p| p.name.to_string())
+        .collect()
+}
+
+/// How many beats long the siren's echo is at `bpm` when it keeps to the
+/// beat and the DUB knob asks for `delay_ms`: ¼, ½, ¾, 1, 1½ or 2. The rule
+/// the engine applies, for the box's readout. 0 without a tempo.
+#[uniffi::export]
+#[must_use]
+pub fn siren_echo_beats(delay_ms: f32, bpm: f64) -> f32 {
+    if delay_ms <= 0.0 || !bpm.is_finite() || bpm <= 0.0 {
+        return 0.0;
+    }
+    dub_engine::siren_echo_beats(delay_ms, (60_000.0 / bpm) as f32)
+}
+
 /// What the DUB knob has set, at one position — the same curve
 /// [`DubEngine::set_siren_dub_macro`] applies, so the box's readout and the
 /// engine cannot disagree about what "0.6" means.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct SirenDubControls {
-    /// HK628 chip-clock multiplier (1 = the chip's own; lower = slower + deeper).
+    /// Pitch and sweep together (1 = the key's own; lower = slower + deeper).
     pub speed: f32,
     /// Onboard echo TIME, ms.
     pub delay_ms: f32,
@@ -7297,27 +7411,31 @@ fn start_engine_inner(
     })
 }
 
-/// The Advanced siren "dub" super-knob curve: one 0..1 macro → `(speed,
-/// delay_ms, feedback, mix, filter)`. 0 = a dry siren; turning up slows the
-/// voice a touch, lengthens the echo, feeds it back, and brings the wet in —
-/// the GS1 "deeper dub" gesture in one knob. Tunable by ear.
+/// The DUB knob: one 0..1 macro → `(speed, delay_ms, feedback, mix, filter)`.
+/// The siren's only modifier (Daniel, 2026-12-22: "a super knob that adjusts
+/// multiple values at once so it always sounds dope"), so every stop on it
+/// has to be a good one.
+///
+/// 0 is the dry siren. Turning up plays it deeper and slower and brings in an
+/// echo that gets longer, louder and darker. Anchored at 0.55, where it is
+/// the bench take Daniel picked — 640 ms, feedback 0.62, mix 0.6, filter 0.3
+/// — and it ends short of a runaway: about 18 s of tail, never a howl.
 fn siren_dub_macro(macro_value: f32) -> (f32, f32, f32, f32, f32) {
     let m = macro_value.clamp(0.0, 1.0);
-    // Speed scales the chip clock (pitch + timing): turning the macro up takes
-    // the siren slower AND lower — deeper, dubbier, less shrill. Every voice
-    // takes it when it fires.
-    let speed = 1.0 - m * 0.35; // 1.0 → 0.65 (~6–7 semitones down at full)
-    let delay_ms = 90.0 + m * 330.0; // 90 → 420 ms
-                                     // Even in dB per repeat — −12 near the bottom to −1.4 at full (0.85) —
-                                     // so each stretch of the knob adds about as much tail as the last. Linear
-                                     // in amplitude it left half the knob at two repeats (review, 2026-11-14).
+    let speed = 1.0 - m * 0.35; // 1.0 → 0.65, 7–8 semitones down at full
+    let delay_ms = 200.0 + m * 800.0; // the DS01E's TIME knob ends at 1 s too
+
+    // Even in dB per repeat, so each stretch of the knob adds about as much
+    // tail as the last. Linear in amplitude it left half the knob at two
+    // repeats (review, 2026-11-14).
     let feedback = if m > 0.0 {
-        10f32.powf((-12.0 + 10.6 * m) / 20.0)
+        10f32.powf((-6.2 + 3.7 * m) / 20.0)
     } else {
         0.0
     };
-    let mix = m * 0.8; // 0 (echo off) → 0.8
-    let filter = 0.35 - m * 0.2; // darken the echo as it deepens (LP 0.35 → 0.15)
+    // Rises early: a quarter turn is already an echo and not a hint of one.
+    let mix = 0.9 * m.powf(0.68);
+    let filter = 0.38 - m * 0.145; // darker as it deepens (LP 5.6 → 1.6 kHz)
     (speed, delay_ms, feedback, mix, filter)
 }
 
@@ -7912,7 +8030,10 @@ mod tests {
         // 95→96: `DeckTelemetry.vinyl` / `platter_rpm` /
         // `vinyl_position_code` / `detecting_vinyl` / `vinyl_synthetic` /
         // `vinyl_counted`, `set_phase_counting`.
-        assert_eq!(FFI_VERSION, 96);
+        // 96→97: `audio_rate_change`.
+        // 97→98: `let_go_siren`, `siren_preset_is_held`, `siren_echo_beats`.
+        // 98→99: `set_siren_snare`, `siren_snare_names`.
+        assert_eq!(FFI_VERSION, 99);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {
@@ -8232,13 +8353,22 @@ mod tests {
     fn siren_preset_names_are_exposed_for_the_ui() {
         let names = siren_preset_names();
         assert_eq!(names.len() as u32, siren_preset_count());
-        // The fire-order index the UI sends is the key's position on the
-        // box, left to right — five keys, five shots.
-        assert_eq!(names, ["Rifle Gun", "Alarm", "Sine", "Laser", "Siren"]);
+        // The index the UI sends is the key's position on the box: five
+        // held tones, then a snare and a laser.
+        assert_eq!(
+            names,
+            ["Fall", "Wail", "Rise", "Two-Tone", "Pulse", "Snare", "Laser"]
+        );
+        let held: Vec<bool> = (0..8).map(siren_preset_is_held).collect();
+        assert_eq!(
+            held,
+            [true, true, true, true, true, false, false, false],
+            "id 7 is past the bank"
+        );
     }
 
     /// The knob's feedback is even in dB per repeat: equal steps of the
-    /// knob, equal steps of tail; full is the 0.85 it always was.
+    /// knob, equal steps of tail.
     #[test]
     fn the_dub_knob_feedback_is_even_in_db_per_repeat() {
         let db = |m: f32| 20.0 * siren_dub_macro(m).2.log10();
@@ -8249,8 +8379,41 @@ mod tests {
         for s in &steps {
             assert!((s - steps[0]).abs() < 0.01, "uneven steps: {steps:?}");
         }
-        assert!((siren_dub_macro(1.0).2 - 0.85).abs() < 0.005);
+        assert!((siren_dub_macro(1.0).2 - 0.75).abs() < 0.005);
         assert_eq!(siren_dub_macro(0.0).2, 0.0);
+    }
+
+    /// The knob's 55 % is the take Daniel picked on the bench, and every
+    /// value moves one way along it: no stop where turning on undoes what
+    /// the turn before did.
+    #[test]
+    fn the_dub_knob_passes_through_the_take_it_was_voiced_on() {
+        let (speed, delay_ms, feedback, mix, filter) = siren_dub_macro(0.55);
+        for (got, want, by) in [
+            (speed, 0.81, 0.005),
+            (delay_ms, 640.0, 1.0),
+            (feedback, 0.62, 0.005),
+            (mix, 0.6, 0.005),
+            (filter, 0.3, 0.005),
+        ] {
+            assert!((got - want).abs() <= by, "{got}, not {want}");
+        }
+        let stops: Vec<_> = (0..=100)
+            .map(|i| siren_dub_macro(i as f32 / 100.0))
+            .collect();
+        for w in stops.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            assert!(b.0 < a.0 && b.1 > a.1 && b.2 > a.2 && b.3 > a.3 && b.4 < a.4);
+        }
+    }
+
+    #[test]
+    fn the_echo_readout_names_the_length_on_the_beat() {
+        assert_eq!(siren_echo_beats(640.0, 70.0), 0.75);
+        assert_eq!(siren_echo_beats(640.0, 140.0), 1.5);
+        assert_eq!(siren_echo_beats(1_000.0, 70.0), 1.0);
+        assert_eq!(siren_echo_beats(640.0, 0.0), 0.0);
+        assert_eq!(siren_echo_beats(0.0, 70.0), 0.0);
     }
 
     #[test]

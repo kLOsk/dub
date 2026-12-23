@@ -145,7 +145,7 @@ final class DubKeymapTests: XCTestCase {
     /// A rendered cap and the key that fires it are the same fact — and
     /// with nothing bound, the siren's caps print nothing.
     func testEveryRenderedLegendComesFromTheTable() {
-        XCTAssertEqual(sirenPresetKeys, ["", "", "", "", ""])
+        XCTAssertEqual(sirenPresetKeys, Array(repeating: "", count: 7))
     }
 
     /// No two live bindings can claim the same key. This is the check that
@@ -292,14 +292,14 @@ final class DubKeymapTests: XCTestCase {
         DubKeyChord(code: code, command: command, shift: shift, legend: legend)
     }
 
-    /// Turn MAP on, click the siren's LASER key, press Z: Z fires LASER
+    /// Turn MAP on, click the siren's TWO-TONE key, press Z: Z plays it
     /// and the key prints Z. Nothing else moved.
     func testBindingASirenShotMakesItsKeyFireAndPrint() {
         DubKeymapStore.shared.bind(.sirenPreset(3), to: chord(6, "Z"))
         XCTAssertEqual(
             DubKeymap.action(forKeyCode: 6, character: "z", command: false), .sirenPreset(3))
         XCTAssertEqual(DubKeymap.legend(for: .sirenPreset(3)), "Z")
-        XCTAssertEqual(sirenPresetKeys, ["", "", "", "Z", ""])
+        XCTAssertEqual(sirenPresetKeys, ["", "", "", "Z", "", "", ""])
         XCTAssertEqual(
             DubKeymap.action(forKeyCode: 49, character: " ", command: false), .loadSelection,
             "the defaults are still there")

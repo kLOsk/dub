@@ -38,13 +38,13 @@ final class MapModeSnapshotTests: XCTestCase {
             file: file, testName: testName, line: line)
     }
 
-    /// The bar with MAP on and the siren's LASER key armed: the four other
+    /// The bar with MAP on and the siren's TWO-TONE key armed: the six other
     /// keys and every loaded tile ring dashed with their caps (two bound,
-    /// the rest `—`), LASER solid and asking. `motion` is off so the
+    /// the rest `—`), TWO-TONE solid and asking. `motion` is off so the
     /// armed ring holds one phase.
     func test_rackBar_mapMode_sirenKeyArmed() {
         var state = GlobalRackBarState.fixture(focus: .a)
-        state.siren?.legends = ["Z", "", "", "", "B"]
+        state.siren?.legends = ["Z", "", "", "", "B", "", ""]
         state.sampler.slots[0].legend = "A"
         let mapping = DubMapping(armed: .sirenPreset(3), revision: 1, motion: false)
         snap(
@@ -59,7 +59,7 @@ final class MapModeSnapshotTests: XCTestCase {
     /// tile, and nothing else about the bar changes.
     func test_rackBar_boundCaps_mapModeOff() {
         var state = GlobalRackBarState.fixture(focus: .a)
-        state.siren?.legends = ["Z", "X", "C", "V", "B"]
+        state.siren?.legends = ["Z", "X", "C", "V", "B", "N", "M"]
         state.sampler.slots[0].legend = "A"
         state.sampler.slots[1].legend = "S"
         snap(

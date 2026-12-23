@@ -133,14 +133,14 @@ final class WaveformTimeAxisTests: XCTestCase {
             0.8, accuracy: 1e-12)
     }
 
-    // MARK: - Following the platter (rig, 2026-09-23)
+    // MARK: - Following the fader, not the hand (rig, 2026-09-23, 2026-12-22)
     //
     // "When I pitch from −8 to +8 the waveform speeds up and at the
-    // very end it jumps into a new zoom." The axis followed the *held*
-    // pitch, which only moves once the platter is still. Serato
-    // stretches the picture with the fader. These pin a follower that
-    // does — and still does not zoom through a spin-up or a scratch,
-    // which is why the hold was there.
+    // very end it jumps into a new zoom" — so the axis followed the
+    // platter live. "I slow a record by hand to match the phase… it
+    // really doesn't work because the waveform stretches" — so it now
+    // holds through a quick change until the speed is back or settled.
+    // These pin both.
 
     private let frame = 1.0 / 60.0
 
@@ -150,36 +150,81 @@ final class WaveformTimeAxisTests: XCTestCase {
         return out
     }
 
-    /// A fader move is followed while it happens, not after: every
-    /// frame of a −8 → +8 sweep moves the axis, and it ends where the
-    /// fader ends with no step left to take.
-    func testAFaderSweepIsFollowedContinuously() {
+    /// A fader ridden to match a tempo is followed while it moves, a
+    /// little behind it.
+    func testASlowFaderRideIsFollowedAsItGoes() {
         var f = PlatterAxisFollower()
-        _ = run(&f, -8, secs: 1)
+        _ = run(&f, 0, secs: 1.5)
+        var furthestBehind = 0.0
+        for i in 1...120 {
+            let live = 3 * Double(i) / 120
+            furthestBehind = max(furthestBehind, live - f.step(livePitch: live, dt: frame))
+        }
+        XCTAssertLessThan(furthestBehind, 1, "the axis waited for the fader to stop")
+        XCTAssertEqual(run(&f, 3, secs: 1), 3, accuracy: 0.1)
+    }
+
+    /// A fader thrown across its range looks like a hand until it stops.
+    /// The picture then stretches into the new scale; it never jumps.
+    func testAFaderSweepGlidesIntoTheNewScale() {
+        var f = PlatterAxisFollower()
+        _ = run(&f, -8, secs: 3)
         XCTAssertEqual(f.axisPitch, -8, accuracy: 0.05)
         var last = f.axisPitch
         var biggestStep = 0.0
-        let frames = 60
-        for i in 1...frames {
-            let live = -8 + 16 * Double(i) / Double(frames)
+        for i in 1...180 {
+            let live = min(8, -8 + 16 * Double(i) / 60)
             let now = f.step(livePitch: live, dt: frame)
-            // 1e-3: the last hundred-thousandths of settling onto −8 are
-            // still arriving as the sweep starts — that is not a reversal.
             XCTAssertGreaterThanOrEqual(now, last - 1e-3, "the axis went backwards mid-sweep")
             biggestStep = max(biggestStep, now - last)
             last = now
         }
-        XCTAssertGreaterThan(f.axisPitch, 5, "the axis waited for the fader to stop")
         XCTAssertLessThan(biggestStep, 1.0, "the axis jumped rather than stretched")
-        let settled = run(&f, 8, secs: 0.5)
-        XCTAssertEqual(settled, 8, accuracy: 0.05)
+        XCTAssertEqual(f.axisPitch, 8, accuracy: 0.5, "two seconds after the fader stopped")
+    }
+
+    /// A finger on the spindle: slowed by a few percent, unevenly, for
+    /// two seconds, and let go. The beat moves; the scale does not.
+    func testABrakeAtTheSpindleDoesNotStretchThePicture() {
+        for fps in [60.0, 120.0] {
+            var f = PlatterAxisFollower()
+            func hold(_ pitch: Double, _ secs: Double) {
+                for _ in 0..<Int(secs * fps) { _ = f.step(livePitch: pitch, dt: 1 / fps) }
+            }
+            hold(1.5, 3)
+            let before = f.axisPitch
+            var worst = 0.0
+            // What deck A's platter did 1 021 s into the first set.
+            let brake = [-1.3, -3.8, -6.5, -11.1, -15.6, -11.0, -3.2, -0.9, -0.4, 0]
+            for (from, to) in zip([0] + brake, brake) {
+                for k in 1...Int(0.2 * fps) {
+                    let live = 1.5 + from + (to - from) * Double(k) / (0.2 * fps)
+                    worst = max(worst, abs(f.step(livePitch: live, dt: 1 / fps) - before))
+                }
+            }
+            for _ in 0..<Int(fps) {
+                worst = max(worst, abs(f.step(livePitch: 1.5, dt: 1 / fps) - before))
+            }
+            XCTAssertLessThan(worst, 0.5, "\(fps) frames a second")
+        }
+    }
+
+    /// The same for a push, and for a hand resting at a nearly even drag.
+    func testAnUnevenPushDoesNotStretchThePicture() {
+        var f = PlatterAxisFollower()
+        _ = run(&f, 0, secs: 2)
+        for i in 0..<120 {
+            let live = 4 + 1.2 * sin(Double(i) * frame * 2 * .pi * 1.3)
+            XCTAssertEqual(f.step(livePitch: live, dt: frame), 0, accuracy: 0.5)
+        }
+        XCTAssertEqual(run(&f, 0, secs: 1), 0, accuracy: 0.05)
     }
 
     /// Platter wobble is not a tempo: sub-percent jitter barely moves
     /// the picture.
     func testWobbleBarelyMovesTheAxis() {
         var f = PlatterAxisFollower()
-        _ = run(&f, 2, secs: 1)
+        _ = run(&f, 2, secs: 3)
         var lo = Double.infinity, hi = -Double.infinity
         for i in 0..<240 {
             let live = 2 + 0.2 * sin(Double(i) * frame * 2 * .pi / 1.8)
@@ -194,7 +239,7 @@ final class WaveformTimeAxisTests: XCTestCase {
     /// the "weird zoom jumping thingie" the hold was added for.
     func testASpinUpDoesNotZoomThePicture() {
         var f = PlatterAxisFollower()
-        _ = run(&f, 3, secs: 1)
+        _ = run(&f, 3, secs: 3)
         _ = run(&f, nil, secs: 1)
         var worst = 0.0
         for i in 0..<30 {
@@ -216,7 +261,7 @@ final class WaveformTimeAxisTests: XCTestCase {
         }
         var last = f.axisPitch
         var biggestStep = 0.0
-        for _ in 0..<90 {
+        for _ in 0..<150 {
             let now = f.step(livePitch: 6, dt: frame)
             biggestStep = max(biggestStep, abs(now - last))
             last = now
@@ -231,7 +276,7 @@ final class WaveformTimeAxisTests: XCTestCase {
     /// scratch the waveform zooms… same with start stop").
     func testABrakeKeepsTheZoomExactly() {
         var f = PlatterAxisFollower()
-        _ = run(&f, 4, secs: 1.5)
+        _ = run(&f, 4, secs: 3)
         let before = f.axisPitch
         for i in 0..<30 {
             let live = 4 - 104 * Double(i) / 29
@@ -260,7 +305,7 @@ final class WaveformTimeAxisTests: XCTestCase {
     /// A stopped deck keeps its picture.
     func testAPausedDeckHolds() {
         var f = PlatterAxisFollower()
-        _ = run(&f, 5, secs: 1)
+        _ = run(&f, 5, secs: 3)
         XCTAssertEqual(run(&f, nil, secs: 3), 5, accuracy: 0.05)
     }
 }

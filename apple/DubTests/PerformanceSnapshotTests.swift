@@ -462,8 +462,7 @@ final class PerformanceSnapshotTests: XCTestCase {
              named: "rack-bar-pinned-outputs")
     }
 
-    /// LASER down: the key sinks and lights, the display names it and
-    /// says SOUNDING, the heading trailing names it too.
+    /// FALL held: the key lights and the heading names it.
     func test_globalRackBar_sirenSounding() {
         var state = GlobalRackBarState.fixture(focus: .a)
         state.siren?.sounding = true

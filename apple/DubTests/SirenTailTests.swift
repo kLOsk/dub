@@ -43,4 +43,16 @@ final class SirenTailTests: XCTestCase {
         XCTAssertEqual(SirenTail.level(repeat: 0, on: false, amount: 0.5), 0.08)
         XCTAssertEqual(SirenTail.level(repeat: 3, on: false, amount: 0.5), 0.08)
     }
+
+    /// The figure is what the echo does: its length on the beat while it
+    /// keeps to one, the knob's own time when there is none.
+    func testTheTimeIsInBeatsWhenTheEchoKeepsToOne() {
+        let read = { SirenTail.time(delayMs: 640, beats: $0) }
+        XCTAssertEqual(read(0), "640 ms")
+        XCTAssertEqual(read(0.25), "¼ beat")
+        XCTAssertEqual(read(0.75), "¾ beat")
+        XCTAssertEqual(read(1), "1 beat")
+        XCTAssertEqual(read(1.5), "1½ beats")
+        XCTAssertEqual(read(2), "2 beats")
+    }
 }

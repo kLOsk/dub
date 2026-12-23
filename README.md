@@ -73,11 +73,11 @@ place, tap the BPM on the beat where you hear it.
 
 ### A dub siren and samples
 
-<img src="docs/images/siren.png" alt="The dub siren: five shots with SIREN lit, a tail meter and the DUB knob at 55 %" width="460" align="right">
+<img src="docs/images/siren.png" alt="The dub siren on the rack bar, with its tail meter and the DUB knob at 55 %" width="460" align="right">
 
-Five shots: Rifle Gun, Alarm, Sine, Laser and Siren. The siren has its own
-PT2399-style echo and one DUB knob, from dry to drenched, and it sounds with or
-without a tune playing.
+A siren you play like the box on a sound system: hold a key and it sounds, let
+go and the echo carries it. Five tones, a big dub snare, a laser, and one DUB knob that
+takes it deeper, slower and further into its own echo, in time with the tune.
 
 Beside it are eight sample pads for horns, breaks and dubplate intros.
 
@@ -172,7 +172,7 @@ open apple/build/Build/Products/Release/Dub.app
 ## Under the hood
 
 A Rust engine, a SwiftUI and AppKit shell, and Metal waveforms drawn off the main
-thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **96**).
+thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **99**).
 
 - **The audio thread is guarded.** It makes no allocations, locks or system
   calls. [`assert_no_alloc`](https://crates.io/crates/assert_no_alloc) checks

@@ -1,6 +1,6 @@
-//! A model of the **Princeton PT2399** — the digital echo IC at the heart of
-//! nearly every modern dub-siren box (the Rigsmith GS1, the Benidub DS-1/DS-1e)
-//! and countless dub delay pedals. It's the *siren's onboard echo*, not a rack
+//! A model of the **Princeton PT2399** — the digital echo IC in countless dub
+//! delay pedals and home-made siren boxes. (Not in the Benidub DS01E, as this
+//! file said until 2026-12-22: its maker says that echo is an FV-1 DSP.) It's the *siren's onboard echo*, not a rack
 //! effect: a self-contained instrument's delay section (see the siren signal
 //! architecture). Distinct from the [`crate::re201`] tape model — the PT2399 is
 //! darker, grittier and dirtier, and it *dives in pitch* when you sweep the
@@ -34,9 +34,9 @@ use crate::echo::one_pole_coeff;
 
 const DENORMAL_FLOOR: f32 = 1.0e-20;
 
-/// Longest delay the ring holds (s). The real chip degrades hard past ~340 ms;
-/// dub boxes push further, so we allow headroom.
-const MAX_DELAY_SECS: f32 = 0.8;
+/// Longest delay the ring must hold (s): the top of the siren's DUB knob. The
+/// real chip degrades hard past ~340 ms; the dub boxes go to a second.
+const MAX_DELAY_SECS: f32 = 1.0;
 
 /// Resolution of the FILTER knob → cutoff-coefficient table (precomputed so the
 /// resonant HP-LP resolves without `tan`/`powf` on the audio thread).
@@ -414,40 +414,42 @@ mod tests {
         assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 4.0));
     }
 
-    /// The DUB knob's top setting (420 ms, feedback 0.85, the filter at
-    /// 0.15 — `siren_dub_macro` at 1.0) is a long dub tail, not a howl.
+    /// The DUB knob's top setting (`siren_dub_macro` at 1.0: a second,
+    /// feedback 0.75, the filter at 0.235) is a long dub tail, not a howl:
+    /// each repeat is quieter than the last, whatever note the siren was on.
     /// With a resonant loop filter the band near its peak gained more per
-    /// pass than the feedback took away, so a siren tone in that band
-    /// (550–650 Hz) rang on at full level indefinitely (review, 2026-11-14).
+    /// pass than the feedback took away, and a tone in it (550–650 Hz) rang
+    /// on at full level indefinitely (review, 2026-11-14).
     #[test]
     fn the_top_of_the_dub_knob_decays_instead_of_howling() {
-        let mut p = Pt2399::new(SR);
-        p.set_delay_ms(420.0);
-        p.set_feedback(0.85);
-        p.set_mix(0.8);
-        p.set_filter(0.15);
-        let n = SR as usize * 14;
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            #[allow(clippy::cast_precision_loss)]
-            let t = i as f32 / SR;
-            let x = if t < 0.3 {
-                0.3 * (std::f32::consts::TAU * 600.0 * t).sin()
-            } else {
-                0.0
-            };
-            let mut buf = [x, x];
-            p.process_block(&mut buf, 2, 0);
-            out.push(buf[0]);
+        for hz in [150.0_f32, 300.0, 600.0, 900.0, 1_500.0] {
+            let mut p = Pt2399::new(SR);
+            p.set_delay_ms(1_000.0);
+            p.snap_delay();
+            p.set_feedback(0.75);
+            p.set_mix(0.9);
+            p.set_filter(0.235);
+            let n = SR as usize * 5;
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                #[allow(clippy::cast_precision_loss)]
+                let t = i as f32 / SR;
+                let x = if t < 0.3 {
+                    0.3 * (std::f32::consts::TAU * hz * t).sin()
+                } else {
+                    0.0
+                };
+                let mut buf = [x, x];
+                p.process_block(&mut buf, 2, 0);
+                out.push(buf[0]);
+            }
+            let repeat = |k: usize| rms(&out[SR as usize * k..SR as usize * k + 14_400]);
+            assert!(repeat(1) > 1e-3, "{hz} Hz: no first repeat");
+            for k in 1..4 {
+                let db = 20.0 * (repeat(k + 1) / repeat(k)).log10();
+                assert!(db < -2.0, "{hz} Hz: repeat {} at {db:.1} dB", k + 1);
+            }
         }
-        let first = rms(&out[(SR * 0.42) as usize..(SR * 0.72) as usize]);
-        let late = rms(&out[(SR * 12.0) as usize..]);
-        assert!(first > 1e-3, "no first repeat: {first}");
-        assert!(
-            late < first * 0.01,
-            "the tail is still {:.1} dB re the first repeat after 12 s",
-            20.0 * (late / first).log10()
-        );
     }
 
     #[test]

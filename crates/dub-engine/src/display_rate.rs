@@ -1,53 +1,51 @@
-//! The pitch / live-BPM **readout**: the rate the record is playing at,
-//! shown as directly as a number can be read.
+//! The pitch / live-BPM **readout**: the speed the record is playing at,
+//! still while the platter is and quick when it is not.
 //!
-//! Rebuilt 2026-11-29 from the first set played on Dub. What it replaced
-//! had grown around a decoder that wandered: a wobble tracker that never
-//! stopped adapting, a nine-block median, a pole that waited 0.3 s to
-//! believe a move and took 2 s over a small one, a trend detector to
-//! short-circuit the wait. With the decoder reading true the record's own
-//! rate is steady to ±0.03 % over a fifth of a second (deck B, a clean
-//! pressing), and on that set the filter was the noisiest thing in the
-//! chain: after a fader move its wobble tracker, having adapted through
-//! the move, wrote ±0.15 % onto a readout whose record sat within 0.02 %
-//! — for seconds, which reads as "it is still moving after I let go".
+//! One rule for every deck, no modes. How it came to this:
 //!
-//! Three things stand between the decoded rate and the digits, each for
-//! one measured reason:
+//! - *2026-11-29, direct.* The rate over a tenth of a second, because
+//!   what it replaced trailed the hand and wrote its own wobble onto a
+//!   still record.
+//! - *2026-12-05, "the BPM jumps".* On the first set one deck's groove
+//!   ran fast or slow by about 0.3 % for half a second at a time, and a
+//!   tenth of a second shows every one of those as a jump of the digits.
+//! - *2026-12-06, a turn's average* for every deck, then only for a deck
+//!   that showed itself restless. Judged on the whole set (3.6 h, both
+//!   decks, 2026-12-21) the per-deck version took 79 changes of the
+//!   tenths digit a minute to 68, and showed small moves later for it.
+//! - *2026-12-21, a median over [`SPAN_SECS`].* A bump shorter than half
+//!   the span is not averaged in, it is outvoted; a move of the fader
+//!   arrives whole after half the span.
+//!
+//! What stands between the decoded rate and the digits, each for one
+//! measured reason:
 //!
 //! - **The record's own wobble, measured and divided out.** An off-centre
-//!   pressing or a warp swings the rate once a turn by ±0.1–0.3 % (deck
-//!   A's record: 0.22 %), and that is not the fader. It repeats with the
-//!   record's angle, and the groove position is that angle: one turn is
-//!   always [`REV_SECS`] of groove. So each whole turn is *measured* —
-//!   its mean rate and how the rate leans against the angle — and the
-//!   lean is kept only when the turn's mean agrees with the turn before
-//!   ([`TURNS_AGREE`]): a turn the fader moved in teaches nothing. No
-//!   feedback loop adapts while the DJ is pitching, so nothing learned
-//!   during a move can come back as wobble after it.
+//!   pressing or a warp swings the rate once a turn by ±0.1–0.3 %. It
+//!   repeats with the record's angle, and the groove position is that
+//!   angle: one turn is always [`REV_SECS`] of groove. So each whole turn
+//!   is *measured* — its mean rate and how the rate leans against the
+//!   angle — and the lean is kept only when the turn's mean agrees with
+//!   the turn before ([`TURNS_AGREE`]): a turn the fader moved in teaches
+//!   nothing.
 //! - **A median of [`MED_WIN`] blocks**, for the block or two a dirty
-//!   needle reads wild, and a **[`TAU_SECS`] pole** for the decoder's
-//!   block-to-block grain.
-//! - **A dead band of [`DEAD_BAND`]** so the last digit holds still on a
-//!   still fader: the shown value stays put while the rate is inside the
-//!   band around it, follows the rate outright from the moment it is not
-//!   ([`FOLLOW_SECS`]), and meanwhile eases to the middle
-//!   ([`CENTRE_TAU_SECS`]) so it never rests half a digit out. A nudge
-//!   of a tenth of a percent is on the readout as the pole gets there;
-//!   one inside the band eases in.
-//!
-//! On the set's own takes (ten minutes of steady play, eleven fader
-//! moves, both decks): a move is half shown 85 ms after the record,
-//! 224 at worst (171 and 661 before); the readout of a still record
-//! stays where it is; and the tenths digit turns over 35 times a minute
-//! where it was 24 — the price of following a nudge at once, and Daniel
-//! asked for the direct reading.
+//!   needle reads wild.
+//! - **The median over [`SPAN_SECS`]** ([`Span`]), for the bumps.
+//! - **A [`TAU_SECS`] pole beside it**, for the hand: once the pole is
+//!   further from the median than the bumps go ([`FAST_MOVE`]), or the
+//!   median itself is travelling ([`MOVING`]), the readout is the pole,
+//!   and stays it until the fader rests.
+//! - **A dead band of [`DEAD_BAND`]** round the shown value, so it holds
+//!   still on a still fader and eases to the middle meanwhile
+//!   ([`CENTRE_TAU_SECS`]). The digit on screen has a margin of its own
+//!   (`SteadyDigits`, in the app).
 //!
 //! Display-only — playback consumes the [`dub_timecode::RateSmoother`]
 //! output directly and is never delayed by this filter.
 //!
-//! **RT-safety**: a handful of scalar fields and fixed arrays, O(1) per
-//! update, four `sin_cos` calls per block, no allocation, no locks.
+//! **RT-safety**: scalar fields and fixed arrays, one sort of at most
+//! [`SLICES`] pairs on the stack and four `sin_cos` calls per block, no
+//! allocation, no locks.
 
 /// Groove time per physical revolution. Every control record is cut at
 /// 33⅓, so a turn holds 1.8 s of groove at either speed; the engine
@@ -64,7 +62,7 @@ const HARMONICS: usize = 4;
 const MED_WIN: usize = 5;
 
 /// The readout's pole. A tenth of a second: under it the decoder's grain
-/// reaches the digits, over it the number trails the hand.
+/// reaches the digits, over it a fast move trails the hand.
 const TAU_SECS: f64 = 0.1;
 
 /// Half-width of the band the shown value rests in. 0.05 % is 0.06 BPM
@@ -72,10 +70,32 @@ const TAU_SECS: f64 = 0.1;
 /// digit turned over 35 times a minute on the set's takes.
 const DEAD_BAND: f64 = 0.0005;
 
-/// Once the rate has left the band the shown value follows it outright
-/// for this long: the pole is still arriving, and a value that stopped
-/// at the band's edge would show half of a 0.1 % nudge and ease the rest
-/// in over a second.
+/// How much playing the readout is the median of. The bumps measured on
+/// the first set last 0.45 s (0.7 s at the 90th percentile), so in one
+/// second most are outvoted; a fader move shows after half of it.
+const SPAN_SECS: f64 = 1.0;
+
+/// The span is kept in slices of this length, each the mean of its
+/// blocks: fine enough that the median slides rather than steps, few
+/// enough to sort every block at any buffer size.
+const SLICE_SECS: f64 = 0.025;
+
+/// Slices held at most: the span's worth and the one being filled.
+const SLICES: usize = 42;
+
+/// How far the pole may sit from the median before the readout stops
+/// waiting for the median and follows the pole. Over what a groove does
+/// on its own (the bumps of the first set averaged 0.27 %) and under any
+/// move a DJ means to see at once. 0.4, 0.5 and 0.6 % hold a steady deck
+/// equally still; 0.4 shows a half-percent move in 0.2 s, not 0.5.
+const FAST_MOVE: f64 = 0.004;
+
+/// How far the speed must travel in [`FOLLOW_SECS`] to be a fader on the
+/// move. Of the median, it starts the following: a bump cannot move the
+/// median that far, a slow ride does, and would otherwise be shown half
+/// a span late all the way. Of the pole, it keeps the following up until
+/// the fader rests.
+const MOVING: f64 = 0.002;
 const FOLLOW_SECS: f64 = 0.3;
 
 /// How far apart the readings in a fresh median window may be, as a
@@ -104,6 +124,85 @@ const MAX_STEP_SECS: f64 = 0.25;
 /// measure the wobble by and a little over. The engine holds a freshly
 /// attached deck's playback, and dims the readout, until then.
 const SETTLE_SECS: f64 = 4.0;
+
+/// The last [`SPAN_SECS`] of the rate, for its median.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    /// Σ rate × time and Σ time, per slice; `head` is being filled.
+    rate_secs: [f64; SLICES],
+    secs: [f64; SLICES],
+    head: usize,
+    held: usize,
+    total: f64,
+}
+
+impl Span {
+    const fn new() -> Self {
+        Self {
+            rate_secs: [0.0; SLICES],
+            secs: [0.0; SLICES],
+            head: 0,
+            held: 0,
+            total: 0.0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.held = 0;
+        self.total = 0.0;
+    }
+
+    fn add(&mut self, rate: f64, dt: f64) {
+        if self.held == 0 || self.secs[self.head] >= SLICE_SECS {
+            self.head = (self.head + 1) % SLICES;
+            if self.held == SLICES {
+                self.total -= self.secs[self.head];
+            } else {
+                self.held += 1;
+            }
+            self.rate_secs[self.head] = 0.0;
+            self.secs[self.head] = 0.0;
+        }
+        self.rate_secs[self.head] += rate * dt;
+        self.secs[self.head] += dt;
+        self.total += dt;
+        // A large buffer makes a slice of every block, and the span is
+        // full long before the slices are.
+        while self.held > 1 {
+            let oldest = (self.head + SLICES + 1 - self.held) % SLICES;
+            if self.total - self.secs[oldest] < SPAN_SECS {
+                break;
+            }
+            self.total -= self.secs[oldest];
+            self.held -= 1;
+        }
+    }
+
+    /// The rate half the span was slower than and half faster, each
+    /// slice counting for the time it holds.
+    fn median(&self) -> Option<f64> {
+        let mut slices = [(0.0_f64, 0.0_f64); SLICES];
+        let mut n = 0;
+        for back in 0..self.held {
+            let i = (self.head + SLICES - back) % SLICES;
+            if self.secs[i] > 0.0 {
+                slices[n] = (self.rate_secs[i] / self.secs[i], self.secs[i]);
+                n += 1;
+            }
+        }
+        let slices = &mut slices[..n];
+        slices.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let half = 0.5 * slices.iter().map(|s| s.1).sum::<f64>();
+        let mut below = 0.0;
+        for (rate, secs) in slices {
+            below += *secs;
+            if below >= half {
+                return Some(*rate);
+            }
+        }
+        None
+    }
+}
 
 /// The turn being measured.
 #[derive(Debug, Clone, Copy)]
@@ -157,10 +256,19 @@ pub(crate) struct DisplayRateFilter {
     med_len: usize,
     med_pos: usize,
     pole: f64,
+    span: Span,
     shown: f64,
     primed: bool,
-    /// Time left of following the pole outright — see [`FOLLOW_SECS`].
-    following_secs: f64,
+    /// The readout is the pole, not the median: the fader is on the move
+    /// — see [`FAST_MOVE`] and [`MOVING`]. Checked every [`FOLLOW_SECS`]
+    /// against what was shown at the last check.
+    following: bool,
+    checked_secs: f64,
+    checked_at: f64,
+    /// Time left of showing the median outright after it left the dead
+    /// band, so a fine move lands whole instead of stopping at the band's
+    /// edge.
+    landing_secs: f64,
     tracked_secs: f64,
 }
 
@@ -178,9 +286,13 @@ impl DisplayRateFilter {
             med_len: 0,
             med_pos: 0,
             pole: 1.0,
+            span: Span::new(),
             shown: 1.0,
             primed: false,
-            following_secs: 0.0,
+            following: false,
+            checked_secs: 0.0,
+            checked_at: 1.0,
+            landing_secs: 0.0,
             tracked_secs: 0.0,
         }
     }
@@ -202,7 +314,9 @@ impl DisplayRateFilter {
     /// needle comes back.
     pub(crate) fn reset(&mut self) {
         self.primed = false;
-        self.following_secs = 0.0;
+        self.following = false;
+        self.landing_secs = 0.0;
+        self.span.clear();
         self.med_len = 0;
         self.med_pos = 0;
         self.last_position = f64::NAN;
@@ -248,17 +362,44 @@ impl DisplayRateFilter {
             self.pole = steadied;
             self.shown = steadied;
             self.primed = true;
+            self.checked_secs = 0.0;
+            self.checked_at = steadied;
             return self.shown;
         }
         self.tracked_secs += dt;
         self.pole += (1.0 - (-dt / TAU_SECS).exp()) * (steadied - self.pole);
-        let out = self.pole - self.shown;
+        self.span.add(steadied, dt);
+        let median = self.span.median().unwrap_or(self.pole);
+
+        let was_following = self.following;
+        let speed = if was_following { self.pole } else { median };
+        self.checked_secs += dt;
+        if self.checked_secs >= FOLLOW_SECS {
+            self.following = (speed - self.checked_at).abs() > MOVING;
+            self.checked_secs = 0.0;
+            self.checked_at = speed;
+        }
+        if !was_following && (self.pole - median).abs() > FAST_MOVE {
+            self.following = true;
+        }
+        if self.following && !was_following {
+            self.checked_secs = 0.0;
+            self.checked_at = self.pole;
+        }
+        if self.following {
+            // What the span held is the speed before the move.
+            self.span.clear();
+            self.shown = self.pole;
+            return self.shown;
+        }
+
+        let out = median - self.shown;
         if out.abs() > DEAD_BAND {
-            self.following_secs = FOLLOW_SECS;
-            self.shown = self.pole;
-        } else if self.following_secs > 0.0 {
-            self.following_secs -= dt;
-            self.shown = self.pole;
+            self.landing_secs = 0.5 * SPAN_SECS;
+            self.shown = median;
+        } else if self.landing_secs > 0.0 {
+            self.landing_secs -= dt;
+            self.shown = median;
         } else {
             self.shown += (1.0 - (-dt / CENTRE_TAU_SECS).exp()) * out;
         }
@@ -353,8 +494,30 @@ mod tests {
         wob1: f64,
         wob2: f64,
         grain: f64,
+        /// Bumps of the groove's speed that do not repeat with the turn
+        /// (deck A on the first set: about ±0.3 % for 0.45 s).
+        bumps: f64,
         seed: u32,
         dt: f64,
+    }
+
+    /// The groove's bump at `t`, −1 to 1: raised cosines, over a
+    /// third of their peak for 0.45 s, a second and a third apart give or take, faster and
+    /// slower in no order. Nothing about them repeats with the turn.
+    fn bump_at(t: f64) -> f64 {
+        const APART: f64 = 1.35;
+        const HALF_WIDTH: f64 = 0.37;
+        let mut sum = 0.0;
+        let near = (t / APART).floor() as i64;
+        for k in (near - 1)..=(near + 1) {
+            let chance = |salt: f64| ((k as f64 * salt).sin() * 43_758.545_3).rem_euclid(1.0);
+            let off = (t - (k as f64 + 0.3 * chance(12.9898)) * APART).abs();
+            if off < HALF_WIDTH {
+                let sign = if chance(78.233) < 0.5 { 1.0 } else { -1.0 };
+                sum += sign * 0.5 * (1.0 + (std::f64::consts::PI * off / HALF_WIDTH).cos());
+            }
+        }
+        sum
     }
 
     impl Deck {
@@ -365,6 +528,7 @@ mod tests {
                 wob1,
                 wob2,
                 grain,
+                bumps: 0.0,
                 seed: 0x9e37_79b9,
                 dt: DT,
             }
@@ -379,7 +543,7 @@ mod tests {
             let noise = (f64::from(self.seed) / f64::from(u32::MAX) - 0.5) * 2.0 * self.grain;
             let fader = rate_at(self.t);
             let wobble = self.wob1 * angle.sin() + self.wob2 * (2.0 * angle + 0.7).sin();
-            let rate = fader * (1.0 + wobble) + noise;
+            let rate = fader * (1.0 + wobble + self.bumps * bump_at(self.t)) + noise;
             self.pos += rate * self.dt;
             self.t += self.dt;
             (rate, fader)
@@ -448,40 +612,86 @@ mod tests {
         }
     }
 
-    /// The move itself shows as the hand makes it: never more than the
-    /// pole's lag behind a fader travelling 1 % a second.
+    /// The move itself shows as the hand makes it: once it is past what a
+    /// groove does on its own, never more than the pole's lag behind a
+    /// fader travelling 1 % a second — and in one go, not in steps, until
+    /// the fader rests.
     #[test]
     fn a_fader_move_is_shown_as_it_is_made() {
         let mut f = DisplayRateFilter::new();
         let mut deck = Deck::new(0.0022, 0.0, 0.0002);
-        let fader = |t: f64| 1.0 + 0.02 * ((t - 8.0) / 2.0).clamp(0.0, 1.0);
+        let fader = |t: f64| 1.0 + 0.03 * ((t - 8.0) / 3.0).clamp(0.0, 1.0);
         deck.run(&mut f, 8.0, 0.0, fader);
-        let worst = deck.run(&mut f, 2.0, 2.0, fader);
-        // 1 %/s × (0.1 s pole + half a median window) + the dead band.
-        assert!(worst < 0.0022, "{:.3} % behind the fader", worst * 100.0);
-        let settled = deck.run(&mut f, 1.0, 0.5, fader);
+        let starting = deck.run(&mut f, 0.8, 0.8, fader);
+        assert!(
+            starting < FAST_MOVE + 0.002,
+            "{:.3} % behind at the start",
+            starting * 100.0
+        );
+        let riding = deck.run(&mut f, 2.2, 2.2, fader);
+        // 1 %/s × (0.1 s pole + half a median window) + the wobble's rest.
+        assert!(riding < 0.0022, "{:.3} % behind the fader", riding * 100.0);
+        let settled = deck.run(&mut f, 1.5, 0.5, fader);
         assert!(settled < DEAD_BAND, "{:.3} % off at rest", settled * 100.0);
     }
 
     /// The last tenth of a BPM of a beatmatch: a nudge of 0.1 % is on the
-    /// readout within a third of a second. It took two seconds to ease
-    /// in before.
+    /// readout, whole, once half the span has heard it.
     #[test]
-    fn a_small_nudge_reads_back_at_once() {
-        for nudge in [0.001, -0.001, 0.0007] {
+    fn a_small_nudge_reads_back_after_half_the_span() {
+        for nudge in [0.001, -0.001, 0.0007, 0.003] {
             let mut f = DisplayRateFilter::new();
             let mut deck = Deck::new(0.0015, 0.0, 0.0);
             let fader = move |t: f64| if t < 8.0 { 1.0 } else { 1.0 + nudge };
             deck.run(&mut f, 8.0, 0.0, fader);
-            deck.run(&mut f, 0.3, 0.0, fader);
-            let shown = f.update(1.0 + nudge, deck.pos, 0.0) - 1.0;
+            deck.run(&mut f, 0.5 * SPAN_SECS + 0.2, 0.0, fader);
+            let shown = f.shown - 1.0;
             assert!(
-                (shown - nudge).abs() < 0.00012,
-                "a {:+.2} % nudge shows as {:+.3} % after 0.3 s",
+                (shown - nudge).abs() < 0.0002,
+                "a {:+.2} % nudge shows as {:+.3} % after 0.7 s",
                 nudge * 100.0,
                 shown * 100.0
             );
         }
+    }
+
+    /// A throw of the fader is followed at once: no groove does that.
+    #[test]
+    fn a_throw_is_followed_at_once() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.0015, 0.0, 0.0002);
+        let fader = |t: f64| if t < 8.0 { 1.0 } else { 1.03 };
+        deck.run(&mut f, 8.0, 0.0, fader);
+        deck.run(&mut f, 0.35, 0.0, fader);
+        assert!(
+            (f.shown - 1.03).abs() < 0.0015,
+            "read {} after 0.35 s",
+            f.shown
+        );
+    }
+
+    /// Deck A on the first set: the groove runs fast or slow by 0.3 % for
+    /// half a second at a time on a platter that holds its speed. Read
+    /// over a tenth of a second every one of those was a jump of the
+    /// digits (79 a minute over the whole set).
+    #[test]
+    fn bumps_in_the_groove_are_outvoted() {
+        let mut f = DisplayRateFilter::new();
+        let mut deck = Deck::new(0.0017, 0.0, 0.0002);
+        deck.bumps = 0.003;
+        deck.run(&mut f, 12.0, 0.0, |_| 1.01);
+        let (mut off, mut off_direct) = (0, 0);
+        for _ in 0..(60.0 / DT) as usize {
+            let (rate, _) = deck.step(&|_| 1.01);
+            let shown = f.update(rate, deck.pos, DT);
+            off += i32::from((shown - 1.01).abs() > 0.001);
+            off_direct += i32::from((f.pole - 1.01).abs() > 0.001);
+        }
+        // Bumps this close together outvote the median now and then.
+        assert!(
+            off * 5 < off_direct * 2,
+            "a tenth of a percent off for {off} blocks, {off_direct} read directly"
+        );
     }
 
     /// A still fader's last digit holds still: the decoder's grain
@@ -584,6 +794,22 @@ mod tests {
         assert!(f.settled(), "a lift must not unsettle it");
     }
 
+    /// A buffer longer than a slice: the span is still a second of
+    /// playing, not a count of blocks.
+    #[test]
+    fn a_large_buffer_keeps_the_span() {
+        let mut span = Span::new();
+        for _ in 0..200 {
+            span.add(1.0, 2048.0 / 44_100.0);
+            assert!(span.total < SPAN_SECS + 0.06);
+        }
+        // Just over half the span at the new speed carries the median.
+        for _ in 0..12 {
+            span.add(1.01, 2048.0 / 44_100.0);
+        }
+        assert_eq!(span.median(), Some(1.01));
+    }
+
     /// The same record at a 64-frame cadence (an interface with a small
     /// buffer): eight times the blocks, the same reading.
     #[test]
@@ -594,7 +820,7 @@ mod tests {
         let fader = |t: f64| if t < 9.0 { 0.97 } else { 0.972 };
         let worst = deck.run(&mut f, 9.0, 3.0, fader);
         assert!(worst < DEAD_BAND, "{:.3} % off at 64 frames", worst * 100.0);
-        deck.run(&mut f, 0.4, 0.0, fader);
+        deck.run(&mut f, 0.7, 0.0, fader);
         let worst = deck.run(&mut f, 3.0, 3.0, fader);
         assert!(worst < DEAD_BAND, "{:.3} % off after a move", worst * 100.0);
     }

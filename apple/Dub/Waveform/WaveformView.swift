@@ -153,7 +153,7 @@ struct WaveformView: View {
     /// room-seconds so two beatmatched decks scroll at one speed and
     /// draw their beats at one spacing; see
     /// `WaveformRenderer.effectiveTimeAxisZoom`. `nil` follows the
-    /// platter live, stretching with the fader (`PlatterAxisFollower`).
+    /// fader and holds through a hand's nudge (`PlatterAxisFollower`).
     let platterRate: Double?
     let displayGain: Float
 

@@ -2,17 +2,20 @@
 //  SirenRackGroup.swift
 //  Dub
 //
-//  The siren block of the global rack bar: five flat pads, the tail the
-//  DUB knob has set, and the knob.
+//  The siren block of the global rack bar: five tone keys, a snare and a
+//  laser, the tail the DUB knob has set, and the knob.
 //
-//  It was a faceplate with a VU meter, five keycaps and a fluted knob —
-//  the box a dub DJ owns, drawn as the box. On the surface the meter
-//  read as a prop beside the flat decks (Daniel, 2026-11-14: "it looks
-//  off"), and of the three redesigns he chose the flat one (canvas *Dub
-//  Siren Rack*, direction B). What tells the five shots apart now is
-//  each pad's own waveform — a burst, a square, a sine, a falling zap,
-//  a rise and fall — and what the meter's echo line said is the TAIL
-//  row: one segment per repeat, fading as the repeats do.
+//  The tones are the sound-system box's (the NJD SE-1, the Benidub, the
+//  Rigsmith NS1): they sound while the key is down, and let go, the echo
+//  carries them. The knob is the only modifier there is — one turn takes the
+//  siren deeper and slower and the echo longer, louder and darker, so every
+//  stop on it is a good one (Daniel, 2026-12-22). No pitch switch, no rate
+//  switch, no echo panel.
+//
+//  The faces are flat (canvas *Dub Siren Rack*, direction B, 2026-11-14):
+//  what tells the keys apart is each one's own shape, drawn as the pitch
+//  moves. The snare and the laser stand apart in a column of half-height
+//  keys, because they behave apart: a tap plays the whole shot.
 //
 //  One rack, with the deck it fires on named on its face: a single
 //  siren, and `KeyEventMonitorHost` dispatches `.sirenPreset` to the
@@ -23,35 +26,41 @@
 import DubCore
 import SwiftUI
 
-/// Keyboard legends for the siren shots, in fire order — empty until map
+/// Keyboard legends for the siren's keys, in order — empty until map
 /// mode binds them; the caps then print whatever the DJ picked. Read at
 /// draw time (a global `let` froze the launch-time map) and carried on
 /// `SirenRackState.legends` so a rebind re-renders the box. One row
 /// because there is one keymap — the handler resolves the deck at press
 /// time, not the key.
-var sirenPresetKeys: [String] { DubKeymap.legends({ .sirenPreset($0) }, count: 5) }
+var sirenPresetKeys: [String] {
+    DubKeymap.legends({ .sirenPreset($0) }, count: Int(sirenPresetCount()))
+}
 
-/// The siren block: pads over a tail row, the DUB dial beside them, under
+/// The siren block: keys over a tail row, the DUB dial beside them, under
 /// the bar's shared heading.
 struct SirenRackGroup: View {
     let state: SirenRackState
-    var onPreset: (_ index: Int) -> Void = { _ in }
+    var onPress: (_ index: Int) -> Void = { _ in }
+    var onLetGo: (_ index: Int) -> Void = { _ in }
     var onDubMacro: (_ value: Double) -> Void = { _ in }
     var onOutput: ((_ output: RackOutput) -> Void)?
 
     private static let padGap: CGFloat = 6
+    /// Between the tones and the shots: wide enough to read as two groups.
+    private static let groupGap: CGFloat = 12
     private static let dialGap: CGFloat = 14
     private static let tailHeight: CGFloat = 14
     private static let rowGap: CGFloat = 8
+    private static let padsHeight: CGFloat = DubLayout.sirenPlateHeight - tailHeight - rowGap
 
-    /// The row of pads.
-    private static let padsWidth: CGFloat = DubLayout.sirenKeyWidth * 5 + padGap * 4
+    private static let keysWidth: CGFloat =
+        DubLayout.sirenKeyWidth * 5 + padGap * 4 + groupGap + DubLayout.sirenShotWidth
 
     /// The block's width, summed from its parts. Pinned, because the
     /// heading's rule is flexible and would otherwise make the block's
     /// ideal width unbounded — the bar then hands the siren every spare
     /// point and squeezes the shelf to its floor.
-    static let width: CGFloat = padsWidth + dialGap + DubLayout.sirenKnobCellWidth
+    static let width: CGFloat = keysWidth + dialGap + DubLayout.sirenKnobCellWidth
 
     /// What the knob has set — the same curve the engine applies, so the
     /// readout and the sound cannot disagree.
@@ -63,20 +72,35 @@ struct SirenRackGroup: View {
         state.lastShot.flatMap { state.presetNames.indices.contains($0) ? state.presetNames[$0] : nil }
     }
 
+    private func keys(held: Bool) -> [Int] {
+        state.presetNames.indices.filter { sirenPresetIsHeld(presetId: UInt32($0)) == held }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DubSpacing.sm) {
             header
             HStack(spacing: Self.dialGap) {
                 VStack(alignment: .leading, spacing: Self.rowGap) {
-                    HStack(spacing: Self.padGap) {
-                        ForEach(Array(state.presetNames.enumerated()), id: \.offset) { index, name in
-                            pad(index: index, name: name)
+                    HStack(spacing: Self.groupGap) {
+                        HStack(spacing: Self.padGap) {
+                            ForEach(keys(held: true), id: \.self) { index in
+                                key(index: index, compact: false)
+                                    .frame(width: DubLayout.sirenKeyWidth)
+                            }
                         }
+                        VStack(spacing: DubSpacing.xs) {
+                            ForEach(keys(held: false), id: \.self) { index in
+                                key(index: index, compact: true)
+                            }
+                        }
+                        .frame(width: DubLayout.sirenShotWidth)
                     }
+                    .frame(height: Self.padsHeight)
                     SirenTail(
                         on: state.dubMacro > 0, delayMs: Double(dub.delayMs),
+                        beats: state.echoBeats,
                         feedback: Double(dub.feedback), amount: Double(state.dubMacro))
-                        .frame(width: Self.padsWidth, height: Self.tailHeight)
+                        .frame(width: Self.keysWidth, height: Self.tailHeight)
                 }
                 dial
             }
@@ -87,7 +111,7 @@ struct SirenRackGroup: View {
 
     /// The same heading the shelf and the deck sections use — title,
     /// rule, state — so the bar's two blocks read as one family. The
-    /// trailing names the shot while it sounds rather than saying ON.
+    /// trailing names the key while it sounds rather than saying ON.
     private var header: some View {
         HStack(spacing: DubSpacing.sm) {
             SectionHeading(
@@ -101,16 +125,19 @@ struct SirenRackGroup: View {
     }
 
     @ViewBuilder
-    private func pad(index: Int, name: String) -> some View {
+    private func key(index: Int, compact: Bool) -> some View {
+        let name = state.presetNames[index]
         let legend = index < state.legends.count ? state.legends[index] : ""
+        let what = switch index {
+        case SirenGlyph.snare: "Hit the \(name); choose which snare in Preferences ▸ FX"
+        case SirenGlyph.laser: "Fire the \(name); hold and it keeps firing"
+        default: "Hold for \(name); let go and the echo carries it"
+        }
         SirenPad(
-            title: name, legend: legend, shot: index,
+            title: name, legend: legend, shot: index, compact: compact,
             down: state.sounding && state.lastShot == index)
-            .frame(
-                width: DubLayout.sirenKeyWidth,
-                height: DubLayout.sirenPlateHeight - Self.tailHeight - Self.rowGap)
-            .onPressDown { onPreset(index) }
-            .help(legend.isEmpty ? "Fire \(name)" : "Fire \(name) (\(legend))")
+            .onPressHold(onDown: { onPress(index) }, onUp: { onLetGo(index) })
+            .help(legend.isEmpty ? what : "\(what) (\(legend))")
             .mappable(.sirenPreset(index))
     }
 
@@ -118,25 +145,51 @@ struct SirenRackGroup: View {
     private var dial: some View {
         SirenDubDial(value: state.dubMacro, onChange: onDubMacro)
             .help(state.dubMacro > 0
-                ? "DUB — \(Int(dub.delayMs.rounded())) ms · \(Int((dub.feedback * 100).rounded())) % feedback. "
-                    + "Slows and deepens the shots and adds the siren's own echo, "
-                    + "longer, louder and darker as it turns. Double-click for DRY."
-                : "DUB — DRY: no echo at all. Turn it up to slow and deepen the "
-                    + "shots and add the siren's own echo. Double-click for DRY.")
+                ? "DUB — one knob for the whole siren: turned up it plays deeper and slower, "
+                    + "and its echo gets longer, louder and darker. Double-click for DRY."
+                : "DUB — DRY: the siren with no echo. Turn it up to take it deeper and slower "
+                    + "and bring in its echo. Double-click for DRY.")
             .frame(width: DubLayout.sirenKnobCellWidth)
     }
 }
 
-/// One shot: its waveform, its name, and the key that fires it in the
-/// corner. Lit in the siren's red while it sounds.
+/// One key: its shape, its name, and the keyboard key that plays it in the
+/// corner. Lit in the siren's red while it sounds. `compact` is a shot's
+/// half-height key, one line.
 struct SirenPad: View {
     let title: String
     /// The bound key, or `""` — the corner is then left blank rather
     /// than promising a key that does nothing.
     var legend: String = ""
-    /// Which of the five shots, for the glyph.
+    /// Which key of the bank, for the glyph.
     let shot: Int
+    var compact: Bool = false
     var down: Bool = false
+
+    private var glyph: some View {
+        SirenGlyph(shot: shot)
+            .stroke(
+                down ? DubColor.siren : DubColor.textSecondary,
+                style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+    }
+
+    private var name: some View {
+        Text(title.uppercased())
+            .font(.system(size: 9, weight: .bold))
+            .tracking(0.6)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .foregroundStyle(down ? DubColor.textPrimary : DubColor.textSecondary)
+    }
+
+    @ViewBuilder
+    private var cap: some View {
+        if !legend.isEmpty {
+            Text(legend)
+                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                .foregroundStyle(DubColor.textTertiary)
+        }
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -144,25 +197,23 @@ struct SirenPad: View {
                 .fill(down ? DubColor.siren.opacity(0.18) : DubColor.surface3)
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .stroke(down ? DubColor.siren : DubColor.divider, lineWidth: 1)
-            VStack(spacing: 5) {
-                SirenGlyph(shot: shot)
-                    .stroke(
-                        down ? DubColor.siren : DubColor.textSecondary,
-                        style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
-                    .frame(width: 26, height: 16)
-                Text(title.uppercased())
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(0.6)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .foregroundStyle(down ? DubColor.textPrimary : DubColor.textSecondary)
-            }
-            .padding(.horizontal, 3)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if !legend.isEmpty {
-                Text(legend)
-                    .font(.system(size: 8, weight: .bold, design: .monospaced))
-                    .foregroundStyle(DubColor.textTertiary)
+            if compact {
+                HStack(spacing: 5) {
+                    glyph.frame(width: 16, height: 10)
+                    name
+                    Spacer(minLength: 0)
+                    cap
+                }
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 5) {
+                    glyph.frame(width: 26, height: 16)
+                    name
+                }
+                .padding(.horizontal, 3)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                cap
                     .padding(.top, 3)
                     .padding(.trailing, 5)
             }
@@ -174,58 +225,79 @@ struct SirenPad: View {
     }
 }
 
-/// A shot's waveform, drawn in a 32 × 20 box and scaled to the frame:
-/// the Rifle Gun's bursts, the Alarm's square, the Sine, the Laser's
-/// zap widening as it falls, the Siren's rise and fall.
+/// A key's shape, drawn in a 32 × 20 box and scaled to the frame. A tone is
+/// its pitch over two sweeps — Fall drops from the top, Wail rises quicker
+/// than it falls, Rise climbs and drops, Two-Tone steps, Pulse is one note
+/// chopped — and a shot its own wave: the snare's crack and rattle, the
+/// laser's zap.
 struct SirenGlyph: Shape {
     let shot: Int
 
-    private static let bursts: [(CGFloat, CGFloat)] = [
-        (1, 10), (7, 10), (8, 2), (9.5, 18), (11, 10), (15, 10), (16, 5), (17, 15),
-        (18, 10), (22, 10), (22.8, 7.5), (23.6, 12.5), (24.4, 10), (31, 10),
-    ]
-    private static let square: [(CGFloat, CGFloat)] = [
+    /// The shots' places in the bank.
+    static let snare = 5
+    static let laser = 6
+
+    private typealias Line = [(CGFloat, CGFloat)]
+
+    /// A capacitor's curve from `a` to `b`, the way the box's pitch moves.
+    private static func glide(_ a: (CGFloat, CGFloat), _ b: (CGFloat, CGFloat)) -> Line {
+        let whole = 1 - exp(-2.2)
+        return (0...12).map { i in
+            let t = CGFloat(i) / 12
+            return (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * (1 - exp(-2.2 * t)) / whole)
+        }
+    }
+
+    private static let fall: Line = glide((1, 3), (16, 17)) + glide((16, 3), (31, 17))
+    private static let wail: Line =
+        glide((1, 17), (7, 3)) + glide((7, 3), (16, 17)) + glide((16, 17), (22, 3)) + glide((22, 3), (31, 17))
+    private static let rise: Line = glide((1, 17), (16, 3)) + glide((16, 17), (31, 3))
+    private static let twoTone: Line = [
         (1, 5), (8, 5), (8, 15), (16, 15), (16, 5), (24, 5), (24, 15), (31, 15),
     ]
-    private static let zap: [(CGFloat, CGFloat)] = [
+    private static let crack: Line = [
+        (1, 10), (5, 10), (6.5, 1), (8.5, 19), (10.5, 3), (12.5, 16.5), (14.5, 5), (16.5, 14),
+        (18.5, 7), (20.5, 12.5), (22.5, 8.5), (24.5, 11), (27, 10), (31, 10),
+    ]
+    private static let zap: Line = [
         (1, 10), (2, 3), (3, 17), (4, 3), (5, 17), (6.5, 3), (8, 17), (10, 3),
         (12, 17), (14.5, 3), (17, 17), (20, 3), (23, 17), (27, 3), (31, 17),
     ]
 
-    private var points: [(CGFloat, CGFloat)] {
+    private var lines: [Line] {
         switch shot {
-        case 0: return Self.bursts
-        case 1: return Self.square
-        case 2: return (0...30).map { i in
-            let x = 1 + CGFloat(i)
-            return (x, 10 - 8 * sin(2 * .pi * CGFloat(i) / 16))
-        }
-        case 3: return Self.zap
-        default: return (0...30).map { i in
-            let x = 1 + CGFloat(i)
-            return (x, 17 - 14 * (0.5 - 0.5 * cos(2 * .pi * CGFloat(i) / 30)))
-        }
+        case 0: return [Self.fall]
+        case 1: return [Self.wail]
+        case 2: return [Self.rise]
+        case 3: return [Self.twoTone]
+        case 4: return [[(1, 10), (7, 10)], [(13, 10), (19, 10)], [(25, 10), (31, 10)]]
+        case Self.snare: return [Self.crack]
+        default: return [Self.zap]
         }
     }
 
     func path(in rect: CGRect) -> Path {
         let (sx, sy) = (rect.width / 32, rect.height / 20)
         var path = Path()
-        for (i, p) in points.enumerated() {
-            let at = CGPoint(x: rect.minX + p.0 * sx, y: rect.minY + p.1 * sy)
-            if i == 0 { path.move(to: at) } else { path.addLine(to: at) }
+        for line in lines {
+            for (i, p) in line.enumerated() {
+                let at = CGPoint(x: rect.minX + p.0 * sx, y: rect.minY + p.1 * sy)
+                if i == 0 { path.move(to: at) } else { path.addLine(to: at) }
+            }
         }
         return path
     }
 }
 
 /// The echo the DUB knob has set, as its repeats: one segment each, as
-/// loud as that repeat is against the shot, with the time between them
-/// and the feedback in figures. `DRY` with every segment dark when the
+/// loud as that repeat is against the shot, with the time between them —
+/// in beats while the echo keeps to one — and the feedback in figures. `DRY` with every segment dark when the
 /// knob is at zero.
 struct SirenTail: View {
     let on: Bool
     let delayMs: Double
+    /// The echo's length on the deck's beat; 0 = `delayMs` as it stands.
+    var beats: Double = 0
     /// 0…1, the level each repeat keeps of the one before.
     let feedback: Double
     /// The DUB knob, 0…1.
@@ -259,6 +331,18 @@ struct SirenTail: View {
         return dark + (fade - dark) * fill
     }
 
+    /// The time between repeats: `¾ beat`, or `640 ms` with no beat.
+    static func time(delayMs: Double, beats: Double) -> String {
+        guard beats > 0 else { return "\(Int(delayMs.rounded())) ms" }
+        let whole = Int(beats)
+        let part = [0.25: "¼", 0.5: "½", 0.75: "¾"][beats - Double(whole)] ?? ""
+        return "\(whole > 0 ? "\(whole)" : "")\(part) \(beats > 1 ? "beats" : "beat")"
+    }
+
+    private var figures: String {
+        "\(Self.time(delayMs: delayMs, beats: beats)) · \(Int((feedback * 100).rounded())) %"
+    }
+
     var body: some View {
         HStack(spacing: DubSpacing.sm) {
             Text("TAIL")
@@ -273,15 +357,15 @@ struct SirenTail: View {
                         .frame(height: 5)
                 }
             }
-            Text(on ? "\(Int(delayMs.rounded())) ms · \(Int((feedback * 100).rounded())) %" : "DRY")
+            Text(on ? figures : "DRY")
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundStyle(on ? DubColor.textSecondary : DubColor.textPlaceholder)
-                .frame(width: 92, alignment: .trailing)
+                .frame(width: 96, alignment: .trailing)
         }
         .accessibilityElement()
         .accessibilityLabel("Echo tail")
         .accessibilityValue(
-            on ? "\(Int(delayMs.rounded())) milliseconds, \(Int((feedback * 100).rounded())) percent feedback"
+            on ? "\(Self.time(delayMs: delayMs, beats: beats)), \(Int((feedback * 100).rounded())) percent feedback"
                 : "dry")
     }
 }

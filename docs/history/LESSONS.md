@@ -520,6 +520,32 @@
   `SIREN_BANK` — five entries that each name a chip and an index — and the
   UI never sees a unit. Swapping a shot is a one-line bank edit; the DSP
   tests and `dump_wavs` keep covering every program.
+- **Ask which box before modelling one.** The first siren was three careful
+  chip recreations of the wrong instrument: the Rigsmith GS1 is a lickshot
+  box, and the siren a dub DJ means is the held analogue one (NJD SE-1,
+  Benidub, NS1). Reading the makers' pages settled in minutes what tuning
+  the chips never could, and a bench page with both side by side got the
+  decision in one listen (2026-12-22). The same pages showed the DS01E's
+  echo is an FV-1 DSP; our comments had said PT2399.
+- **A sweep belongs in octaves.** The old Sine swept ±280 Hz whatever its
+  base, so the DUB knob, which lowers the base, sent the bottom of the sweep
+  to 45 Hz. In octaves the shape survives any pitch.
+- **"Sounds of metal" is a measurable thing.** Average the spectra of a couple
+  of dozen noise hits through a reverb: noise smooths out, a ring stays put.
+  An ideal room is uneven by about 5 dB (peaks to 11); the first spring tank
+  read 12.5 and 29. Its five all-passes of 5 to 13 ms were a resonant box,
+  not a spring. A real one needs around a hundred short all-passes *inside*
+  the loop and a loop that wanders (Välimäki, Parker, Abel 2010). Vary the
+  noise properly between hits: with overlapping noise the measure itself
+  invents 4 dB (2026-12-23).
+- **A decaying filter with nothing going in runs into denormals.** Two thirds
+  of the new spring's cost was its input filter chewing on silence; a tickle
+  of 1e-20 at the input took it from 2 % of a core to 0.6 %.
+- **A held key needs three ways to end**: its key-up, matched by the
+  physical key and handled before every other guard; the app losing the
+  keyboard (the key-up goes to someone else); and the control leaving the
+  screen under the finger. And one voice needs an owner — the last press
+  has it, and an older key's release is not its to act on.
 - **A slot's IN/OUT switch must not re-apply the macro.** `DeckSetRackFx`
   carries `(active, macro_value)` and applies the macro on every call — right
   for the Advanced one-knob, wrong for the DUB FX channel, where throwing a

@@ -44,24 +44,40 @@ struct PhaseMeterInputs: Equatable {
     /// The platter's pitch, so a beat's length in the room is known.
     var pitchPercent: Double?
     var playheadSecs: Double = 0
-    /// Every beat of the grid, in track seconds, when the grid follows
-    /// the band. Its beats are not evenly spaced, so one tempo and one
-    /// anchor do not say where they are: read off those two, the marker
-    /// on a followed track wandered with the band's drift and meant
-    /// nothing (Daniel, 2026-11-19). `nil` for an even grid.
-    var followedBeats: [Double]?
+    /// Every beat of the grid, in track seconds: the lines the strip
+    /// draws. The phase is read off these whenever they are known, so
+    /// the marker and the lines cannot disagree. Two things did, read off
+    /// `bpm` and `gridAnchorSecs` instead: a grid that follows the band
+    /// (its beats are not evenly spaced, and the marker wandered with
+    /// the band's drift — Daniel, 2026-11-19), and any grid moved after
+    /// load, since the model takes the anchor once (the 1 set again, a
+    /// tempo tapped: lines side by side, marker off the playhead line —
+    /// Daniel, 2026-12-06). `nil` until the grid has been fetched.
+    var gridBeats: [Double]?
 
     /// Whether the deck has a grid to take a phase from.
     var hasGrid: Bool {
-        hasTrack && (bpm ?? 0) > 0 && gridAnchorSecs != nil
+        guard hasTrack else { return false }
+        if let beats = gridBeats, beats.count >= 2 { return true }
+        return (bpm ?? 0) > 0 && gridAnchorSecs != nil
     }
 
     /// The beat the playhead is in: where it starts and how long it
-    /// lasts, in track seconds. Before the first followed beat and after
-    /// the last, the nearest gap is carried on.
+    /// lasts, in track seconds. Before the grid's first beat and after
+    /// its last, the grid carried on at its average spacing — what the
+    /// strip draws there (`WaveformRenderer.forEachExtendedBeat`).
     var beatUnderPlayhead: (start: Double, length: Double)? {
         guard hasGrid else { return nil }
-        if let beats = followedBeats, beats.count >= 2 {
+        if let beats = gridBeats, beats.count >= 2 {
+            let first = beats[0]
+            let last = beats[beats.count - 1]
+            if playheadSecs < first || playheadSecs >= last {
+                let spacing = (last - first) / Double(beats.count - 1)
+                guard spacing > 0 else { return nil }
+                let edge = playheadSecs < first ? first : last
+                let whole = ((playheadSecs - edge) / spacing).rounded(.down)
+                return (edge + whole * spacing, spacing)
+            }
             // First beat after the playhead, by bisection.
             var (low, high) = (0, beats.count)
             while low < high {
@@ -71,10 +87,7 @@ struct PhaseMeterInputs: Equatable {
             let i = min(max(low - 1, 0), beats.count - 2)
             let length = beats[i + 1] - beats[i]
             guard length > 0 else { return nil }
-            let whole = ((playheadSecs - beats[i]) / length).rounded(.down)
-            // Outside the grid, step on by whole beats of the edge gap.
-            let outside = playheadSecs < beats[0] || playheadSecs >= beats[beats.count - 1]
-            return (beats[i] + (outside ? whole * length : 0), length)
+            return (beats[i], length)
         }
         guard let bpm, let anchor = gridAnchorSecs else { return nil }
         let length = 60 / bpm
@@ -184,7 +197,7 @@ struct PhaseMeterView: View {
         i.isPlaying = deck.isPlaying
         i.bpm = deck.bpm
         i.gridAnchorSecs = deck.gridAnchorSecs
-        i.followedBeats = deck.hasTrack ? grids.followedBeats(model.engine, idx: idx) : nil
+        i.gridBeats = deck.hasTrack ? grids.beats(model.engine, idx: idx) : nil
         // The engine's, not the model's: the model holds pitch to the
         // readout's 0.1 % steps, and the meter integrates the rate.
         i.pitchPercent = deck.isPlaying
@@ -194,29 +207,36 @@ struct PhaseMeterView: View {
     }
 }
 
-/// The beats of each deck's grid when it follows the band, fetched once
-/// per grid: the marker asks every frame, the two generation counters it
-/// checks are atomics, and the grid itself crosses the FFI — taking the
-/// engine lock and copying every beat — only when one of them has moved.
+/// The beats of each deck's grid, fetched once per grid: the marker asks
+/// every frame, the two generation counters it checks are atomics, and
+/// the grid itself crosses the FFI — taking the engine lock and copying
+/// every beat — only when one of them has moved. A track still being
+/// analysed has no grid yet; the strip's renderer does not trust a
+/// counter to say when it gets one and asks again, and so does this,
+/// once a second while the answer is empty.
 @MainActor
 final class PhaseMeterGrids {
     private struct Held {
         var peaks: UInt64
         var grid: UInt64
         var beats: [Double]?
+        var asked: TimeInterval
     }
 
     private var held: [UInt64: Held] = [:]
 
-    func followedBeats(_ engine: DubEngine, idx: UInt64) -> [Double]? {
+    func beats(_ engine: DubEngine, idx: UInt64) -> [Double]? {
         let peaks = engine.peaksGeneration(deckIdx: idx)
         let grid = engine.beatGridGeneration(deckIdx: idx)
-        if let known = held[idx], known.peaks == peaks, known.grid == grid {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let known = held[idx], known.peaks == peaks, known.grid == grid,
+           known.beats != nil || now - known.asked < 1
+        {
             return known.beats
         }
         let fetched = engine.beatGrid(deckIdx: idx)
-        let beats = fetched.follows && fetched.beats.count >= 2 ? fetched.beats : nil
-        held[idx] = Held(peaks: peaks, grid: grid, beats: beats)
+        let beats = fetched.confidence > 0 && fetched.beats.count >= 2 ? fetched.beats : nil
+        held[idx] = Held(peaks: peaks, grid: grid, beats: beats, asked: now)
         return beats
     }
 }

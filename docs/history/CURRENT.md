@@ -82,6 +82,164 @@ gate is local-only because GitHub CI has no macOS app job.
 
 **Since alpha.5, on `main`:**
 
+- **The readout rebuilt, and the whole set measured (2026-12-21; same
+  branch, not seen on the rig).** Daniel asked for a review
+  of what had been fixed. The first set's recording was run end to end
+  through the real engine for both decks (3.6 h, about 3,000 whole turns a
+  deck) instead of in short stretches; `dub deck-replay` does a deck in
+  about a minute with the stretches run side by side.
+  - *What deck A does.* Separate bumps of its speed, about 0.45 s wide and
+    ±0.27 %, both ways, each worth 0.85 ms of record. It does them at 0,
+    +0.9 and −2.7 % alike, and deck B sits calm at 0, so it is **not the
+    pitch centre**; nor is it a place on the record, nor one frequency.
+    Restless turns are 18 % when Daniel's hands are off deck B and 4 % when
+    they are on it, in 14 of 15 ten-minute blocks. The same deck jumped a
+    groove 192 times under the hand where deck B did 6, for as much hand
+    time, and its needle reads 1.7 dB quieter. Something physical at deck A
+    (needle, arm, weight, the table being leaned on): **not known which**.
+  - *The readout* is one rule for every deck: a median over the last second
+    (`Span`, `display_rate.rs`), which outvotes a bump instead of averaging
+    it in, and the 0.1 s pole for a hand — past 0.4 %, or while the median
+    itself travels. Tenths-digit changes a minute on steady play, whole
+    set, deck A / deck B: direct (2026-11-29) 79 / 22, per-deck average
+    (2026-12-06) 68 / 22, now 31 / 12. A 0.2 % nudge shows after 0.55 s
+    (0.2 s direct, on deck B), 0.5 % and over after 0.2 s.
+  - *The digit on screen* was rounded plainly and turned over at every
+    rounding edge. `SteadyTenths` holds it 0.03 past the edge, and takes
+    the nearest tenth after 2 s, so a rest at +0.03 still ends on +0.0:
+    19 / 7 a minute with both (the shipped engine code over the whole set;
+    the 2026-12-06 build 68 / 24 by the same count).
+  - *Key lock on a run-down* recovered by the block, so twice as slowly at
+    512 frames as at 256. By time now (1.8 s, what 256 frames gave).
+  - *An interface whose sample rate another app changes* (FFI 97,
+    `audio_rate_change`): the detector of 2026-12-04 was never asked. The
+    app asks once a second and says so on the banner with the cure (Audio
+    MIDI Setup). It does not re-open the audio: that empties both decks.
+    Not tried on a device.
+  - *Sticker drift, whole set.* In steady play within 1.4 ms for 99.9 % of
+    the time on both decks. At 721 releases: 0.3 ms off at the median, 7 ms
+    at the 99th percentile, back inside 1 ms within 0.5 s for nine in ten.
+    Position code read in 99.7 % of steady play, 13–15 % under the hand.
+  - *BPM detection, scored again on the 1,768 songs locked in Traktor*
+    (nothing changed in it): tempo 97.4 %; of the 46 misses 27 are an
+    octave, 12 a three-two or four-three. Lines within 25 ms on 86.8 %,
+    58 songs half a beat off. A THRU deck, with no genre to go by, 91.9 %
+    from mid-song and 87.3 % from the first 20 s. The 1 is still unscored:
+    Traktor is no reference for it.
+  Rig checks: the digits against Traktor's on both decks; deck A for two
+  minutes with nobody at the table, then two minutes leaning on it; deck
+  A's needle weight, and its headshell swapped with deck B's — does the
+  skipping move with it.
+
+- **Daniel's notes on the 2026-12-05 build, fixed 2026-12-06 (same branch,
+  Release build made, not seen on the rig).**
+  - *The pitch / BPM readout:* a one-turn average for every deck, then one
+    that switched on for a restless deck only. **Both gone again** — see
+    the 2026-12-21 entry above; the conclusions drawn here from sixteen
+    short stretches (deck A's trouble tied to the pitch centre, the
+    average untouched on deck B) did not survive the whole recording.
+  - *"The lead-in graphic is fixed, I can't move the playhead over it" and
+    "the grid does not extend before and after the song".* One cause: the
+    2026-12-04 pin of the published playhead to `[0, track_len]`. The
+    strip sat at 0:00 while the record ran through the lead-in and stopped
+    dead at the end, so neither the groove nor the carried-on grid ever
+    scrolled. The playhead is published where the needle is again
+    (`deck.rs`; test `the_published_playhead_follows_the_record_off_both_
+    ends`).
+  - *"The ghost waveform after the song ends and before it starts is still
+    there."* The strip's peak ring is not cleared between sources
+    (`reset()` stopped zeroing it for speed), and the empty groove either
+    side of a track was drawn by reading ring slots *assumed* zero — which
+    held the last track's peaks, or THRU's, or, far enough past the end,
+    the same track's start. This is what "the waveform running even though
+    the song was past the end" (2026-12-05) meant. The shader now takes
+    the track's own range (`WaveformUniforms.firstGlobalChunk` /
+    `peaksLen`) and draws every column outside it as silence, whatever the
+    slot holds. Tracks longer than the ring (~25 min) get the full lead-in
+    and run-out too; they used to collapse at the edges.
+  - *"With the grid lines next to each other the phase meter line is not
+    on the play line."* The meter read its phase off the model's `bpm` and
+    `gridAnchorSecs`, and the anchor is taken once at load: any grid moved
+    since (the 1 set again, a tempo tapped, a grid installed) left the
+    marker off by the move. It now reads the grid's own beats — the lines
+    the strip draws — for every grid (`PhaseMeterInputs.gridBeats`), and
+    outside the grid the same carried-on spacing the strip draws. **Not
+    confirmed as his case**: if the marker is still off on a track whose
+    grid was never touched, it is something else.
+  - *"With a search open, clicking a playlist doesn't open it."* It did
+    open, narrowed to the search and with the matches from elsewhere under
+    it, so it looked like the same search. Picking a list (click, keyboard,
+    favourite slot) now ends the search (`LibraryView.openList`).
+  - *"The platter spindle brake still causes the waveform to stretch"* —
+    built 2026-12-22 (Open, item 4). *Not built:* the mirrored deck layout "is actually
+    not good" — rework to come, his words, nothing asked yet.
+  To see on the rig: wind a record back before the 1 and watch the groove
+  and grid scroll; let a track run out; set the 1 on one deck and check
+  the meter against the lines; the BPM digits against Traktor's.
+
+- **The strip either side of the music, 2026-12-05 (branch
+  `feat/rig-coach-and-by-ear-fixes`, not seen on the rig).**
+  Daniel's asks after the office run, all four built:
+  - *The grid carries on past the music.* The playing strip drew a track's
+    beat grid only between its first and last beat; it now continues at the
+    grid's average spacing through the empty groove before the start and
+    after the end, with the bar phase running on (a Euclidean modulo — `%`
+    on the negative indices before the first beat would have dropped every
+    extended bar line). Dimmer than the track's own lines (downbeats 0.5,
+    ticks 0.4), since nothing plays on them. `WaveformRenderer
+    .forEachExtendedBeat`.
+  - *Lead-in 2 s → 1 s.* `LOAD_LEAD_SECS` (dub-engine): a track loaded
+    onto a turning record now starts one second before its start.
+  - *A run-in groove in the lead-in.* Of three treatments drawn up (count-in
+    arrow, faint wordmark, groove), Daniel picked the groove: faint diagonal
+    hatch over the strip before the track's first frame, fixed to the record
+    so it scrolls with it. Drawn in the beat-grid pass with a new angled
+    primitive (`appendDiagonalStrip`; the fragment shader's analytic edge
+    holds at any angle). Spacing 28 px, alpha 0.14 — by eye against the
+    mock; a rig call.
+  - *Jump to start.* A ⏮ button at the left of each deck column's overview,
+    seeking to 0:00 (`OverviewJumpToStart`) — scrubbing to the very start
+    was fiddly. Beside the overview, not in it: the overview's click-to-seek
+    maps its whole width, and Prep's rip markers share that geometry. Not on
+    a THRU deck (no track start) and not in Prep.
+  To see on the rig: load onto a turning record and watch the groove and
+  grid into the 1; the run-out past the end; the ⏮ on both decks.
+
+- **Second office run, 2026-12-04 — the audio fell behind and never
+  recovered (branch `feat/rig-coach-and-by-ear-fixes`, not
+  back on the rig yet).** Daniel opened a web browser while Dub was
+  running; the audio stalled and then lagged the visuals by seconds, THRU
+  included, until he quit and relaunched. Root cause confirmed in code:
+  `ThruSource::render_into` popped exactly one block per block and never
+  drained a backlog, so a render-thread stall (the browser's CPU spike) left
+  the input ring's banked samples as *permanent* latency — only a restart
+  (which empties the ring) cleared it. Fixes, all TDD + `make ci` (1986
+  tests), none heard on the rig yet:
+  - **Thru/timecode stall resync.** `ThruSource` now skips the oldest excess
+    when the ring fill passes a small target (`THRU_RESYNC_TARGET_BLOCKS`),
+    and the timecode drain does the same past `TC_RESYNC_CEILING_FRAMES`
+    (re-anchoring to the record's current position). The fill is paced by
+    the device clock, not record speed, so the skip never fires in normal
+    play — the drift suites (block-by-block feed) are unchanged.
+  - **Device sample-rate-drift detector** (`AudioOutput/AudioInput::
+    sample_rate_drifted`, pure `rate_drifted` tested): catches the one case
+    the resync can't — another app renegotiating a shared device's rate,
+    which mis-clocks the stream. A plain property read, no HAL callback.
+    *Deliberately deferred as untestable-offline FFI:* a `ProcessorOverload`
+    *callback* listener and auto-reopen (the resync + existing
+    `overflow_count` already cover self-heal and glitch observability).
+  - ~~**Waveform stops at the end of the track.**~~ *Taken out again
+    2026-12-06 (below): the published playhead was pinned to
+    `[0, track_len]`, on a misreading of "the waveform running even though
+    the song was past the end". That was stale peaks drawn beyond the
+    track; the pin froze the strip at 0:00 through the lead-in.*
+  - **Key lock lets go on a run-down** (`kl_rundown` weight + `KL_RUNDOWN_
+    GAIN`/`DECAY`). A motor-off/brake fills the weight and eases the hold
+    toward the platter's own pitch across the full-hold zone, so it sounds
+    like a record stopping, not the stretcher granulating (the "robot
+    voice"); a slow fader ride stays below threshold and keeps holding.
+    **The gain/decay are a by-ear call — needs Daniel's ears on the rig.**
+
 - **Browser adjustments (2026-11-20, Daniel; uncommitted, built; he
   found the text size and its letter spacing right; library snapshot
   baselines NOT re-recorded).** The
@@ -1078,6 +1236,38 @@ master's beat), so the engine holds the delay. The tempo taken at the
 press and the capture of the next beat are unchanged. The follow path
 in the engine and FFI is left in place, unused.
 
+**The standard dub siren (FFI 98, 2026-12-22, not heard in the
+app or on the rig yet).** Daniel: the shots "sound quite different" from a
+Benidub or a Rigsmith. They were modelled on the Rigsmith GS1, a gun-and-laser
+box. The siren is now the held one (`dub-dsp/src/box_siren.rs`, five tones),
+picked by ear from a listening bench against the old bank; it is within about
+1 % of the take Daniel heard. Rifle Gun and Laser stay as lickshots; Alarm, Sine
+and Siren left the bank.
+- **Held**: a key sounds until it comes up, on the keyboard and the mouse;
+  losing the app's focus lets go (`DeckLetGoSiren`, `KeyEventMonitorHost`).
+  Key ids are positions, so a key mapped to the old first shot now plays Fall.
+- **DUB is the only modifier** (Daniel), live while held: `siren_dub_macro`,
+  anchored at 55 %.
+- **The echo keeps to the beat, on by default** (it was an off-by-default
+  preference of one beat): the nearest of ¼ to 2 beats to the knob's time.
+- Left over: `SirenExpertPanel` and `set_siren_voice` can be deleted (F-37
+  dropped). `docs/images/siren.png`, the performance pictures, the manual's
+  and the website's siren (its own DSP copy) still show the old box.
+
+**A dub snare and a new laser on the siren, and a real spring (FFI 99,
+2026-12-23, heard on the listening bench, not on the rig yet).**
+Rifle Gun was tinny and is gone. In its place a big dub snare
+(`dub-dsp/src/dub_snare.rs`): Daniel liked all three, so Preferences ▸ FX picks
+Roots, Fat (default) or Heavy, and plays the pick if no deck is running. The
+laser (`laser.rs`) falls all the way and keeps firing on the beat while held.
+- **The spring reverb is rebuilt** (`spring.rs`) from the published model of
+  real tanks (Välimäki, Parker, Abel 2010); the old one was a small resonant
+  box, up to 29 dB out on fixed notes in its tail. Same controls. The snare
+  uses it, and so do the parked rack's Spring and Space Echo, not heard there.
+- Space Echo, Big Knob and phaser are still the old DSP; only the parked rack
+  uses them, and Daniel wants that whole section redone later.
+- Key ids are positions, so a key mapped to Rifle Gun now plays the snare.
+
 **The siren 3 dB quieter (2026-11-28, uncommitted, same Release).**
 Daniel: "dub siren needs to be slightly quieter". One trim on the siren
 bus, before the volume knob and the limiter (`SIREN_BUS_TRIM`, −3 dB): the
@@ -1168,9 +1358,59 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
     mends an engine restarted mid-session coming up unlocked under a lit
     LOCK.
 
+- **The timecode BPM jumps where a real record's reads steady (Daniel,
+  2026-12-05): readout rebuilt 2026-12-21 on the whole set (top of this
+  file). Deck A's cause is still open — physical, not the pitch centre.**
+  Measured on the first set's recording (`dub deck-replay`, steady play,
+  both decks, 1800–3600 s), nothing built.
+  - *The platter is steady, as he said.* Averaged over one turn, deck B's
+    rate holds to 0.007 % (sd), deck A's to 0.023 %.
+  - *Inside a turn the groove is not.* Both control records swing ±0.17 %
+    once a turn (off-centre); the readout already takes that out. Deck A
+    also surges ±0.3–0.4 % for 0.3–0.5 s at a time, not repeating from
+    turn to turn, throughout the set — alone, with deck B's needle up, as
+    much as in a mix. Deck B does not.
+  - *The decoder reads true.* Each stereo channel's carrier, timed by its
+    zero crossings alone, shows the same surges. They are in the signal:
+    that deck, arm, cartridge or control record. Swap the two control
+    records between the decks to find which.
+  - *So the two readouts differ by what they average, not by what they
+    assume.* THRU shows the tempo the beats arrived at over 12 s; TC shows
+    the rate over 0.1 s, made direct on his word on 2026-11-29. Deck B:
+    0–6 changes of the tenths digit a minute at 128 BPM. Deck A: 78–154,
+    ±0.4 BPM.
+  - *Mixxx:* no averaging of its own — the decoded pitch goes to playback
+    and to the display as it is (a quarter-turn ring average is computed
+    and never used). The smoothing is in xwax's pitch filter: an
+    alpha-beta tracker of ~20 ms, and a newer Kalman filter with a
+    "stable" mode that assumes a platter at constant speed and a "scratch"
+    mode it switches to when the signal contradicts that.
+  - *Options, simulated on the same takes with fader moves written in.*
+    The mean over one whole turn, with a move over 0.6 % followed at once:
+    deck A 11–19 changes a minute, deck B 0; a fine move (0.1–0.3 %) is
+    half shown after 1.1–1.7 s where it is 0.2 s now. Two turns: 9–13, and
+    1.9–2.5 s. A threshold scaled to each deck's own unrest (direct on a
+    calm deck, averaged on a restless one) only halved deck A's — its
+    unrest comes in bursts.
+
 - **DJM-250MK2 as the interface: sends no timecode without Pioneer's
-  handshake. Not built; Daniel's call (ask Pioneer / build it / leave
-  it).** What is known, from the rig and two write-ups by others:
+  handshake. Not built, and not to be built without Pioneer (2026-12-05).**
+  Daniel chose "check what it needs, then build — stop if it needs Pioneer's
+  secrets". Checked on the rig again (firmware 1.07): USB 1–4 still read
+  −100 dB flat; USB 5/6 carry a live −92 dB floor, so only the timecode
+  routing is withheld. The one prose description reachable says the fix
+  sends and receives messages, *computes a hash* and keeps a keep-alive
+  going. Pioneer's documented CDJ handshake (swiftb0y's `CDJHidProtocol`,
+  a Mixxx contributor) is a challenge-response whose reply mixes in a
+  per-manufacturer secret hardcoded in device firmware, presumed by its
+  author to exist for licensing; its device table lists the DJM250MK2, with
+  values marked as taken from the rekordbox binary. So the unlock is a
+  licensing gate keyed on Pioneer's secret — the line held with MWM's Phase
+  key. Not confirmed for the 250MK2 itself: lore.kernel.org (403), the
+  djm-fix host (gone) and the ALSA pipermail (bot wall) would not load; the
+  January 2021 marc.info pages were not read through. Left: ask Pioneer /
+  AlphaTheta for DVS partner access, or leave it.
+  What is known, from the rig and two write-ups by others:
   - *Seen on the rig, 2026-11-28.* Pioneer's macOS driver shows 8 in /
     8 out and Dub lists the mixer (entry in `devices.toml`, unverified).
     With the Setting Utility's MIXER INPUT on USB 1/2 → CH1 and
@@ -1248,6 +1488,25 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
      does nothing (16 of 20 brakes never leave it). He chose the live
      follow: the phase meter does not use the strip's scale and is the
      tool for a brake. Not a bug to reopen without him.
+     **Reopened by him 2026-12-21 and rebuilt 2026-12-22 on his word (not
+     committed, not seen on the rig).** He matches the phase by eye while
+     braking. A brake of 3 % for 2 s moves the beat 60 ms, and the stretch
+     alone moved a line 2 s ahead another 60 ms the same way, then took it
+     back on release: the correction looked bigger than it was. The new
+     `PlatterAxisFollower` follows the platter while it changes slower than
+     3 %/s (0.3 s behind); on anything quicker it holds the scale until the
+     speed is back, or has sat within ±0.35 % for a second, then glides. A
+     finger does not hold a speed that still; a fader does.
+     The Swift code itself run over the whole set, both decks (23 hand
+     nudges, 31 fader moves; needle-up stretches and spin backs taken out),
+     60 / 120 frames a second: the picture moves 0.2 % at the median and
+     2.4 / 2.5 % at worst (2.7 and 16.0 before), under 1 % on 21 / 20 of 23
+     (7 before); a fader move shows 0.6 / 0.5 s late, 1.6 / 1.3 s at the
+     90th percentile (0.1 before). In 182 min of steady play it was never
+     left more than 0.5 % off for longer than 0.2 s. A fast −8 → +8 sweep
+     holds, then glides in within 2 s of stopping. A drag held very evenly
+     for over a second is still followed (the 2.5 %). The constants are
+     fitted on the same set they are scored on.
   5. **Two records on THRU, beatmatched by ear, read 129 and 127 (~22:17
      in the set).** *Reproduced from the recording 2026-11-29
      (`dub thru-tempo --raw`): the estimator's own one-a-second readings
@@ -1385,13 +1644,40 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
   if the switch still bites, keep the built rack alive when switching back.
   Next ideas there: a low-pass side on the Big Knob.
 
+## Next up (Daniel, 2026-12-23, in this order)
+
+1. **Check key lock again: is everything good with it?** The splice stretcher
+   has been in the deck since 2026-11-19 and has never been judged by ear on
+   the rig. To answer:
+   - the measurements again, on the code as it is now (`stretch_quality.rs`,
+     `dub stretch-bench --input` on real reggae, dubstep, dnb and funk): pitch
+     down to the sub, where hits land, top end, bass (short 0.3 to 1.7 dB once,
+     fixed the same day, not re-heard), clicks, cost;
+   - everything a hand does to a locked deck, through the engine: nudge, fader
+     ride, scratch, reverse, loops, hot cues, LOCK on and off mid-play, the
+     run-down (its gain and decay are waiting for Daniel's ears), echo out;
+   - then Daniel's ears, and with a yes `WsolaStretcher` can go.
+2. **Redo the whole DUB FX section, sound and visuals.** Daniel: the old DSP is
+   not good, "we'll redo the whole dub fx section including visuals". Space Echo
+   (`re201.rs`), Big Knob (`bigknob.rs`) and phaser (`phaser.rs`) are still the
+   old code and nothing but the parked rack uses them; the spring is already
+   rebuilt (its DECAY figure on the panel is still worked out for the old one,
+   `FxRackUnits.swift`). Way of working that got the siren right: read how the real unit is
+   modelled, measure ours against it, a listening page to pick from, then the
+   app. The panel (`FxChannelPane`, `FxRackUnits`, `FxHardware`) is drawn again
+   too: ask for photos of the gear Daniel has in mind first. What it is *for*
+   stands (one-turntable dub, a deck's channel on the mixer's send; F-38).
+
+Also waiting: the mirrored deck layout rework, and new README, manual and
+website pictures after it (they still show the old siren box).
+
 ## Next milestone
 
 **M18 — Polish + Alpha.** M17 was the last feature milestone; what remains
 before trusted-DJ hands is polish, carrying real deferred work:
 
-- **The deferred M16 fine-tuning**: siren sound polish (F-36). The siren
-  Expert panel (F-37) is delayed until it has a full design.
+- **The deferred M16 fine-tuning**: the new siren by ear on a big system
+  (F-36).
 - Calibration UX, preferences, dark-mode polish, and the manual rig
   checklist.
 

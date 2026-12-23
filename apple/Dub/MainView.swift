@@ -1024,10 +1024,6 @@ final class WaveformAppModel: ObservableObject {
     /// The shot the box last fired, as a bank index — the display keeps
     /// its name after the tail has gone; `nil` until the first press.
     @Published var lastSirenShot: Int?
-    /// Presses so far — the meter kicks on every one, including a re-hit
-    /// of the shot that is already sounding.
-    @Published var sirenFireCount: Int = 0
-
     private static let kSamplerOutput = "dub.samplerOutput"
     private static let kSirenOutput = "dub.sirenOutput"
     private static let kSirenDub = "dub.sirenDub"
@@ -1114,9 +1110,8 @@ final class WaveformAppModel: ObservableObject {
     private static let kEchoOutEnabled = "dub.echoOutEnabled"
 
     /// M16 dub-siren feature toggle (Preferences ▸ FX). When on, each deck's
-    /// pads carry the SIREN panel (hold-to-wail button + WAIL/ALARM/SWEEP
-    /// preset one-shots + knobs, PRD §6.3). Off hides it and drops any held
-    /// siren. Default on. Persisted under `dub.sirenEnabled`.
+    /// siren box is on the rack bar (PRD §6.3). Off hides it and drops any
+    /// held siren. Default on. Persisted under `dub.sirenEnabled`.
     @Published var sirenEnabled: Bool {
         didSet {
             UserDefaults.standard.set(sirenEnabled, forKey: Self.kSirenEnabled)
@@ -1126,14 +1121,29 @@ final class WaveformAppModel: ObservableObject {
 
     private static let kSirenEnabled = "dub.sirenEnabled"
 
-    /// Beat-match the dub-siren's slap-back echo to the deck tempo (M16). When
-    /// on, a fired preset's echo time is overridden to one beat at the deck's
-    /// effective BPM instead of the preset's own slap-back. Default off.
+    /// Keep the dub siren's echo on the deck's beat: the DUB knob says how
+    /// long, the echo takes the nearest length that is on the beat. Default
+    /// on (2026-12-22): one knob that always sounds right has to be in time.
     @Published var sirenDelaySync: Bool {
         didSet { UserDefaults.standard.set(sirenDelaySync, forKey: Self.kSirenDelaySync) }
     }
 
     private static let kSirenDelaySync = "dub.sirenDelaySync"
+
+    /// Which snare the siren's SNARE key plays, by name: Roots, Fat or Heavy.
+    /// The DJ's taste, set once, so it is a preference and not another
+    /// control on the box (Daniel, 2026-12-23).
+    @Published var sirenSnare: String {
+        didSet {
+            UserDefaults.standard.set(sirenSnare, forKey: Self.kSirenSnare)
+            syncSirenSnare()
+        }
+    }
+
+    let sirenSnareLabels: [String] = sirenSnareNames()
+
+    private static let kSirenSnare = "dub.sirenSnare"
+    static let sirenSnareDefault = "Fat"
 
     /// Vintage-FX rack feature toggle (Preferences ▸ FX). When on, each deck's
     /// pads carry the FX RACK panel (spring reverb · RE-201 space echo · Big
@@ -1891,7 +1901,10 @@ final class WaveformAppModel: ObservableObject {
             UserDefaults.standard.object(forKey: Self.kEchoOutEnabled) as? Bool ?? true
         self.sirenEnabled =
             UserDefaults.standard.object(forKey: Self.kSirenEnabled) as? Bool ?? true
-        self.sirenDelaySync = UserDefaults.standard.bool(forKey: Self.kSirenDelaySync)
+        self.sirenDelaySync =
+            UserDefaults.standard.object(forKey: Self.kSirenDelaySync) as? Bool ?? true
+        self.sirenSnare =
+            UserDefaults.standard.string(forKey: Self.kSirenSnare) ?? Self.sirenSnareDefault
         // Deferred to post-release (the rack is being reworked into a deck-role
         // FX channel — see memory). Default OFF and no Preferences toggle, so
         // the deprecated per-deck rack UI stays hidden; the view + DSP + engine
@@ -2496,7 +2509,7 @@ final class WaveformAppModel: ObservableObject {
             // The engine holds the sampler's converted buffers, so a
             // fresh engine has an empty rack (M17 §7.1).
             syncSampler()
-            syncSirenDub()
+            syncSiren()
             syncKeyLock()
         case .failure(let error as EngineError):
             surfaceError(describe(error))
@@ -2537,7 +2550,7 @@ final class WaveformAppModel: ObservableObject {
             // The engine holds the sampler's converted buffers, so a
             // fresh engine has an empty rack (M17 §7.1).
             syncSampler()
-            syncSirenDub()
+            syncSiren()
             syncKeyLock()
             // M26b — offer any rip that never finished. Reads WAV
             // headers only, so it stays off the critical path even
@@ -2572,7 +2585,7 @@ final class WaveformAppModel: ObservableObject {
             // The engine holds the sampler's converted buffers, so a
             // fresh engine has an empty rack (M17 §7.1).
             syncSampler()
-            syncSirenDub()
+            syncSiren()
             syncKeyLock()
         } catch let error as EngineError {
             surfaceError(describe(error))
@@ -2647,6 +2660,26 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
+    private var interfaceRateAskedAt: TimeInterval = 0
+
+    /// Another app that shares the interface can change its sample rate,
+    /// and nothing Dub does inside its own stream puts that right. Said on
+    /// the banner for as long as it lasts, with the cure that keeps both
+    /// decks loaded: re-opening the audio from here would empty them.
+    private func watchInterfaceRate() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - interfaceRateAskedAt >= 1 else { return }
+        interfaceRateAskedAt = now
+        guard lastError == nil, let change = engine.audioRateChange() else { return }
+        surfaceError(Self.interfaceRateMessage(openedHz: change.openedHz, nowHz: change.nowHz))
+    }
+
+    nonisolated static func interfaceRateMessage(openedHz: Float, nowHz: Float) -> String {
+        func kHz(_ hz: Float) -> String { String(format: "%g kHz", Double(hz) / 1_000) }
+        return "Another app changed the interface from \(kHz(openedHz)) to \(kHz(nowHz)). "
+            + "Set it back to \(kHz(openedHz)) in Audio MIDI Setup."
+    }
+
     private func pollDecksTimed() {
         let newA = readDeckState(side: .a, prev: deckA)
         let newB = readDeckState(side: .b, prev: deckB)
@@ -2656,6 +2689,7 @@ final class WaveformAppModel: ObservableObject {
         if newA != deckA { deckA = newA }
         if newB != deckB { deckB = newB }
         tallyPlayed()
+        watchInterfaceRate()
         syncFxEcho()
         recomputeMaster()
         pollSampler()
@@ -6835,14 +6869,16 @@ final class WaveformAppModel: ObservableObject {
 
     // MARK: - M16 dub siren (Simple mode, PRD §6.3)
 
-    /// Display names of the siren's five shots (Rifle Gun · Alarm · Sine ·
-    /// Laser · Siren), in fire order. Fetched once from the engine bank;
-    /// the index drives both the keys and `fireSirenPreset`.
+    /// Names of the siren's keys, in key order: the held tones, then the
+    /// snare and the laser. Fetched once from the engine bank; the index drives both
+    /// the keys and `pressSiren`.
     let sirenPresetLabels: [String] = sirenPresetNames()
 
-    /// Fire dub-siren preset `index` on `side` as a tap one-shot. The preset
-    /// bank lives in the engine; the siren is a generator, so it sounds with or
-    /// without a track and is unaffected by echo-out.
+    /// The siren keys that are down and the decks each one sounds on, noted
+    /// at the press: re-pinning the box mid-hold must not leave a siren
+    /// sounding on the deck it was pinned to before.
+    private var sirenKeysDown: [Int: [DeckSide]] = [:]
+
     /// The platter's pitch right now, for a tempo that has to be exact
     /// at the moment of a press. The model does not carry it (see
     /// `readDeckState`).
@@ -6851,40 +6887,66 @@ final class WaveformAppModel: ObservableObject {
         return engine.deckTelemetry(deckIdx: side.ffiDeckIdx).pitchPercent
     }
 
-    func fireSirenPreset(_ side: DeckSide, index: Int) {
-        guard isRunning, sirenEnabled else { return }
-        guard index >= 0, index < sirenPresetLabels.count else { return }
-        // Beat-match (optional): one beat at the deck's effective tempo, else 0
-        // = the DUB knob's echo time. A THRU deck's tempo is the record's as
-        // heard (tracked, tapped or scaled) — already at the speed it plays;
-        // a track's is its grid BPM at the platter's pitch. 120 with neither.
-        let deck = state(for: side)
-        let effectiveBpm: Double
-        if let thru = deck.thruReadout?.tempo, thru > 0 {
-            effectiveBpm = thru
-        } else {
-            let base = (deck.playingBpm ?? 0) > 0 ? (deck.playingBpm ?? 120) : 120
-            effectiveBpm = base * (1.0 + (livePitchPercent(side) ?? 0) / 100.0)
-        }
-        let syncBeats = sirenDelaySync ? 1.0 : 0.0
+    /// Sound siren key `index` on `side`. The siren is a generator, so it
+    /// sounds with or without a track and is unaffected by echo-out.
+    private func fireSirenPreset(_ side: DeckSide, index: Int) {
+        let bpm = sirenBeatBpm(side, pitch: livePitchPercent(side) ?? 0)
         try? engine.fireSirenPreset(
             deckIdx: side.ffiDeckIdx,
             presetId: UInt32(index),
-            syncBeats: syncBeats,
-            bpm: effectiveBpm)
+            syncBeats: bpm > 0 ? 1.0 : 0.0,
+            bpm: bpm)
     }
 
-    /// Fire preset `index` on the rack's output — the master deck by
-    /// default, or the deck(s) the DJ pinned it to. The keyboard and
-    /// the bar's pads both come through here so the pill is never a
-    /// lie about where a key lands.
-    func fireSirenPresetOnRack(index: Int) {
-        guard index >= 0, index < sirenPresetLabels.count else { return }
+    /// The tempo the siren's echo keeps to on `side`: a THRU deck's is the
+    /// record's as heard (tracked, tapped or scaled) and already at the speed
+    /// it plays; a track's is its grid BPM at the platter's pitch. 0 — the
+    /// DUB knob's own time — with neither, or with the preference off.
+    private func sirenBeatBpm(_ side: DeckSide, pitch: Double) -> Double {
+        guard sirenDelaySync else { return 0 }
+        let deck = state(for: side)
+        if let thru = deck.thruReadout?.tempo, thru > 0 { return thru }
+        guard let base = deck.playingBpm, base > 0 else { return 0 }
+        return base * (1.0 + pitch / 100.0)
+    }
+
+    /// The echo's length in beats, for the box's readout; 0 when it is the
+    /// DUB knob's own time.
+    var sirenEchoBeats: Double {
+        guard isRunning, sirenEnabled, sirenDub > 0 else { return 0 }
+        let side = sirenOutputState.primary
+        return Double(DubCore.sirenEchoBeats(
+            delayMs: sirenDubMacroControls(macroValue: Float(sirenDub)).delayMs,
+            bpm: sirenBeatBpm(side, pitch: state(for: side).tempoPitchPercent ?? 0)))
+    }
+
+    /// Siren key `index` went down, on the rack's output — the master deck
+    /// by default, or the deck(s) the DJ pinned it to. The keyboard and the
+    /// box's own keys both come through here so the pill is never a lie
+    /// about where a key lands. A tone sounds until `letGoSiren`.
+    func pressSiren(index: Int) {
+        guard isRunning, sirenEnabled, sirenPresetLabels.indices.contains(index) else { return }
         lastSirenShot = index
-        sirenFireCount &+= 1
-        for side in sirenOutputState.decks {
+        let decks = sirenOutputState.decks
+        sirenKeysDown[index] = decks
+        for side in decks {
             fireSirenPreset(side, index: index)
         }
+    }
+
+    /// Siren key `index` came up: its tone stops and the echo carries it, the
+    /// laser stops firing. A snare plays through.
+    func letGoSiren(index: Int) {
+        guard let decks = sirenKeysDown.removeValue(forKey: index), isRunning else { return }
+        for side in decks {
+            try? engine.letGoSiren(deckIdx: side.ffiDeckIdx, presetId: UInt32(index))
+        }
+    }
+
+    /// Let go of every siren key: Dub lost the keyboard, and the key-up that
+    /// would have stopped the siren goes to another app.
+    func letGoAllSirens() {
+        for index in Array(sirenKeysDown.keys) { letGoSiren(index: index) }
     }
 
     /// The box's DUB knob: one value, both decks — see `sirenDub`.
@@ -6895,14 +6957,34 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    /// Push the persisted DUB knob into a freshly started engine, whose
-    /// sirens come up dry. Called wherever the sampler is re-synced for
-    /// the same reason.
-    private func syncSirenDub() {
+    /// Push the persisted DUB knob and snare into a freshly started engine,
+    /// whose sirens come up dry and playing Fat. Called wherever the sampler
+    /// is re-synced for the same reason.
+    private func syncSiren() {
+        syncSirenSnare()
         guard sirenDub > 0 else { return }
         for side in [DeckSide.a, .b] {
             setSirenDub(side, sirenDub)
         }
+    }
+
+    private func syncSirenSnare() {
+        guard isRunning, let index = sirenSnareLabels.firstIndex(of: sirenSnare) else { return }
+        try? engine.setSirenSnare(snareId: UInt32(index))
+    }
+
+    /// Pick the snare in Preferences and hear it: the sheet has the keyboard,
+    /// so the key itself is out of reach. Only into silence — never a hit into
+    /// the room over a playing deck or a real record.
+    func chooseSirenSnare(_ name: String) {
+        sirenSnare = name
+        let decks = sirenOutputState.decks
+        guard isRunning, sirenEnabled,
+            decks.allSatisfy({ !state(for: $0).isPlaying && !state(for: $0).isThru }),
+            let key = sirenPresetLabels.firstIndex(of: "Snare")
+        else { return }
+        lastSirenShot = key
+        for side in decks { fireSirenPreset(side, index: key) }
     }
 
     /// Stop any sounding siren on `side` (oscillator fades out, tail rings on).
@@ -6912,6 +6994,7 @@ final class WaveformAppModel: ObservableObject {
     }
 
     private func disengageAllSiren() {
+        sirenKeysDown.removeAll()
         guard isRunning else { return }
         try? engine.releaseSiren(deckIdx: DeckSide.a.ffiDeckIdx)
         try? engine.releaseSiren(deckIdx: DeckSide.b.ffiDeckIdx)
@@ -8002,13 +8085,14 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 }
                 return true
             },
-            onSirenPreset: { index in
-                Task { @MainActor in
-                    guard model.sirenEnabled else { return }
-                    model.fireSirenPresetOnRack(index: index)
+            onSirenKey: { index, down in
+                // In the event itself, not a task: a let-go must never
+                // overtake its press.
+                MainActor.assumeIsolated {
+                    if down { model.pressSiren(index: index) } else { model.letGoSiren(index: index) }
                 }
-                return true
             },
+            onLostKeyboard: { MainActor.assumeIsolated { model.letGoAllSirens() } },
             onInstantDouble: { toDeckB in
                 Task { @MainActor in
                     model.instantDouble(toDeckB: toDeckB)
@@ -8110,6 +8194,9 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         private var monitor: Any?
+        private var resignObserver: NSObjectProtocol?
+        /// Siren keys that are down, by the physical key that pressed them.
+        private var sirenKeysDown: [UInt16: Int] = [:]
 
         func install(
             onSpace: @escaping () -> Bool,
@@ -8121,7 +8208,8 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
             onBrowse: @escaping (_ next: Bool, _ extend: Bool) -> Bool,
             onHotCue: @escaping (_ side: DeckSide?, _ index: Int, _ clear: Bool) -> Bool,
             onSidebar: @escaping (_ step: LibrarySidebarStep) -> Bool,
-            onSirenPreset: @escaping (_ index: Int) -> Bool,
+            onSirenKey: @escaping (_ index: Int, _ down: Bool) -> Void,
+            onLostKeyboard: @escaping () -> Void,
             onInstantDouble: @escaping (_ toDeckB: Bool) -> Bool,
             onSampler: @escaping (_ slot: Int) -> Bool,
             onQuickScratch: @escaping (_ side: DeckSide, _ pad: Int) -> Bool,
@@ -8138,8 +8226,24 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
             ) -> Bool
         ) {
             uninstall()
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // A key-up goes to whoever has the keyboard then; without this a
+            // siren held through ⌘⇥ would sound until the next press.
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.sirenKeysDown.removeAll() }
+                onLostKeyboard()
+            }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
                 guard let self else { return event }
+                // The one binding that has a key-up: a siren tone sounds while
+                // its key is down. Matched by the key that pressed it, before
+                // every guard below — whatever has opened since, it stops.
+                if event.type == .keyUp {
+                    guard let index = self.sirenKeysDown.removeValue(forKey: event.keyCode) else { return event }
+                    onSirenKey(index, false)
+                    return nil
+                }
                 // The quit page owns the keyboard (`QuitGuard`).
                 if MainActor.assumeIsolated({ QuitGuard.shared.asking }) { return event }
                 let isCmd = event.modifierFlags.contains(.command)
@@ -8217,7 +8321,12 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 case .folder(let open):
                     if onSidebar(.fold(open: open)) { return nil }
                 case .sirenPreset(let index):
-                    if onSirenPreset(index) { return nil }
+                    // Held down, macOS repeats the key; the siren is one press.
+                    if self.sirenKeysDown[event.keyCode] == nil {
+                        self.sirenKeysDown[event.keyCode] = index
+                        onSirenKey(index, true)
+                    }
+                    return nil
                 case .instantDouble(let toDeckB):
                     if onInstantDouble(toDeckB) { return nil }
                 case .loadSelection:
@@ -8254,6 +8363,8 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
         func uninstall() {
             if let m = monitor { NSEvent.removeMonitor(m) }
             monitor = nil
+            if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
+            resignObserver = nil
         }
 
         /// Keys that put no character into a text field: the arrows,
@@ -8272,6 +8383,7 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
 
         deinit {
             if let m = monitor { NSEvent.removeMonitor(m) }
+            if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
         }
     }
 }

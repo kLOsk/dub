@@ -53,7 +53,8 @@ crates/
   dub-engine/        Audio graph, transport, RT-safety types, ThruSource (M7). Hot path.
   dub-audio/         CoreAudio HAL input + output, ringbuf-buffered handoff.
   dub-dsp/           Resamplers, filters, and the shipped FX: EchoOut (M15), the PT2399 dub echo,
-                     the three siren units (GS1 / DS01E / SN76477) and the vintage chain
+                     the dub siren (`box_siren.rs`, the held sound-system box;
+                     `dub_snare.rs` and `laser.rs` beside it) and the vintage chain
                      (spring / RE-201 / BigKnob / phaser) parked behind the deferred FX-deck role (M16).
   dub-stretch/       M14 — pure-Rust time-stretch / key-lock engine. No unsafe, no C deps
                      (Rubber Band was benched and dropped; see the M14 row in PRD §12.0).

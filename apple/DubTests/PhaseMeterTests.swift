@@ -33,7 +33,7 @@ final class PhaseMeterTests: XCTestCase {
     /// the same playhead a tenth of a beat out by the third beat.
     func testAFollowedGridIsReadBeatByBeat() {
         var band = deck(at: 0, bpm: 125)
-        band.followedBeats = [1.00, 1.50, 1.98, 2.44, 2.90]
+        band.gridBeats = [1.00, 1.50, 1.98, 2.44, 2.90]
         band.playheadSecs = 1.98
         XCTAssertEqual(band.beatPhase ?? 1, 0, accuracy: 1e-9, "on its third beat")
         band.playheadSecs = 1.98 + 0.23
@@ -46,12 +46,53 @@ final class PhaseMeterTests: XCTestCase {
         let on = PhaseMeter.frame(a: deck(at: 10.0), b: band, masterIsA: true)
         XCTAssertEqual(on.phaseBeats ?? 1, 0, accuracy: 1e-9)
         XCTAssertTrue(on.locked)
+    }
 
-        // Before the first beat and past the last, the edge gap carries on.
-        band.playheadSecs = 0.75
+    /// Before the first beat and past the last the grid carries on at its
+    /// average spacing — the lines the strip draws through the lead-in
+    /// and the run-out (`WaveformRenderer.forEachExtendedBeat`), so the
+    /// marker and the lines agree there too.
+    func testOutsideTheGridTheMarkerReadsTheLinesTheStripCarriesOn() {
+        var band = deck(at: 0, bpm: 125)
+        band.gridBeats = [1.00, 1.50, 1.98, 2.44, 2.90]
+        let spacing = (2.90 - 1.00) / 4
+        var drawn: [Double] = []
+        WaveformRenderer.forEachExtendedBeat(
+            beats: band.gridBeats ?? [], beatsPerBar: 4, barPhase: 0, peakDur: 0.001,
+            visibleStart: -2, visibleEnd: 6
+        ) { secs, _ in drawn.append(secs) }
+        XCTAssertFalse(drawn.isEmpty)
+        for line in drawn {
+            band.playheadSecs = line
+            let phase = band.beatPhase ?? 0.5
+            XCTAssertEqual(min(phase, 1 - phase), 0, accuracy: 1e-9, "on the line drawn at \(line)")
+        }
+        band.playheadSecs = 1.00 - spacing / 2
         XCTAssertEqual(band.beatPhase ?? 0, 0.5, accuracy: 1e-9)
-        band.playheadSecs = 2.90 + 0.46 + 0.115
+        band.playheadSecs = 2.90 + spacing * 1.25
         XCTAssertEqual(band.beatPhase ?? 0, 0.25, accuracy: 1e-9)
+        XCTAssertEqual(band.beatMs ?? 0, spacing * 1_000, accuracy: 1e-6)
+    }
+
+    /// The marker reads the lines the strip draws: the grid's own beats.
+    /// The model's anchor is taken once at load, and a grid moved since —
+    /// the 1 set again, a tempo tapped — left the marker off the playhead
+    /// line with the two strips' lines side by side (Daniel, 2026-12-06).
+    func testTheGridsOwnBeatsWinOverTheAnchorTakenAtLoad() {
+        var moved = deck(at: 10.1)
+        XCTAssertEqual(moved.beatPhase ?? 0, 0.2, accuracy: 1e-9, "by the stale anchor")
+        moved.gridBeats = (0..<200).map { 0.1 + Double($0) * 0.5 }
+        XCTAssertEqual(moved.beatPhase ?? 1, 0, accuracy: 1e-9, "on the grid's own beat")
+        let frame = PhaseMeter.frame(a: deck(at: 20.0), b: moved, masterIsA: true)
+        XCTAssertEqual(frame.phaseBeats ?? 1, 0, accuracy: 1e-9)
+
+        // And a grid whose anchor the model never took still has a phase.
+        var unanchored = PhaseMeterInputs()
+        unanchored.hasTrack = true
+        unanchored.gridBeats = [0.0, 0.5, 1.0]
+        unanchored.playheadSecs = 0.75
+        XCTAssertTrue(unanchored.hasGrid)
+        XCTAssertEqual(unanchored.beatPhase ?? 0, 0.5, accuracy: 1e-9)
     }
 
     /// The old tune echoed out under the new one keeps the new one's time.

@@ -321,11 +321,16 @@ struct PreferencesSheet: View {
             group("On the rack bar") {
                 toggleRow(
                     "Dub siren",
-                    "The siren box: five shots — Rifle Gun, Alarm, Sine, Laser, Siren — and a DUB knob for the box's own echo. Three vintage chips recreated, through a PT2399 echo. Keys come from map mode.",
+                    "The siren box: five tones that sound while you hold the key, a dub snare, a laser, and one DUB knob that takes them deeper and brings in the echo. Keys come from map mode.",
                     isOn: $model.sirenEnabled)
+                ChoiceRow(
+                    title: "The siren's snare",
+                    detail: "What the SNARE key plays. Roots is tight, with the most spring. Fat is deep and squashed. Heavy is deep with a clap on it. Pick one to hear it; while a deck plays, it changes without a sound.",
+                    options: model.sirenSnareLabels, selected: model.sirenSnare,
+                    enabled: model.sirenEnabled, onChoose: { model.chooseSirenSnare($0) })
                 toggleRow(
-                    "Beat-match the siren's echo",
-                    "Locks the siren's echo to the deck's tempo — one beat per repeat, or half a beat when a beat is longer than the echo can hold — instead of the DUB knob's time, so the repeats fall in time with the tune.",
+                    "Keep the siren's echo on the beat",
+                    "The DUB knob sets how long the echo is; this moves it to the nearest length on the deck's beat, so the repeats fall in time with the tune. With no tempo on the deck it is the knob's own time.",
                     isOn: $model.sirenDelaySync, enabled: model.sirenEnabled, last: true)
             }
         }
@@ -879,7 +884,7 @@ struct PreferencesSheet: View {
         case .folder(let open): return open ? "Open folder" : "Close folder"
         case .sirenPreset(let i):
             let names = model.sirenPresetLabels
-            return "Siren · \(i < names.count ? names[i] : "shot \(i + 1)")"
+            return "Siren · \(i < names.count ? names[i] : "key \(i + 1)")"
         case .instantDouble(let toB): return toB ? "Double onto B (from A)" : "Double onto A (from B)"
         case .sampler(let i):
             let name = model.sampleBank.label(i)
@@ -1118,6 +1123,44 @@ struct PreferencesSheet: View {
         )
     }
     #endif
+}
+
+/// A setting that is one of a few: the name and the choices on one line, what
+/// they are underneath.
+struct ChoiceRow: View {
+    let title: String
+    let detail: String
+    let options: [String]
+    let selected: String
+    var enabled = true
+    let onChoose: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: DubSpacing.md) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(DubFont.body)
+                        .foregroundStyle(enabled ? DubColor.textPrimary : DubColor.textTertiary)
+                    Text(detail)
+                        .font(DubFont.micro)
+                        .foregroundStyle(DubColor.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: DubSpacing.md)
+                Picker(title, selection: Binding(get: { selected }, set: onChoose)) {
+                    ForEach(options, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(!enabled)
+            }
+            .padding(.vertical, DubSpacing.sm)
+            Divider()
+        }
+    }
 }
 
 #Preview {

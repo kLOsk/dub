@@ -1132,6 +1132,10 @@ struct DeckReadouts: View {
     /// leaves it a plain readout — the layout tests, and THRU.
     var track: TrackTap? = nil
     @ObservedObject var tapSession = TapSessionViewModel()
+    /// The live digits' hold against flicker. State, so it outlives the
+    /// closures, which are made anew whenever the header changes.
+    @State private var bpmDigits = SteadyTenths()
+    @State private var pitchDigits = SteadyTenths()
 
     struct TrackTap {
         var onTap: () -> Void
@@ -1184,7 +1188,15 @@ struct DeckReadouts: View {
                 readout(
                     "PITCH", header.pitchTenths.map { PitchText.signed($0) },
                     font: DubFont.numericInline, widest: "-888.8",
-                    live: live.map { l in { l.pitch().map { PitchText.signed($0) } } },
+                    live: live.map { l in
+                        { [digits = pitchDigits] in
+                            guard let pitch = l.pitch() else {
+                                digits.forget()
+                                return nil
+                            }
+                            return PitchText.signed(digits.tenths(pitch))
+                        }
+                    },
                     size: DubFont.numericInlineSize)
                     .allowsHitTesting(false)
             }
@@ -1217,9 +1229,11 @@ struct DeckReadouts: View {
             font: DubFont.numericLarge, widest: "888.8",
             tint: header.gridMoves ? DubColor.gridMoving : nil,
             live: live.map { l in
-                { [base = header.baseBpm, tempo = header.tempoPitchPercent] in
-                    DeckHeaderState.liveBpm(base: base, pitch: l.pitch(), tempoPitch: tempo)
-                        .map { String(format: "%.1f", $0) }
+                { [base = header.baseBpm, tempo = header.tempoPitchPercent, digits = bpmDigits] in
+                    let pitch = l.pitch()
+                    if pitch == nil { digits.forget() }
+                    return DeckHeaderState.liveBpm(base: base, pitch: pitch, tempoPitch: tempo)
+                        .map { String(format: "%.1f", digits.tenths($0)) }
                 }
             },
             size: DubFont.numericLargeSize,

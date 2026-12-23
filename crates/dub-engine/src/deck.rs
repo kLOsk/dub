@@ -1240,6 +1240,16 @@ pub struct Deck {
     /// resets it to 0.
     settle_frames: u32,
 
+    /// Run-down weight in `0..=1`: how much the platter is *decelerating
+    /// toward a stop* (motor off / a hand brake), as opposed to riding at
+    /// a steady slower speed. It accumulates the block-to-block rate drop
+    /// and is reduced by any acceleration plus a slow decay, so a steady
+    /// fader ride sits near 0 (key lock keeps holding pitch) while a
+    /// genuine run-down climbs toward 1 (key lock lets go early, so the
+    /// record sounds like it is stopping instead of the stretcher
+    /// granulating — the "robot voice" residual, Daniel 2026-12-04).
+    kl_rundown: f64,
+
     /// Equal-power envelope ([`KL_XFADE_MS`]) for the bypass↔engaged crossfade.
     lock_xfade: Arc<DeclickEnvelope>,
 }
@@ -1293,18 +1303,52 @@ const KL_SETTLE_FRAMES: u32 = 2_400;
 /// a discontinuity (needle drop, a stuck decoder recovering) and re-primes.
 const KL_MAX_REPIN_FRAMES: f64 = 256.0;
 
-/// The pitch a key-locked deck plays at, as a ratio of the record's own,
-/// with the platter at `rate`: 1 within a fader's reach
-/// ([`KL_HOLD_FULL`]), the platter's from [`KL_HOLD_NONE`] out, and a
-/// glide in the octave's terms between.
+/// How fast a sustained platter drop fills [`Deck::kl_rundown`]: each
+/// block's rate drop is multiplied by this before it accrues. Chosen so a
+/// motor-off spindown reaches full let-go across the full-hold zone
+/// (roughly unity down to [`KL_HOLD_FULL`]⁻¹) rather than stretching —
+/// and granulating — all the way through it.
+///
+/// **Needs an ear on the rig to settle** (Daniel tuned the glide edges by
+/// ear, 2026-11-29 / 2026-12-04): larger lets go sooner and kills more of
+/// the robot but dips pitch more during a deliberate fader ride down;
+/// smaller holds a ride better but leaves more of the run-down stretched.
+const KL_RUNDOWN_GAIN: f64 = 3.0;
+
+/// Walk-back of [`Deck::kl_rundown`] toward full hold, a second of
+/// playing: 1.8 s from full let-go to full hold. An active run-down drops
+/// far more than this so it still climbs; a platter that has settled at a
+/// steady speed — the end of a fader ride — returns to holding pitch.
+/// By time, not by block: counted by block it took twice as long at the
+/// 512 frames an SL 3 runs at as at the 256 the tests did.
+const KL_RUNDOWN_DECAY_PER_SEC: f64 = 0.5625;
+
+/// The pitch a key-locked deck plays at with no run-down, as a ratio of
+/// the record's own: 1 within a fader's reach ([`KL_HOLD_FULL`]), the
+/// platter's from [`KL_HOLD_NONE`] out, and a glide in the octave's terms
+/// between. The render path calls [`key_lock_pitch_rundown`]; this is the
+/// `rundown == 0` reference the tests check the glide against.
+#[cfg(test)]
 fn key_lock_pitch(rate: f64) -> f64 {
+    key_lock_pitch_rundown(rate, 0.0)
+}
+
+/// As [`key_lock_pitch`], but a `rundown` weight in `0..=1` pulls the
+/// held pitch toward the platter's own early — so a platter running down
+/// (motor off / brake) sounds like a record stopping, not the stretcher
+/// granulating in the full-hold zone (the "robot voice", Daniel
+/// 2026-12-04). At `rundown == 0` it is exactly [`key_lock_pitch`]; at
+/// `1` it plays the platter pitch regardless of how close the rate is to
+/// unity, so the stretcher runs at unity tempo (no stretching, no click).
+fn key_lock_pitch_rundown(rate: f64, rundown: f64) -> f64 {
     if !(rate.is_finite() && rate > 0.0) {
         return 1.0;
     }
     let away = rate.ln().abs();
     let (full, none) = (KL_HOLD_FULL.ln(), KL_HOLD_NONE.ln());
     let held = ((none - away) / (none - full)).clamp(0.0, 1.0);
-    rate.powf(1.0 - held)
+    let held_eff = held * (1.0 - rundown.clamp(0.0, 1.0));
+    rate.powf(1.0 - held_eff)
 }
 
 /// Per-deck resident key-lock stretcher, preallocated off-RT.
@@ -1410,6 +1454,7 @@ impl Deck {
             lock_state: KeyLockState::Bypassed,
             prev_rate: 1.0,
             settle_frames: 0,
+            kl_rundown: 0.0,
             lock_xfade: DeclickEnvelope::new(engine_sr, KL_XFADE_MS),
         }
     }
@@ -1507,6 +1552,7 @@ impl Deck {
         let duration_secs = Self::track_duration_secs(&track);
         self.source = Some(track);
         self.position = 0.0;
+        self.kl_rundown = 0.0;
         // A new track invalidates any loop set against the old one.
         self.loop_region = None;
         self.shared.store_loop(false, 0.0, 0.0);
@@ -1538,6 +1584,7 @@ impl Deck {
         let duration_secs = Self::track_duration_secs(&track);
         self.source = Some(track);
         self.position = 0.0;
+        self.kl_rundown = 0.0;
         self.loop_region = None;
         self.shared.store_loop(false, 0.0, 0.0);
         self.shared.store_position(0.0);
@@ -1782,6 +1829,12 @@ impl Deck {
         let can_engage = base_ok && slew < KL_SLEW_ENGAGE;
         let must_bypass = !base_ok || slew >= KL_SLEW_DISENGAGE;
         (can_engage, must_bypass)
+    }
+
+    /// The current platter run-down weight (`0..=1`). Test-only.
+    #[cfg(test)]
+    pub(crate) fn kl_rundown_for_test(&self) -> f64 {
+        self.kl_rundown
     }
 
     /// Whether the last block held the record to its tempo: its playhead
@@ -2139,12 +2192,31 @@ impl Deck {
         // makes up what steadying asks. The playhead moves at the two
         // together either way.
         let steady_factor = self.steadying.unwrap_or(1.0);
+        // Track a platter run-down. The block-to-block rate drop accrues;
+        // acceleration and a slow decay walk it back, so a steady fader
+        // ride (or platter wobble, which nets ~0) stays near 0 and keeps
+        // full pitch hold, while a motor-off / brake — a sustained drop
+        // toward a stop — climbs toward 1 and lets key lock go early.
+        if self.rate.is_finite() && self.prev_rate.is_finite() {
+            let drop = self.prev_rate - self.rate;
+            // A smooth run-down drops a little each block; a big jump down
+            // (a fresh start from a stale `prev_rate`, a seek, a scratch
+            // reversal) is not a run-down — the slew rule bypasses those —
+            // so it must not spike the weight. Acceleration (negative
+            // drop) still walks the weight back toward full hold.
+            let counted = if drop > KL_SLEW_ENGAGE { 0.0 } else { drop };
+            #[allow(clippy::cast_precision_loss)]
+            let walk_back =
+                KL_RUNDOWN_DECAY_PER_SEC * (out.len() / stride) as f64 / engine_sr_f.max(1.0);
+            self.kl_rundown =
+                (self.kl_rundown + counted * KL_RUNDOWN_GAIN - walk_back).clamp(0.0, 1.0);
+        }
         let holds_pitch = self.key_lock_enabled
             && matches!(self.stretch_backend, dub_stretch::StretchBackend::DubOwn);
         let (engaged_feed, engaged_tempo) = if holds_pitch {
             // The record is fed at the pitch it is to be heard at, and
             // the stretcher makes up the rest of the platter's speed.
-            let pitch = key_lock_pitch(self.rate);
+            let pitch = key_lock_pitch_rundown(self.rate, self.kl_rundown);
             (feed_increment * pitch, self.rate / pitch * steady_factor)
         } else {
             (new_increment, steady_factor)
@@ -2486,12 +2558,15 @@ impl Deck {
             },
             if steadied { steady_factor } else { 1.0 },
         );
-        self.shared.store_position(pos);
-        // Publish playhead in seconds for the lock-free
-        // `position_snapshot` reader (M11d.6 round 5). One divide
-        // per render block; negligible cost. We use the *currently
-        // loaded* source's sample rate — the audio thread already
-        // owns this Arc for the duration of the block.
+        // Publish the playhead for the UI where the needle is — before
+        // the track's start and past its end too. In TC the record keeps
+        // turning through both, and the strip shows it: the lead-in
+        // scrolling up to the first beat, the grid carried on through
+        // the run-out. (Pinned to `[0, track_len]` on 2026-12-04, on a
+        // misreading of "the waveform running even though the song was
+        // past the end" — that was stale peaks drawn beyond the track,
+        // fixed in the strip's shader; the pin froze the strip at 0:00
+        // through the whole lead-in. Daniel, 2026-12-06.)
         //
         // **M11d.6 round 8.** `self.rate` is the **musical** rate
         // (1.0 = real-time playback at the track's natural pitch).
@@ -2503,32 +2578,24 @@ impl Deck {
         //   Δsecs/Δwall = self.rate
         // So the wall-time rate we want the FFI extrapolator to
         // apply is just `self.rate` — no SR ratio cancellation.
-        // The round-7 formula multiplied by `engine_sr / track_sr`
-        // here, which would only have been correct if `self.rate`
-        // were in track-frames-per-output-frame; in practice it
-        // is musical, and the FFI's old pre-multiplication on the
-        // command side made `self.rate` 0.92 instead of 1.0 — so
-        // round-7's extra factor coincidentally produced
-        // pub_rate = 1.0 from a deck that was actually playing
-        // audio at 0.92×. Round 8 removes both wrongs.
         let (secs, advance_rate) = match self.source.as_ref() {
             Some(track) => {
                 let track_sr = f64::from(track.sample_rate());
                 if track_sr > 0.0 {
-                    let secs = pos / track_sr;
                     let moving = if steadied { steady_factor } else { 1.0 };
                     let pub_rate = if self.playing {
                         self.rate * moving
                     } else {
                         0.0
                     };
-                    (secs, pub_rate)
+                    (pos / track_sr, pub_rate)
                 } else {
                     (0.0, 0.0)
                 }
             }
             None => (0.0, 0.0),
         };
+        self.shared.store_position(pos);
         self.shared.publish_position_secs(secs, advance_rate);
     }
 }
@@ -3668,6 +3735,116 @@ mod tests {
         assert!((hz - 88.0).abs() < 8.0, "ran down to {hz} Hz, not 88");
     }
 
+    #[test]
+    fn run_down_weight_eases_the_hold_toward_the_platter() {
+        // With no run-down, the full-hold zone plays the record's own pitch.
+        assert!(
+            (key_lock_pitch_rundown(0.85, 0.0) - key_lock_pitch(0.85)).abs() < 1e-9,
+            "rundown 0 must equal the plain glide"
+        );
+        assert!(
+            key_lock_pitch(0.85) > 0.98,
+            "a steady 0.85 should play ~the record's pitch (held)"
+        );
+        // Full run-down plays the platter's own pitch — the stretcher runs
+        // at unity tempo, so a record stopping sounds like one, not a robot.
+        assert!((key_lock_pitch_rundown(0.85, 1.0) - 0.85).abs() < 1e-9);
+        // Partial weight sits between and falls monotonically with weight.
+        let (p0, p_half, p1) = (
+            key_lock_pitch_rundown(0.85, 0.0),
+            key_lock_pitch_rundown(0.85, 0.5),
+            key_lock_pitch_rundown(0.85, 1.0),
+        );
+        assert!(
+            p1 < p_half && p_half < p0,
+            "more run-down must play lower: {p1} < {p_half} < {p0}"
+        );
+    }
+
+    #[test]
+    fn a_fast_run_down_fills_the_rundown_but_a_slow_fader_ride_does_not() {
+        // A motor-off spindown drops fast (~0.6x/s here): the run-down
+        // weight climbs, so key lock lets go across the hold zone.
+        let mut deck = test_deck();
+        deck.set_source(kl_sine_track(440.0, 48_000 * 8));
+        deck.set_playing(true);
+        deck.set_stretch_backend(dub_stretch::StretchBackend::DubOwn);
+        deck.set_key_lock(true);
+        deck.set_rate(1.0);
+        deck.quiesce_declick_for_test();
+        let _ = kl_render(&mut deck, 100, 256);
+        assert!(
+            deck.kl_rundown_for_test() < 0.05,
+            "steady unity must not fill the run-down, got {}",
+            deck.kl_rundown_for_test()
+        );
+        let blocks = 48_000 / 256 / 2; // ~0.5 s: 1.0 -> 0.70
+        for b in 0..blocks {
+            deck.set_rate(1.0 - 0.30 * (b as f64 + 1.0) / blocks as f64);
+            let _ = kl_render(&mut deck, 1, 256);
+        }
+        assert!(
+            deck.kl_rundown_for_test() > 0.3,
+            "a fast run-down must fill the run-down weight, got {}",
+            deck.kl_rundown_for_test()
+        );
+
+        // A slow, small fader ride (±8 % over a second) is not a run-down:
+        // the weight stays low and key lock keeps holding pitch.
+        let mut ride = test_deck();
+        ride.set_source(kl_sine_track(440.0, 48_000 * 8));
+        ride.set_playing(true);
+        ride.set_stretch_backend(dub_stretch::StretchBackend::DubOwn);
+        ride.set_key_lock(true);
+        ride.set_rate(1.0);
+        ride.quiesce_declick_for_test();
+        let _ = kl_render(&mut ride, 100, 256);
+        let ride_blocks = 48_000 / 256; // ~1 s: 1.0 -> 0.92
+        for b in 0..ride_blocks {
+            ride.set_rate(1.0 - 0.08 * (b as f64 + 1.0) / ride_blocks as f64);
+            let _ = kl_render(&mut ride, 1, 256);
+        }
+        assert!(
+            ride.kl_rundown_for_test() < 0.1,
+            "a slow fader ride must keep holding pitch, got {}",
+            ride.kl_rundown_for_test()
+        );
+    }
+
+    /// The interface's buffer is not the platter: one second of the same
+    /// run-down and recovery leaves the same weight at any block size.
+    #[test]
+    fn the_run_down_weight_does_not_depend_on_the_buffer() {
+        let weights: Vec<(f64, f64)> = [128_usize, 256, 512, 1024]
+            .into_iter()
+            .map(|frames| {
+                let mut deck = test_deck();
+                deck.set_source(kl_sine_track(440.0, 48_000 * 8));
+                deck.set_playing(true);
+                deck.set_stretch_backend(dub_stretch::StretchBackend::DubOwn);
+                deck.set_key_lock(true);
+                deck.set_rate(1.0);
+                deck.quiesce_declick_for_test();
+                let _ = kl_render(&mut deck, 8, frames);
+                // 1.0 -> 0.70 over 16 384 frames (0.34 s), then held there
+                // for the same again.
+                let blocks = 16_384 / frames;
+                for b in 0..blocks {
+                    deck.set_rate(1.0 - 0.30 * (b as f64 + 1.0) / blocks as f64);
+                    let _ = kl_render(&mut deck, 1, frames);
+                }
+                let ran_down = deck.kl_rundown_for_test();
+                let _ = kl_render(&mut deck, blocks, frames);
+                (ran_down, deck.kl_rundown_for_test())
+            })
+            .collect();
+        for (ran_down, recovering) in &weights {
+            assert!((ran_down - weights[1].0).abs() < 0.01, "{weights:?}");
+            assert!((recovering - weights[1].1).abs() < 0.01, "{weights:?}");
+        }
+        assert!(weights[1].0 > 0.5 && weights[1].1 < weights[1].0 - 0.1);
+    }
+
     /// Drive a deck the way the timecode path does: every block, the
     /// decoder's rate *and* the groove's exact advance, with the small
     /// block-to-block wobble a real platter has, so the M6 re-pin has a
@@ -4288,6 +4465,57 @@ mod tests {
             (deck.position_frames() - 1128.0).abs() < 1e-9,
             "post-seek block must integrate from the seek target, got {}",
             deck.position_frames()
+        );
+    }
+
+    /// The record keeps turning before the track's start and past its
+    /// end, and the strip shows the needle where it is: the lead-in
+    /// scrolling up to the first beat, the grid carried on through the
+    /// run-out. Pinning the published playhead to the track (tried
+    /// 2026-12-04) froze the strip at 0:00 for the whole lead-in — "I
+    /// can't move the playhead over it" (Daniel, 2026-12-06).
+    #[test]
+    fn the_published_playhead_follows_the_record_off_both_ends() {
+        let track_frames = 4_800; // 0.1 s @ 48 kHz
+        let mut deck = test_deck();
+        deck.set_source(Arc::new(
+            Track::from_interleaved(vec![0.5; track_frames * 2], 48_000, 2).unwrap(),
+        ));
+        deck.set_playing(true);
+        deck.set_rate(1.0);
+        deck.set_position_frames(track_frames as f64 - 100.0);
+        deck.quiesce_declick_for_test();
+
+        let mut rt = RealtimeContext::new();
+        let mut out = [0.0f32; 512]; // 256-frame block carries pos past the end
+        deck.render(&mut rt, &mut out, 48_000.0);
+
+        let shared = deck.shared();
+        assert!(deck.position_frames() > track_frames as f64);
+        assert!(
+            (shared.load_position() - deck.position_frames()).abs() < 1e-6,
+            "past the end the published playhead is the needle's, got {}",
+            shared.load_position()
+        );
+        assert!(
+            (shared.load_position_secs() - deck.position_frames() / 48_000.0).abs() < 1e-9,
+            "published seconds run on past the end, got {}",
+            shared.load_position_secs()
+        );
+        assert!(shared.load_at_end(), "end-of-track flag must be set");
+
+        // The lead-in: a second before the start, a turning record.
+        deck.set_position_frames(-48_000.0);
+        deck.quiesce_declick_for_test();
+        deck.render(&mut rt, &mut out, 48_000.0);
+        assert!(
+            (shared.load_position_secs() - (-1.0 + 256.0 / 48_000.0)).abs() < 1e-6,
+            "in the lead-in the published playhead is before the start, got {}",
+            shared.load_position_secs()
+        );
+        assert!(
+            (shared.load_position() - deck.position_frames()).abs() < 1e-6,
+            "published frames follow the needle into the lead-in"
         );
     }
 

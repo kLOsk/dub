@@ -11,9 +11,12 @@
 
 pub mod bigknob;
 mod blep;
+pub mod box_siren;
+pub mod dub_snare;
 pub mod echo;
 mod glide;
 pub mod hk628;
+pub mod laser;
 pub mod loudness;
 pub mod phaser;
 pub mod pt2399;
@@ -24,6 +27,8 @@ pub mod spring;
 pub mod um3561;
 
 pub use bigknob::{BigKnobHpf, BIG_KNOB_STEPS, BIG_KNOB_STEP_COUNT};
+pub use box_siren::{box_patch, BoxPatch, BoxSiren, BoxTone, BOX_PATCH_COUNT};
+pub use dub_snare::{DubSnare, SnarePatch, SNARE_PATCHES, SNARE_PATCH_COUNT};
 pub use echo::{
     one_pole_coeff, EchoOut, EchoState, DEFAULT_FEEDBACK, DEFAULT_LPF_HZ, MAX_FEEDBACK,
 };
@@ -31,6 +36,7 @@ pub use hk628::{
     hk623_program, hk623_program_name, hk628_program, hk628_program_name, Hk628, Hk628Program,
     Hk628State, HK623_PROGRAM_COUNT, HK628_PROGRAM_COUNT,
 };
+pub use laser::Laser;
 pub use loudness::{
     db_to_linear, measure_clip_loudness, measure_integrated_loudness, normalization_gain_db,
     LoudnessMeasurement, CEILING_DBFS, DEFAULT_TARGET_LUFS,

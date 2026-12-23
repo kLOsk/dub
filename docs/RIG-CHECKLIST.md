@@ -270,11 +270,18 @@ Clear these first; they are the open items in `history/CURRENT.md`.
 - [ ] `loop` Echo Out on a THRU deck (a recorded side) → the record
       **mutes**, the echo plays out; off → the record is back. The side goes
       silent while it rings → the echo finishes before it turns itself off.
-- [ ] `loop` Siren: all five shots, the DUB knob end to end →
-      level-matched, no clicks, the VU throws on each press.
-- [ ] `hands` Siren, by ear: the Laser is a zap with no low growl at its
-      end; the Rifle Gun's crack at the end of each round does not click
-      (both 2026-11-14).
+- [ ] `loop` Siren: all seven keys, the DUB knob end to end →
+      level-matched, no clicks.
+- [ ] `hands` Siren: hold each tone and let go → it sounds exactly as long
+      as the key is down, and the echo carries it. Turn DUB while holding →
+      it bends deeper with no zipper.
+- [ ] `hands` Siren, by ear over a tune: every stop of the DUB knob sounds
+      right, the repeats fall on the beat, the top is a long tail and not a
+      howl (2026-12-22).
+- [ ] `hands` Hold a siren key and switch to another app → the siren stops.
+- [ ] `hands` Snare over a tune, each of the three in Preferences ▸ FX, DUB from
+      DRY to full → fat, no metal in the tail, not too loud against the tune.
+      Hold Laser → it fires on the beat until the key comes up (2026-12-23).
 - [ ] `robot` Sampler pads on both decks → fire, swap, release.
 - [ ] `hands` Quick Scratch on both decks → the sample is under the hand;
       release gives the track back.

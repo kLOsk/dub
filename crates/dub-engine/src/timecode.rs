@@ -490,6 +490,26 @@ const ABS_CONFIDENCE_THRESHOLD: f32 = 0.8;
 /// Exceeding it re-anchors instead of slewing the playhead.
 const MAX_ABS_BLOCK_ADVANCE_FRAMES: f64 = 131_072.0;
 
+/// Ring-fill ceiling, in input frames, that [`TimecodeInput::drive`]
+/// resyncs down to after a render-thread stall.
+///
+/// Same failure as the Thru path (see `thru::THRU_RESYNC_TARGET_BLOCKS`,
+/// observed 2026-12-04): when the render thread is starved the input
+/// IOProc keeps filling the ring. The decoder pops a scratch-worth per
+/// block and does self-correct its *position* (it re-anchors on the
+/// absolute code), but only by chewing through the stale backlog over
+/// several blocks — a fast-forward smear and a click. Skipping the
+/// oldest excess in one step lets the decoder re-anchor directly to the
+/// record's true current position instead.
+///
+/// The fill is paced by the device clock, not the record speed, so it
+/// sits around one output block in normal play and scratching alike;
+/// 2048 frames (~43 ms at 48 kHz) is only reached after a genuine stall,
+/// so the skip never fires during ordinary use. A skip past this ceiling
+/// re-anchors through the existing needle-skip path, which the heal and
+/// sticker monitor already handle.
+const TC_RESYNC_CEILING_FRAMES: usize = 2048;
+
 impl LiftPolicy {
     /// Build a policy from the same threshold fields as a
     /// [`TimecodeInputConfig`]. Starts disengaged with
@@ -1471,6 +1491,19 @@ impl TimecodeInput {
     }
 
     pub(crate) fn drive(&mut self) -> Option<LiftIntent> {
+        // Resync after a stall: if the ring has banked more than
+        // `TC_RESYNC_CEILING_FRAMES` (the render thread was starved while
+        // the input IOProc kept filling), skip the oldest excess so the
+        // decoder re-anchors to the record's current position in one step
+        // rather than fast-forwarding through stale timecode. Whole
+        // stereo frames only. RT-safe: an atomic load plus a read-index
+        // advance, no allocation.
+        let occupied = self.rx.occupied_len();
+        let ceiling = TC_RESYNC_CEILING_FRAMES * 2;
+        if occupied > ceiling {
+            let excess = (occupied - ceiling) & !1;
+            self.rx.skip(excess);
+        }
         let cap = self.scratch.len();
         let popped = self.rx.pop_slice(&mut self.scratch[..cap]);
         // Decoder requires interleaved stereo (even-length input).
@@ -3040,6 +3073,66 @@ mod vinyl_detection_tests {
             input.vinyl().map(|d| d.speed),
             Some(PlatterSpeed::Rpm45),
             "the window did not cover the detection"
+        );
+    }
+}
+
+#[cfg(test)]
+mod stall_resync_tests {
+    //! A render-thread stall lets the input IOProc bank a backlog in the
+    //! ring. `drive()` must resync to the record's current position in
+    //! one step instead of letting the banked latency persist.
+
+    use ringbuf::traits::{Producer as _, Split as _};
+    use ringbuf::HeapRb;
+
+    use super::*;
+
+    fn input_with_producer() -> (TimecodeInput, ringbuf::HeapProd<f32>) {
+        let rb = HeapRb::<f32>::new(48_000 * 2);
+        let (tx, rx) = rb.split();
+        (TimecodeInput::new(rx, TimecodeInputConfig::default()), tx)
+    }
+
+    #[test]
+    fn a_stall_backlog_resyncs_in_one_block() {
+        let (mut input, mut tx) = input_with_producer();
+
+        // Bank ~0.4 s of backlog — far past the resync ceiling.
+        let backlog_frames = 20_000;
+        let sig = vec![0.2_f32; backlog_frames * 2];
+        assert_eq!(tx.push_slice(&sig), sig.len());
+        assert_eq!(input.available(), backlog_frames * 2);
+
+        let _ = input.drive();
+
+        // One drive() must drop the fill to at most the ceiling, not
+        // leave the whole backlog banked as latency.
+        let ceiling_samples = TC_RESYNC_CEILING_FRAMES * 2;
+        assert!(
+            input.available() <= ceiling_samples,
+            "banked backlog not resynced: {} samples still queued (ceiling {ceiling_samples})",
+            input.available()
+        );
+    }
+
+    #[test]
+    fn a_modest_fill_is_not_skipped() {
+        let (mut input, mut tx) = input_with_producer();
+
+        // A fill under the ceiling must pass through untouched.
+        let frames = 512;
+        let sig = vec![0.2_f32; frames * 2];
+        assert_eq!(tx.push_slice(&sig), sig.len());
+
+        let _ = input.drive();
+
+        // The whole modest fill was consumed by the normal pop, and none
+        // of it was skipped away first.
+        assert_eq!(
+            input.last_popped_frames(),
+            frames,
+            "a sub-ceiling fill must be popped in full, not skipped"
         );
     }
 }

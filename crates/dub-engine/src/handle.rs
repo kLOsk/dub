@@ -440,6 +440,16 @@ impl EngineHandle {
         self.send(Command::SetPhaseCounting { on })
     }
 
+    /// Which snare the siren's snare key plays, on every deck, from the next
+    /// hit: an index into [`dub_dsp::SNARE_PATCHES`]. Past the end it is
+    /// ignored.
+    ///
+    /// # Errors
+    /// [`CommandError::ChannelFull`] if the audio thread is not draining.
+    pub fn set_siren_snare(&mut self, id: u8) -> Result<(), CommandError> {
+        self.send(Command::SetSirenSnare { id })
+    }
+
     /// Bind a sample to sampler slot `slot` (M17, PRD §7.1).
     ///
     /// `source` must already be at the engine's sample rate — convert
@@ -1409,6 +1419,17 @@ impl DeckCommand<'_> {
         self.handle.send(Command::DeckReleaseSiren { idx })
     }
 
+    /// Key `preset_id` of the siren box came up: its held tone stops, unless
+    /// a newer press has the box. The laser stops firing; a shot in the air
+    /// plays on.
+    ///
+    /// # Errors
+    /// See impl-level docs.
+    pub fn let_go_siren(self, preset_id: u8) -> Result<(), CommandError> {
+        let idx = self.handle.check_deck(self.idx)?;
+        self.handle.send(Command::DeckLetGoSiren { idx, preset_id })
+    }
+
     /// Set a vintage-FX rack slot on this deck: toggle it `active` and apply its
     /// Advanced super-knob (`macro_value`, 0..1). The macro is RT-safe to apply
     /// (each effect precomputed its transcendental coefficients off-RT), so the
@@ -1568,6 +1589,16 @@ impl DeckCommand<'_> {
             filter,
             echo_cut,
         })
+    }
+
+    /// The DUB knob itself (0..1), for the siren's snare: how big its room and
+    /// spring are.
+    ///
+    /// # Errors
+    /// See impl-level docs.
+    pub fn set_siren_snare_dub(self, dub: f32) -> Result<(), CommandError> {
+        let idx = self.handle.check_deck(self.idx)?;
+        self.handle.send(Command::DeckSetSirenSnareDub { idx, dub })
     }
 
     /// Set the Benidub DS01E voice controls on this deck: `pitch_factor` (PITCH),

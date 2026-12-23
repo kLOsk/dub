@@ -342,6 +342,14 @@ private struct PressHoldModifier: ViewModifier {
                         pressing = false
                         onUp()
                     })
+            // Taken off screen under the finger (the bar folded, the mode
+            // changed): the mouse-up never comes, and a held siren must not
+            // hang.
+            .onDisappear {
+                guard pressing else { return }
+                pressing = false
+                onUp()
+            }
     }
 }
 
