@@ -199,3 +199,10 @@ overflow-checks = false  # for RT hot paths only — modules opt in
 [profile.dev]
 opt-level = 1            # zero-opt is too slow for real-time even in dev
 debug = true
+
+# Every sample a deck plays is read through these two. At level 1 that was
+# two thirds of the engine's test time, and of a Debug app's audio thread.
+[profile.dev.package.dub-dsp]
+opt-level = 3
+[profile.dev.package.dub-io]
+opt-level = 3

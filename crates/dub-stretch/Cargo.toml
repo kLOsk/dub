@@ -9,6 +9,8 @@ repository.workspace = true
 description = "Time-stretch / key-lock engine for Dub: pure-Rust WSOLA. No unsafe, no C deps."
 
 [dependencies]
+# The curve the pitch control reads with, shared with the deck.
+dub-dsp = { workspace = true }
 
 [dev-dependencies]
 # RT-safety: WSOLA `process` must not allocate. Tests wrap it in

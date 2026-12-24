@@ -42,6 +42,9 @@ struct PrepRipBarState: Equatable {
     var levelRms: Float = 0
     /// Seconds since the take last hit full scale, `nil` if never.
     var clippedSecsAgo: Double? = nil
+    /// Where sound went missing because the Mac did not keep up, in
+    /// seconds of the recording.
+    var dropoutSecs: [Double] = []
     /// Secondary status text (done summary, stop-reason note).
     var statusText: String? = nil
     /// Failure message (failed state).
@@ -55,6 +58,15 @@ struct PrepRipBarState: Equatable {
     /// for a single frame either way.
     var isClipping: Bool { (clippedSecsAgo ?? .infinity) <= Self.clipHoldSecs }
     private static let clipHoldSecs: Double = 2.0
+
+    /// `DROPOUT 12:34`, or how many and the last. It stays: unlike a
+    /// clip, one is already a reason to play the track again, and the DJ
+    /// watches the record rather than the screen.
+    var dropoutText: String? {
+        guard let last = dropoutSecs.last else { return nil }
+        let at = RipDuration.running(last)
+        return dropoutSecs.count == 1 ? "DROPOUT \(at)" : "\(dropoutSecs.count) DROPOUTS · LAST \(at)"
+    }
 
     /// `mm:ss` elapsed clock.
     var elapsedText: String { RipDuration.running(elapsedSecs) }
@@ -176,6 +188,14 @@ struct PrepRipBar: View {
                     .font(DubFont.caps)
                     .tracking(1.0)
                     .foregroundStyle(DubColor.stateError)
+            }
+            if let dropouts = state.dropoutText {
+                Text(dropouts)
+                    .font(DubFont.caps)
+                    .tracking(1.0)
+                    .monospacedDigit()
+                    .foregroundStyle(DubColor.stateTentative)
+                    .help("The Mac was too busy to keep up and sound is missing there")
             }
             Spacer(minLength: 0)
             Button(action: callbacks.onStop) {

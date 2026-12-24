@@ -52,15 +52,25 @@ const RAMP_FRAMES: usize = 64;
 #[derive(Default)]
 pub struct SamplerVoice {
     source: Option<Arc<Track>>,
-    /// Playhead in frames. Integer because the source is already at the
-    /// engine rate.
-    frame: usize,
-    playing: bool,
+    take: Take,
+    /// `take` as the block began. Every deck the voice sounds on reads from
+    /// here, so a voice on both plays the same frames on each and moves on
+    /// by one block, not two.
+    block: Take,
     /// Linear gain. Set at bind time from the clip's measured loudness
     /// (auto-gain, the same −14 LUFS target as a track), not by hand.
     gain: f32,
     /// Deck bus this take sums onto, recorded at the trigger.
     output_deck: u8,
+}
+
+/// Where a voice is in its sample.
+#[derive(Clone, Copy, Default)]
+struct Take {
+    /// Playhead in frames. Integer because the source is already at the
+    /// engine rate.
+    frame: usize,
+    playing: bool,
     /// Ramp position at the head of a trigger, counted up to
     /// [`RAMP_FRAMES`].
     attack: usize,
@@ -79,18 +89,18 @@ impl SamplerVoice {
     #[must_use]
     pub fn set_source(&mut self, source: Arc<Track>) -> Option<Arc<Track>> {
         let previous = self.source.replace(source);
-        self.playing = false;
-        self.frame = 0;
-        self.tail_frame = None;
+        self.take.playing = false;
+        self.take.frame = 0;
+        self.take.tail_frame = None;
         previous
     }
 
     /// Unbind, returning the sample for disposal off the audio thread.
     #[must_use]
     pub fn clear_source(&mut self) -> Option<Arc<Track>> {
-        self.playing = false;
-        self.frame = 0;
-        self.tail_frame = None;
+        self.take.playing = false;
+        self.take.frame = 0;
+        self.take.tail_frame = None;
         self.source.take()
     }
 
@@ -109,7 +119,7 @@ impl SamplerVoice {
     /// `true` while the one-shot is sounding.
     #[must_use]
     pub fn is_playing(&self) -> bool {
-        self.playing
+        self.take.playing
     }
 
     /// Per-slot linear gain (§7.1).
@@ -144,8 +154,8 @@ impl SamplerVoice {
     #[allow(clippy::cast_precision_loss)]
     pub fn progress(&self) -> f32 {
         match self.source.as_ref() {
-            Some(source) if self.playing && source.frames() > 0 => {
-                (self.frame as f32 / source.frames() as f32).min(1.0)
+            Some(source) if self.take.playing && source.frames() > 0 => {
+                (self.take.frame as f32 / source.frames() as f32).min(1.0)
             }
             _ => 0.0,
         }
@@ -160,33 +170,41 @@ impl SamplerVoice {
         if self.source.is_none() {
             return;
         }
-        if self.playing {
-            self.tail_frame = Some(self.frame);
-            self.tail_remaining = RAMP_FRAMES;
+        if self.take.playing {
+            self.take.tail_frame = Some(self.take.frame);
+            self.take.tail_remaining = RAMP_FRAMES;
         }
         self.output_deck = output_deck;
-        self.frame = 0;
-        self.attack = 0;
-        self.playing = true;
+        self.take.frame = 0;
+        self.take.attack = 0;
+        self.take.playing = true;
     }
 
     /// Stop without a click: hand the take to the tail and let it ramp.
     pub fn stop(&mut self) {
-        if self.playing {
-            self.tail_frame = Some(self.frame);
-            self.tail_remaining = RAMP_FRAMES;
+        if self.take.playing {
+            self.take.tail_frame = Some(self.take.frame);
+            self.take.tail_remaining = RAMP_FRAMES;
         }
-        self.playing = false;
-        self.frame = 0;
+        self.take.playing = false;
+        self.take.frame = 0;
     }
 
-    /// Sum this voice into `out`'s stereo pair starting at `first`.
+    /// Note where the voice stands. Once per block, before any deck asks
+    /// for it.
+    pub fn begin_block(&mut self) {
+        self.block = self.take;
+    }
+
+    /// Sum this voice's block into `out`'s stereo pair starting at `first`.
+    /// The same block again for a second deck.
     ///
     /// Adds; never writes. RT-safe: no allocation, no locks, and the
     /// source read goes through [`Track::frame`], which returns silence
     /// past the decode watermark rather than blocking.
     pub fn render_add(&mut self, out: &mut [f32], num_channels: usize, first: usize) {
-        if !self.playing && self.tail_frame.is_none() {
+        let mut take = self.block;
+        if !take.playing && take.tail_frame.is_none() {
             return;
         }
         let Some(source) = self.source.as_ref() else {
@@ -195,55 +213,44 @@ impl SamplerVoice {
         let frames = out.len() / num_channels;
         let total = source.frames();
 
-        // Cursors are lifted into locals and written back at the end so
-        // the loop can hold `&self.source` without cloning the `Arc`.
-        // An `Arc::clone` here would be two atomic refcount writes per
-        // voice per block — not an allocation, so not a violation, but
-        // avoidable traffic on the one thread that cannot afford any.
-        let mut frame = self.frame;
-        let mut playing = self.playing;
-        let mut attack = self.attack;
-        let mut tail_frame = self.tail_frame;
-        let mut tail_remaining = self.tail_remaining;
-
         for f in 0..frames {
             let mut left = 0.0f32;
             let mut right = 0.0f32;
 
-            if playing {
-                if frame >= total {
-                    playing = false;
+            if take.playing {
+                if take.frame >= total {
+                    take.playing = false;
                 } else {
-                    let s = source.frame(frame);
+                    let s = source.frame(take.frame);
                     // Release the last RAMP_FRAMES so the tail of a
                     // stab does not end on a step.
-                    let remaining = total - frame;
-                    let env = ramp_in(attack) * ramp_out(remaining);
+                    let remaining = total - take.frame;
+                    let env = ramp_in(take.attack) * ramp_out(remaining);
                     left += s[0] * env;
                     right += s[1] * env;
-                    frame += 1;
-                    attack = attack.saturating_add(1).min(RAMP_FRAMES);
+                    take.frame += 1;
+                    take.attack = take.attack.saturating_add(1).min(RAMP_FRAMES);
                     // Clear the flag on the frame the sample runs out,
                     // not on the next block: a one-shot that has
                     // finished sounding must not still read as playing
                     // to the UI poll for another buffer.
-                    if frame >= total {
-                        playing = false;
+                    if take.frame >= total {
+                        take.playing = false;
                     }
                 }
             }
 
-            if let Some(tail) = tail_frame {
-                if tail_remaining == 0 || tail >= total {
-                    tail_frame = None;
+            if let Some(tail) = take.tail_frame {
+                if take.tail_remaining == 0 || tail >= total {
+                    take.tail_frame = None;
                 } else {
                     let s = source.frame(tail);
                     #[allow(clippy::cast_precision_loss)]
-                    let env = tail_remaining as f32 / RAMP_FRAMES as f32;
+                    let env = take.tail_remaining as f32 / RAMP_FRAMES as f32;
                     left += s[0] * env;
                     right += s[1] * env;
-                    tail_frame = Some(tail + 1);
-                    tail_remaining -= 1;
+                    take.tail_frame = Some(tail + 1);
+                    take.tail_remaining -= 1;
                 }
             }
 
@@ -251,12 +258,7 @@ impl SamplerVoice {
             out[o] += left * self.gain;
             out[o + 1] += right * self.gain;
         }
-
-        self.frame = frame;
-        self.playing = playing;
-        self.attack = attack;
-        self.tail_frame = tail_frame;
-        self.tail_remaining = tail_remaining;
+        self.take = take;
     }
 }
 
@@ -359,6 +361,7 @@ mod tests {
 
     fn render(voice: &mut SamplerVoice, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; frames * 2];
+        voice.begin_block();
         voice.render_add(&mut out, 2, 0);
         out
     }
@@ -397,6 +400,7 @@ mod tests {
         voice.trigger(0);
 
         let mut out = vec![0.4f32; 64 * 2];
+        voice.begin_block();
         voice.render_add(&mut out, 2, 0);
         assert!(
             out.iter().all(|s| *s >= 0.4),
@@ -574,6 +578,7 @@ mod tests {
 
         // Four channels, deck B's pair at offset 2.
         let mut out = vec![0.0f32; 64 * 4];
+        voice.begin_block();
         voice.render_add(&mut out, 4, 2);
         assert!(
             out.chunks_exact(4).all(|f| f[0] == 0.0 && f[1] == 0.0),

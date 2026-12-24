@@ -82,6 +82,42 @@ gate is local-only because GitHub CI has no macOS app job.
 
 **Since alpha.5, on `main`:**
 
+- **Wrong cables play, and a rip says what it missed (FFI 101, 2026-12-24;
+  review items 10 to 12, same branch, not on the rig yet).** *Cables:* left and
+  right swapped, or one side reversed, turned the carrier backward and the deck
+  never started. Calibration now corrects it (`dub-timecode/src/wiring.rs`,
+  `TimecodeInput::check_wiring`) and the SIGNAL panel says what is wrong,
+  because THRU goes past the correction. *Rips:* lost sound is counted
+  (`AudioInput::lost_frames`, `ThruSource::with_loss_count`) and marked in the
+  bar, the review and `rip.json`. *rekordbox:* the 1 lands on the right beat.
+- **The interface can go, and the library can come back (FFI 100, 2026-12-24;
+  review items 8 and 9, same branch, not on the rig yet).** *Interface:* a lost
+  one used to empty both decks. The engine is now handed back by the output it
+  played on (`AudioOutput::into_engine` / `restart`) and put on the next
+  connection (`reconnect_performance`), so tracks, loops, cues and calibration
+  stay; the app shows a plate over the decks meanwhile (`InterfaceWatch.swift`).
+  With empty decks it still drops to Prep. *Library:* copies in `Backups/`
+  beside it (`dub-library/src/backup.rs`), a way back in Preferences ▸ Library
+  and when the library will not open, and "Remove missing" no longer takes the
+  tracks of a drive that is only unplugged.
+- **After an evening's playing on it (Daniel, 2026-12-23; same branch, built
+  2026-12-24, not seen by them yet).** The night's build was good; five things.
+  - *The overview darkens behind the playhead* (`PlayedShade`): a layer
+    between the bars and the hot cues, resized on the playhead's own clock.
+  - *The phase meter runs the other way*: late below the line, early above,
+    the side the other deck's beat line is on.
+  - *A track let go over the library was imported.* The row drags as its
+    file's URL and the library takes files, so Dub scanned a track it had.
+    Rows are marked now and the library turns them away (`LibraryDrop`).
+  - *The SIGNAL tab stands above the overview*, not beside jump-to-start.
+  - *The siren was too loud.* Levelled 3 dB under the tracks, dry, on one
+    channel; Daniel plays it at DUB 74 % on A+B. The echo added about 2 dB, and
+    A+B leaves on two channels, 6 dB more with both faders up. On a small
+    speaker the tracks lose 2.3 dB of bass and the siren nothing. Now the
+    knob takes off what its echo adds and A+B is 3 dB down on each deck:
+    4.6 dB quieter as they play it. The sampler on A+B still adds up the
+    same way; not asked for.
+
 - **The readout rebuilt, and the whole set measured (2026-12-21; same
   branch, not seen on the rig).** Daniel asked for a review
   of what had been fixed. The first set's recording was run end to end
@@ -1657,6 +1693,15 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
      ride, scratch, reverse, loops, hot cues, LOCK on and off mid-play, the
      run-down (its gain and decay are waiting for Daniel's ears), echo out;
    - then Daniel's ears, and with a yes `WsolaStretcher` can go.
+   **Measured 2026-12-23**, with a review of the rest of the sound and the
+   foundation: `docs/investigations/REVIEW-2026-12-23.md`. Key lock holds, but
+   after a start from the button the sound stays about 48 ms behind the
+   playhead. Twelve things to fix first are ranked there, the FLAC encoder that
+   damages loud rips at the top. **All twelve fixed 2026-12-24** (not on
+   the rig yet): rips read back before the recording goes, key lock's pitch
+   set behind the stretcher, a proper reader between samples, tracks given
+   back, cues out of a loop, A+B samples, Quick Scratch clicks and THRU. Daniel's
+   three decisions are open.
 2. **Redo the whole DUB FX section, sound and visuals.** Daniel: the old DSP is
    not good, "we'll redo the whole dub fx section including visuals". Space Echo
    (`re201.rs`), Big Knob (`bigknob.rs`) and phaser (`phaser.rs`) are still the

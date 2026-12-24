@@ -67,6 +67,8 @@ struct RipUiStatus: Equatable {
     var levelRms: Float
     /// Seconds since the take last hit full scale, `nil` if never.
     var clippedSecsAgo: Double?
+    /// Where sound went missing because the Mac did not keep up.
+    var dropoutSecs: [Double]
     var error: String?
     /// Where the side begins and ends inside the capture. Carried on
     /// the polled snapshot — and therefore in the `Equatable` the poll
@@ -81,6 +83,7 @@ struct RipUiStatus: Equatable {
         levelPeak = status.levelPeak
         levelRms = status.levelRms
         clippedSecsAgo = status.clippedSecsAgo
+        dropoutSecs = status.dropoutSecs
         error = status.error
         sideStartSecs = status.sideStartSecs
         sideEndSecs = status.sideEndSecs

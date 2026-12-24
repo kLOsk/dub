@@ -112,7 +112,7 @@ pub struct ParsedTrack {
     pub grid_anchor_secs: Option<f64>,
     /// Grid tempo — the first `<TEMPO>`'s `Bpm`.
     pub grid_bpm: Option<f64>,
-    /// Beat-in-bar at the anchor, 0-based (`Battito − 1`, clamped 0–3).
+    /// How many beats after the anchor the 1 falls, 0–3 ([`bar_phase`]).
     pub grid_bar_phase: u8,
     /// Track length in seconds (`TotalTime`, integer). Lets the browser show a
     /// length before decode; analysis later refines `tracks.duration_ms`.
@@ -326,6 +326,18 @@ fn apply_child(cur: &mut ParsedTrack, e: &BytesStart) {
     }
 }
 
+/// How many beats after the anchor the 1 falls, from `Battito`: the
+/// anchor's own place in the bar, 1 to 4. An anchor on beat 4 has the 1
+/// right behind it, not three beats on.
+fn bar_phase(battito: u8) -> u8 {
+    (5 - battito.clamp(1, 4)) % 4
+}
+
+/// `Battito` for a 1 that falls `bar_phase` beats after the anchor.
+pub(crate) fn battito(bar_phase: u8) -> u8 {
+    (4 - bar_phase % 4) % 4 + 1
+}
+
 /// The first `<TEMPO>` sets the grid anchor / bpm / bar phase; later ones are
 /// per-beat or variable-tempo markers we don't model.
 fn apply_tempo(cur: &mut ParsedTrack, e: &BytesStart) {
@@ -339,11 +351,10 @@ fn apply_tempo(cur: &mut ParsedTrack, e: &BytesStart) {
     cur.grid_bpm = attr(e, b"Bpm")
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|b| *b > 0.0);
-    // Battito 1–4 (beat-in-bar) → 0-based bar phase.
     let battito = attr(e, b"Battito")
-        .and_then(|s| s.parse::<i64>().ok())
+        .and_then(|s| s.parse::<u8>().ok())
         .unwrap_or(1);
-    cur.grid_bar_phase = u8::try_from(battito.clamp(1, 4) - 1).unwrap_or(0);
+    cur.grid_bar_phase = bar_phase(battito);
     // If the track-level AverageBpm was absent, take the grid tempo for it.
     if cur.bpm.is_none() {
         cur.bpm = cur.grid_bpm;

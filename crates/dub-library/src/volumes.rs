@@ -76,6 +76,34 @@ pub fn discover_for_path(path: &Path) -> Result<DiscoveredVolume> {
     }
 }
 
+/// Whether the volume `volume_uuid`, last seen at `mount_point`, is
+/// plugged in there now. The boot volume always is. A folder left behind
+/// where the drive used to be is not the drive: it sits on another one.
+pub(crate) fn is_mounted(volume_uuid: &str, mount_point: &Path) -> bool {
+    mount_point == Path::new("/")
+        || discover_for_path(mount_point)
+            .is_ok_and(|v| v.volume_uuid.eq_ignore_ascii_case(volume_uuid))
+}
+
+#[cfg(test)]
+mod mounted_tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_is_known_by_its_own_id_and_not_by_its_folder() {
+        let other = "22222222-2222-2222-2222-222222222222";
+        assert!(is_mounted(other, Path::new("/")));
+        assert!(!is_mounted(other, Path::new("/Volumes/No Such Drive")));
+        let folder = tempfile::tempdir().unwrap();
+        assert!(!is_mounted(other, folder.path()));
+        #[cfg(target_os = "macos")]
+        {
+            let here = discover_for_path(folder.path()).unwrap();
+            assert!(is_mounted(&here.volume_uuid, folder.path()));
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     //! macOS-specific `getattrlist(2)` plumbing. The attribute list

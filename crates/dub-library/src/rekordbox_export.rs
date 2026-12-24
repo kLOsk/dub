@@ -173,10 +173,11 @@ fn write_track<W: Write>(w: &mut Writer<W>, t: &ParsedTrack) -> Result<(), Expor
         tempo.push_attribute(("Inizio", fmt_secs(inizio).as_str()));
         tempo.push_attribute(("Bpm", fmt_bpm(bpm).as_str()));
         tempo.push_attribute(("Metro", "4/4"));
-        // Battito is 1-based; our bar phase is 0-based.
         tempo.push_attribute((
             "Battito",
-            (t.grid_bar_phase.min(3) + 1).to_string().as_str(),
+            crate::rekordbox::battito(t.grid_bar_phase)
+                .to_string()
+                .as_str(),
         ));
         w.write_event(Event::Empty(tempo))?;
     }
@@ -605,6 +606,30 @@ mod tests {
             playlists: Vec::new(),
         };
         assert_eq!(round_trip(&lib), lib);
+    }
+
+    /// Dub keeps which beat from the anchor on is the 1; rekordbox writes
+    /// which beat of the bar the anchor is. One beat before the 1 is a 4.
+    #[test]
+    fn the_one_is_written_as_the_anchors_place_in_the_bar() {
+        for (bar_phase, battito) in [(0, 1), (1, 4), (2, 3), (3, 2)] {
+            let mut t = track(1, "Chase the Devil");
+            t.bpm = Some(74.5);
+            t.grid_bpm = Some(74.5);
+            t.grid_anchor_secs = Some(0.025);
+            t.grid_bar_phase = bar_phase;
+            let library = ParsedLibrary {
+                tracks: vec![t],
+                ..ParsedLibrary::default()
+            };
+            let xml = to_string(&library).unwrap();
+            assert!(
+                xml.contains(&format!("Battito=\"{battito}\"")),
+                "the 1 is {bar_phase} beats on: {xml}"
+            );
+            let back = parse_xml(xml.as_bytes()).unwrap();
+            assert_eq!(back.tracks[0].grid_bar_phase, bar_phase);
+        }
     }
 
     /// The whole reason the schema keeps cues and loops from day one

@@ -179,7 +179,8 @@ extension PerformanceView {
             if waveformOrientation == .vertical {
                 DeckSignalSlideOut(
                     engine: model.engine, side: side, deckIdx: deckIdx,
-                    drawer: model.signalDrawer(for: side))
+                    drawer: model.signalDrawer(for: side),
+                    tabTop: deckState.isDubFx ? DubLayout.fxSignalTabTop : DubLayout.deckSignalTabTop)
             }
         }
         .modifier(DeckDropTarget(model: model, side: side))

@@ -69,6 +69,9 @@
 //! - No `Box`, no `Vec` resize, no `dealloc`, no syscall on the hot
 //!   path. Verified by `render_is_alloc_free` below.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
 use ringbuf::traits::{Consumer, Observer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 
@@ -204,6 +207,10 @@ pub struct ThruSource {
     /// vinyl-rip capture worker in `dub-rip`.
     record_tx: Option<HeapProd<f32>>,
 
+    /// Where the record tap's losses are counted — see
+    /// [`Self::with_loss_count`].
+    lost: Option<Arc<AtomicU64>>,
+
     /// Pre-allocated mono-downmix scratch shared between the BPM
     /// tee and the peaks tap. Sized to `max_block_frames` mono
     /// samples at [`Self::new`] regardless of whether any tap is
@@ -225,6 +232,7 @@ impl ThruSource {
             bpm_tx: None,
             peaks_tx: None,
             record_tx: None,
+            lost: None,
             mono_scratch: vec![0.0_f32; cfg.max_block_frames.max(1)],
         }
     }
@@ -289,6 +297,17 @@ impl ThruSource {
     #[must_use]
     pub fn has_bpm_tee(&self) -> bool {
         self.bpm_tx.is_some()
+    }
+
+    /// Count what the record tap loses, in frames, into `lost`: input
+    /// skipped after a stall, silence put in where none had arrived, and
+    /// samples its full ring turned away. The rip marks where the count
+    /// moved. The input's own losses go into the same counter
+    /// (`AudioInput::lost_frames`).
+    #[must_use]
+    pub fn with_loss_count(mut self, lost: Arc<AtomicU64>) -> Self {
+        self.lost = Some(lost);
+        self
     }
 
     /// Whether a record tap was attached at construction. Diagnostic /
@@ -361,9 +380,11 @@ impl ThruSource {
         let block_samples = frames * 2;
         let target = block_samples.saturating_mul(THRU_RESYNC_TARGET_BLOCKS);
         let occupied = self.rx.occupied_len();
+        let mut lost = 0;
         if occupied > target {
             let excess = (occupied - target) & !1;
             self.rx.skip(excess);
+            lost += excess;
         }
 
         // Pull n stereo frames from the input ring. Cap at scratch
@@ -387,7 +408,11 @@ impl ThruSource {
         // not a time-warp). Drop on overflow (capture worker too slow)
         // — same contract as the mono taps; the audio path never waits.
         if let Some(tx) = &mut self.record_tx {
-            let _ = tx.push_slice(&self.scratch[..want]);
+            let pushed = tx.push_slice(&self.scratch[..want]);
+            lost += (want - popped_even) + (want - pushed);
+            if let (Some(count), true) = (&self.lost, lost > 0) {
+                count.fetch_add(lost as u64 / 2, Ordering::Relaxed);
+            }
         }
 
         for (i, chunk) in out.chunks_exact_mut(stride).enumerate() {
@@ -1098,6 +1123,38 @@ mod tests {
                 "sample {i}: record tap = {s}, expected 1.0 (pre-gain)"
             );
         }
+    }
+
+    /// A rip can only say where sound went missing if every way it does is
+    /// counted: a stall skipped over, silence put in, a full ring.
+    #[test]
+    fn everything_the_record_tap_loses_is_counted() {
+        let lost = Arc::new(AtomicU64::new(0));
+        let (src, mut tx) = build(cfg_default(), 4096);
+        let (record_tx, mut record_rx) = HeapRb::<f32>::new(1024).split();
+        let mut src = src
+            .with_record_tap(record_tx)
+            .with_loss_count(Arc::clone(&lost));
+        let mut out = vec![0.0_f32; 256 * 2];
+        let mut sink = vec![0.0_f32; 4096];
+        let mut render = |src: &mut ThruSource| {
+            src.render_into(&mut out, 1.0, 2, 0);
+            lost.swap(0, Ordering::Relaxed)
+        };
+
+        push_const(&mut tx, 256, 0.1, 0.1);
+        assert_eq!(render(&mut src), 0, "a whole block loses nothing");
+        // 100 frames short: 100 of silence in the rip.
+        push_const(&mut tx, 156, 0.1, 0.1);
+        assert_eq!(render(&mut src), 100);
+        // Five blocks banked by a stall, two kept.
+        let _ = record_rx.pop_slice(&mut sink);
+        push_const(&mut tx, 5 * 256, 0.1, 0.1);
+        assert_eq!(render(&mut src), 3 * 256);
+        // The rip stopped reading: 512 frames fit, one block is in.
+        assert_eq!(render(&mut src), 0);
+        push_const(&mut tx, 256, 0.1, 0.1);
+        assert_eq!(render(&mut src), 256);
     }
 
     #[test]

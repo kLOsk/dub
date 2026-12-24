@@ -25,16 +25,24 @@
 //!          └─▶ rest ──▶ [copy · join] ─┴─▶ mid ──▶ [resample by r] ──▶ output
 //! ```
 //!
-//! The resampler is the pitch control and reads at whole positions when
-//! `pitch_scale == 1`, which is how the deck runs key lock: the record goes
-//! in at its own rate and only its length changes.
+//! The resampler is the pitch control, and comes last: a change of pitch or
+//! tempo is heard with the next frame out, whatever record is still waiting
+//! inside. At `pitch_scale == 1` it reads on whole frames and passes the
+//! joined record through untouched; elsewhere it reads with
+//! [`dub_dsp::sinc`]. The deck feeds the record at its own rate and sets
+//! both controls each block.
 //!
 //! No allocation after `new`, no `unsafe`, bounded work per block.
 
 use crate::TimeStretcher;
 
+/// How far a record's length may be changed.
 const MIN_RATIO: f64 = 0.25;
 const MAX_RATIO: f64 = 4.0;
+/// How far its pitch may be. Wider: a deck that only steadies a track's
+/// tempo leaves the pitch to the platter, down to a tenth of its speed.
+const MIN_PITCH: f64 = 0.05;
+const MAX_PITCH: f64 = 4.0;
 
 /// Running averages in a row ahead of the slow rate. Four are 50 dB down
 /// where the slow rate would fold, at two additions a sample each.
@@ -509,7 +517,10 @@ impl SpliceStretcher {
         let history = ms(40.0);
         let tick = ms(2.0);
         let cap = (history + lookahead + ms(60.0) + split_delay + 4 * tick).next_power_of_two();
-        let cap_mid = 4 * tick + 4;
+        // What the pitch control reads around its place, and a tick to come.
+        let cap_mid = 4 * tick + 2 * dub_dsp::sinc::MOST_FRAMES;
+        // Built here, off the audio thread.
+        let _ = dub_dsp::sinc::table();
 
         Self {
             rules,
@@ -567,6 +578,27 @@ impl SpliceStretcher {
         if frames.is_finite() {
             self.nominal += frames;
         }
+    }
+
+    /// Set how long the record lasts and how high it plays, together.
+    ///
+    /// What has been joined but not yet read out was counted at the old
+    /// speed and will be read at the new one. The difference goes on the
+    /// tempo's account, or every change of speed would leave the sound a
+    /// little off its place for good.
+    pub fn set_ratios(&mut self, time_ratio: f64, pitch_scale: f64) {
+        let before = 1.0 / self.stretch();
+        self.set_time_ratio(time_ratio);
+        self.set_pitch_scale(pitch_scale);
+        #[allow(clippy::cast_precision_loss)]
+        let unread = (self.mid_len as f64 - self.rs_pos).max(0.0);
+        self.nominal += unread * (1.0 / self.stretch() - before);
+    }
+
+    /// Record frames that go by per frame out, as last set: the tempo.
+    #[must_use]
+    pub fn tempo(&self) -> f64 {
+        1.0 / self.time_ratio
     }
 
     /// Joins made since the last reset.
@@ -1105,7 +1137,10 @@ impl SpliceStretcher {
     }
 
     fn compact_mid(&mut self) {
-        let drop = self.rs_pos.floor();
+        // The curve reads this far behind the place it is asked for.
+        #[allow(clippy::cast_precision_loss)]
+        let keep = (dub_dsp::sinc::MOST_FRAMES / 2) as f64;
+        let drop = self.rs_pos.floor() - keep;
         if drop < 1.0 {
             return;
         }
@@ -1118,46 +1153,70 @@ impl SpliceStretcher {
             self.rs_pos -= drop as f64;
         }
     }
+
+    /// The joined record at the pitch control's place. The first frames
+    /// after a reset have nothing before them; the first one is held.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )]
+    fn read_mid(&self, pitch: f64) -> [f32; 2] {
+        let at = |i: usize| [self.mid[i * 2], self.mid[i * 2 + 1]];
+        if self.rs_pos.fract() == 0.0 && pitch <= 1.0 {
+            return at(self.rs_pos as usize);
+        }
+        let (first, count) = dub_dsp::sinc::SincTable::span(self.rs_pos, pitch);
+        let last = self.mid_len as i64 - 1;
+        let mut frames = [[0.0f32; 2]; dub_dsp::sinc::MOST_FRAMES];
+        for (k, frame) in frames[..count].iter_mut().enumerate() {
+            *frame = at((first + k as i64).clamp(0, last) as usize);
+        }
+        dub_dsp::sinc::table().read(&frames[..count], self.rs_pos, pitch)
+    }
 }
 
 impl TimeStretcher for SpliceStretcher {
     fn set_pitch_scale(&mut self, scale: f64) {
         if scale.is_finite() {
-            self.pitch_scale = scale.clamp(MIN_RATIO, MAX_RATIO);
+            self.pitch_scale = scale.clamp(MIN_PITCH, MAX_PITCH);
         }
     }
 
     fn set_time_ratio(&mut self, ratio: f64) {
         if ratio.is_finite() {
-            self.time_ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
+            // The length alone may be far out where the pitch undoes it;
+            // `stretch` bounds the two together.
+            self.time_ratio = ratio.clamp(MIN_RATIO * MIN_PITCH, MAX_RATIO / MIN_PITCH);
         }
     }
 
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> (usize, usize) {
         let in_total = input.len() / 2;
         let out_cap = output.len() / 2;
-        let r = self.pitch_scale.clamp(MIN_RATIO, MAX_RATIO);
+        let r = self.pitch_scale;
+        // How far past its place the pitch control reads. Asked for at every
+        // pitch, so a change of pitch never finds the record short.
+        let (first, count) = dub_dsp::sinc::SincTable::span(0.0, r);
+        #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+        #[allow(clippy::cast_sign_loss)]
+        let ahead = (first + count as i64).max(1) as usize;
         let mut cursor = 0usize;
         let mut produced = 0usize;
 
         while produced < out_cap {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            while self.rs_pos.floor() as usize + 1 >= self.mid_len {
+            while self.rs_pos.floor() as usize + ahead >= self.mid_len {
+                self.compact_mid();
                 if !self.step(input, &mut cursor, in_total) {
                     return (cursor, produced);
                 }
             }
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let i0 = self.rs_pos.floor() as usize;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-            let frac = (self.rs_pos - i0 as f64) as f32;
-            let a0 = i0 * 2;
-            output[produced * 2] = self.mid[a0] + (self.mid[a0 + 2] - self.mid[a0]) * frac;
-            output[produced * 2 + 1] =
-                self.mid[a0 + 1] + (self.mid[a0 + 3] - self.mid[a0 + 1]) * frac;
+            let frame = self.read_mid(r);
+            output[produced * 2] = frame[0];
+            output[produced * 2 + 1] = frame[1];
             produced += 1;
             self.rs_pos += r;
-            self.compact_mid();
         }
         (cursor, produced)
     }

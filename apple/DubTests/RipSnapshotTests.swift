@@ -84,6 +84,18 @@ final class RipSnapshotTests: XCTestCase {
              width: 720, height: 64, named: "recording-clip")
     }
 
+    /// The Mac did not keep up twice: said while the record still turns,
+    /// and it stays until the side is over.
+    func test_prepRipBar_recording_dropouts() {
+        var state = PrepRipBarState(
+            phase: .recording, elapsedSecs: 754, levelPeak: 0.72, levelRms: 0.41,
+            dropoutSecs: [461.2])
+        XCTAssertEqual(state.dropoutText, "DROPOUT 7:41")
+        state.dropoutSecs.append(700)
+        snap(deckBg(PrepRipBar(state: state)),
+             width: 720, height: 64, named: "recording-dropouts")
+    }
+
     func test_prepRipBar_failed() {
         let state = PrepRipBarState(
             phase: .failed,
@@ -134,6 +146,23 @@ final class RipSnapshotTests: XCTestCase {
             playingIndex: 1)
         snap(deckBg(RipReviewPanel(state: state)),
              width: 1200, height: 300, named: "review-3-segments")
+    }
+
+    /// Where sound is missing, by track; a place no file will have is
+    /// not mentioned.
+    func test_ripReviewPanel_dropouts() {
+        var state = RipReviewPanelState(
+            mode: .review,
+            sideDurationSecs: 1361,
+            segments: threeSegments,
+            dropoutSecs: [461.2, 1200])
+        snap(deckBg(RipReviewPanel(state: state)),
+             width: 1200, height: 300, named: "review-dropouts")
+        XCTAssertEqual(state.dropoutNote, "Sound missing at 7:41 (track 2), 20:00 (track 3)")
+        state.segments[2].dropped = true
+        XCTAssertEqual(state.dropoutNote, "Sound missing at 7:41 (track 2)")
+        state.segments[1].dropped = true
+        XCTAssertNil(state.dropoutNote)
     }
 
     func test_ripReviewPanel_encodingOneFailed() {
@@ -229,7 +258,8 @@ final class RipSnapshotTests: XCTestCase {
 
     private func overlayField(
         selected: RipOverlaySelection? = nil,
-        trim: RipTrimUi? = nil
+        trim: RipTrimUi? = nil,
+        dropouts: [Double] = []
     ) -> some View {
         ZStack {
             RipLiveOverviewCanvas(buckets: syntheticBuckets)
@@ -240,6 +270,7 @@ final class RipSnapshotTests: XCTestCase {
                 ],
                 durationSecs: 1361,
                 trim: trim,
+                dropoutSecs: dropouts,
                 initialSelection: selected)
         }
         .frame(height: DubLayout.deckOverviewHeight)
@@ -251,6 +282,12 @@ final class RipSnapshotTests: XCTestCase {
         snap(overlayField(),
              width: 900, height: DubLayout.deckOverviewHeight,
              named: "two-markers")
+    }
+
+    func test_ripSplitOverlay_dropouts() {
+        snap(overlayField(dropouts: [461.2, 1200]),
+             width: 900, height: DubLayout.deckOverviewHeight,
+             named: "dropouts")
     }
 
     func test_ripSplitOverlay_selected() {

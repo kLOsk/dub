@@ -9,6 +9,8 @@ repository.workspace = true
 description = "Audio file decoding and in-memory track buffers. symphonia-based."
 
 [dependencies]
+# How a track is read between its samples (`Track::read_at`).
+dub-dsp = { workspace = true }
 symphonia = { workspace = true }
 thiserror = { workspace = true }
 

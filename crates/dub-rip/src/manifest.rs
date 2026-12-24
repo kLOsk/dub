@@ -109,6 +109,15 @@ pub struct RipManifest {
     /// `serde(default)` — pre-M26b manifests simply have none.
     #[serde(default)]
     pub side_start_frame: Option<u64>,
+    /// Where sound went missing while the side was recorded, as frames of
+    /// the recording: the Mac was too busy to keep up, and what the needle
+    /// played there is not in it. Marked so the DJ can listen to the
+    /// place, or play that track again.
+    ///
+    /// `serde(default)` — a manifest from before 2026-12-24 says nothing
+    /// either way.
+    #[serde(default)]
+    pub dropout_frames: Vec<u64>,
 }
 
 impl RipManifest {
@@ -145,6 +154,7 @@ impl RipManifest {
             split_generation: 1,
             side_end_frame: None,
             side_start_frame: None,
+            dropout_frames: Vec::new(),
         }
     }
 }

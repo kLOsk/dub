@@ -189,3 +189,41 @@ fn non_frame_aligned_stereo_is_invalid_input() {
     let err = encode_flac_24bit(&[0.0; 5], 44_100, 2, unwritable()).unwrap_err();
     assert!(matches!(err, EncodeError::InvalidInput(_)), "got {err:?}");
 }
+
+/// A loud, bright side: noise near full scale under a kick-like swell, the
+/// kind of block the encoder cannot predict. `flacenc` 0.5.1 loses count of
+/// such a block's size (its table of bit counts overflows) and used to keep
+/// a coding several times larger than the plain samples. The first rips of a
+/// loud drum'n'bass side came out at 2–7× their uncompressed size, Dub
+/// skipped the largest blocks on playback, and Apple's decoder refused the
+/// file (2026-12-23).
+#[test]
+fn a_loud_side_is_never_larger_than_its_samples_and_reads_back_whole() {
+    let frames = 48_000 * 4;
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut noise = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 40) as f32 / 8_388_608.0 - 1.0
+    };
+    let mut input = Vec::with_capacity(frames * 2);
+    for n in 0..frames {
+        let swell = (n % 24_000) as f32 / 24_000.0;
+        for _ in 0..2 {
+            input.push(noise() * swell);
+        }
+    }
+
+    assert_round_trip(&input, 48_000, 2, frames);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("loud.flac");
+    encode_flac_24bit(&input, 48_000, 2, &path).expect("encode");
+    let bytes = std::fs::metadata(&path).expect("size").len();
+    let plain = (input.len() * 3) as u64;
+    assert!(
+        bytes <= plain + plain / 50,
+        "{bytes} bytes for {plain} bytes of samples"
+    );
+}

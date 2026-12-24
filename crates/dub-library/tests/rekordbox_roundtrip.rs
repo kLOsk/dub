@@ -127,7 +127,10 @@ fn an_imported_library_exports_with_its_cues_loops_and_grid_intact() {
     // Grid: anchor, tempo and bar phase.
     assert!((t.grid_anchor_secs.unwrap() - 0.100).abs() < 1e-6);
     assert!((t.grid_bpm.unwrap() - 174.5).abs() < 1e-6);
-    assert_eq!(t.grid_bar_phase, 1, "Battito 2 is bar phase 1");
+    assert_eq!(
+        t.grid_bar_phase, 3,
+        "an anchor on beat 2 has the 1 three beats on"
+    );
 
     // Cues: one hot cue on pad 1, one memory cue.
     assert_eq!(t.cues.len(), 2, "cues: {:?}", t.cues);

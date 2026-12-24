@@ -113,6 +113,8 @@ struct RipReviewPanelState: Equatable {
     var segments: [RipSegmentUi]
     /// One dot per segment once a commit has been requested.
     var jobDots: [RipJobDot] = []
+    /// Where sound went missing while the side was recorded.
+    var dropoutSecs: [Double] = []
     /// Footer status line (encode progress / failure summary).
     var overallStatus: String? = nil
     /// M26c recognition: `nil` until a pass has been asked for.
@@ -128,6 +130,21 @@ struct RipReviewPanelState: Equatable {
     var playingIndex: UInt32? = nil
 
     var hasFailedSegment: Bool { jobDots.contains(.failed) }
+
+    /// `Sound missing at 7:41 (track 2)`: which track to listen to, and
+    /// maybe play again. Places in a piece that is left out, or in what
+    /// the trims discard, are in no file and are not mentioned.
+    var dropoutNote: String? {
+        let places = dropoutSecs.compactMap { secs in
+            segments
+                .first { !$0.dropped && secs >= $0.startSecs && secs < $0.endSecs }
+                .map { "\(RipDuration.running(secs)) (track \(position(of: $0)))" }
+        }
+        guard !places.isEmpty else { return nil }
+        let shown = places.prefix(3).joined(separator: ", ")
+        let more = places.count - 3
+        return "Sound missing at \(shown)" + (more > 0 ? " and \(more) more" : "")
+    }
 
     /// The collection's genres, for the genre field's completion.
     var genres: [String] = []
@@ -373,6 +390,16 @@ struct RipReviewPanel: View {
                         state.mode == .failed ? DubColor.stateError : DubColor.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+            }
+            if state.mode == .review, let dropouts = state.dropoutNote {
+                Text(dropouts)
+                    .font(DubFont.micro)
+                    .foregroundStyle(DubColor.stateTentative)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+                    .help(dropouts + ". The Mac was too busy to keep up. "
+                          + "Listen there, and play the track again if you hear it.")
             }
             Spacer(minLength: 0)
             if state.mode != .encoding, state.mode != .done {

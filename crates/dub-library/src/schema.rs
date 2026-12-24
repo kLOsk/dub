@@ -208,6 +208,24 @@ fn read_schema_version(conn: &Connection) -> Result<u32> {
     Ok(v.unwrap_or(0) as u32)
 }
 
+/// The schema version of a file nobody has opened as a library yet:
+/// `None` when it is new. Reads only.
+pub(crate) fn on_disk_version(conn: &Connection) -> Result<Option<u32>> {
+    let has_table: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'schema_version')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| LibraryError::sqlite("on_disk_version", e))?;
+    if has_table {
+        read_schema_version(conn).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 /// Applies one migration inside the given transaction and bumps
 /// `schema_version` at the end.
 fn apply_migration(tx: &Transaction<'_>, migration: &Migration) -> Result<()> {

@@ -58,6 +58,7 @@
 //! atan2 calls/sec/deck — trivial.
 
 use crate::absolute::AbsoluteTracker;
+use crate::wiring::{CodeEdge, Wiring};
 use crate::{Format, PlatterSpeed};
 
 /// Output of one [`Decoder::process`] call. Caller drives deck
@@ -484,6 +485,12 @@ pub struct Decoder {
     /// The carrier's own cycles counted, when the position is that — see
     /// [`Decoder::set_counting`].
     count: Option<CycleCount>,
+    /// How the pair is wired, put right before anything reads it — see
+    /// [`Decoder::set_wiring`].
+    wiring: Wiring,
+    /// Where the position code's bit changes, while that is being
+    /// measured — see [`Decoder::watch_code_edge`].
+    code_edge: Option<CodeEdge>,
 }
 
 /// A counted carrier: its unwrapped phase in turns, and the previous raw
@@ -558,7 +565,34 @@ impl Decoder {
             long_lag: long_lag_for(sample_rate, format.carrier_hz()),
             absolute: None,
             count: None,
+            wiring: Wiring::STRAIGHT,
+            code_edge: None,
         }
+    }
+
+    /// Read the pair as wired like `wiring` says. The filters and trackers
+    /// hold the old pair's history: [`Decoder::reset`] goes with it.
+    /// RT-safe.
+    pub fn set_wiring(&mut self, wiring: Wiring) {
+        self.wiring = wiring;
+    }
+
+    /// How the pair is being read.
+    #[must_use]
+    pub fn wiring(&self) -> Wiring {
+        self.wiring
+    }
+
+    /// Start measuring where the position code's bit changes in the pair
+    /// as it is being read, or stop. RT-safe.
+    pub fn watch_code_edge(&mut self, on: bool) {
+        self.code_edge = on.then(CodeEdge::default);
+    }
+
+    /// The measurement since [`Decoder::watch_code_edge`] started it.
+    #[must_use]
+    pub fn code_edge(&self) -> Option<&CodeEdge> {
+        self.code_edge.as_ref()
     }
 
     /// Report the position as the carrier's own cycles counted, instead of
@@ -857,8 +891,12 @@ impl Decoder {
             // High-passed first: DC / hum / rumble are sample-to-sample
             // correlated and bias the coherent sum's angle toward zero
             // (≈ −0.1 % rate at −30 dB hum) — see [`INPUT_HP_HZ`].
-            let re_raw = self.input_hp[0].process(f64::from(frame[1]));
-            let im_raw = self.input_hp[1].process(f64::from(frame[0]));
+            let (ch1, ch0) = self.wiring.apply(f64::from(frame[1]), f64::from(frame[0]));
+            let re_raw = self.input_hp[0].process(ch1);
+            let im_raw = self.input_hp[1].process(ch0);
+            if let Some(edge) = self.code_edge.as_mut() {
+                edge.on_sample(re_raw, im_raw);
+            }
             // Channel whitening (identity until calibrated) corrects the
             // cartridge ellipse before the phase-difference.
             let re = w[0][0] * re_raw + w[0][1] * im_raw;
@@ -931,7 +969,7 @@ impl Decoder {
             // or hum to filter. Exact while the carrier is there; through
             // silence the count holds.
             if let Some(count) = self.count.as_mut() {
-                let (raw_re, raw_im) = (f64::from(frame[1]), f64::from(frame[0]));
+                let (raw_re, raw_im) = (ch1, ch0);
                 let (prev_re, prev_im) = count.prev;
                 if raw_re * raw_re + raw_im * raw_im >= COUNT_FLOOR_SQ
                     && prev_re * prev_re + prev_im * prev_im >= COUNT_FLOOR_SQ

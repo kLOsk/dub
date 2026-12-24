@@ -782,6 +782,7 @@ dependencies = [
 name = "dub-io"
 version = "1.0.0-alpha.5"
 dependencies = [
+ "dub-dsp",
  "hound",
  "proptest",
  "symphonia",
@@ -867,6 +868,7 @@ name = "dub-stretch"
 version = "1.0.0-alpha.5"
 dependencies = [
  "assert_no_alloc",
+ "dub-dsp",
  "insta",
  "proptest",
  "realfft",

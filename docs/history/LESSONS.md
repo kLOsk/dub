@@ -160,6 +160,15 @@
   phase stepping ±2.4 rad in 512-frame steps every 38 s (a recording
   fault, found 2026-11-22: CURRENT); the filter rings on that and the
   on-centre test drops back to the unfiltered sum, which rides it.
+- **A Serato lock says nothing about which way the record turns.** Side B's
+  code is side A's mirrored (the taps read the other way), so side A through
+  crossed cables locks, at full confidence, as side B turning backward. The
+  first cut of the cable correction trusted a backward lock and left the deck
+  dead for six seconds, until it slipped. Traktor's mirror is neither of its
+  sides, so there a backward lock is proof. Where in the carrier's turn the
+  code's bit changes names the fault (Serato 0.8 of a quarter turn, Traktor
+  3.6, on every take), but a one-side-reversed record and a truly backward one
+  look alike by it.
 - **A mean taken once at session start has to refuse what is not
   steady.** The zero anchor averaged 3.6 s after calibration, and the
   SL 3's input stream steps in phase for half a second, a second after
@@ -249,6 +258,16 @@
   loop, nothing to un-learn. And re-measure a filter stack when the thing
   under it changes: this one was 1,000 lines guarding against a decoder
   that had been fixed.
+
+- **A reconnected turntable is a needle drop, and the drift monitor has to be
+  told** (2026-12-24). The record turns on while the interface is gone. Without
+  `note_remap` even half a second of silence reads as position lost in a
+  scratch, and the track slides after the record. Gaps over 3 s happen to hide
+  it, so a test with one long gap passes without the fix.
+- **An output UID that no longer resolves opens the Mac's own speakers**
+  (2026-12-24). `open_output_audio_unit` falls back to the name, then to the
+  default device. Anything that opens the DJ's interface passes the name too:
+  then it is that interface or an error.
 
 ## BPM / beat grid
 
@@ -1039,6 +1058,21 @@
   stretcher's at the inverse: −5 dB at 12–16 kHz. Ask the stretcher for a
   length and feed it the record at its own speed; at a matching sample rate
   that is no interpolation at all.
+- **A control in front of a buffer acts late, and the lateness stays.** Key
+  lock held the pitch by the speed it *fed* the stretcher, which holds a
+  sixth of a second of record. Every start left the sound up to 48 ms behind
+  the playhead for good, because what was queued had been counted at a speed
+  it was no longer played at. Put the control behind the buffer, and when a
+  rate changes, settle what is still in the buffer at the difference. Steady
+  play and slow fader rides never showed it: test a start from nought.
+- **A straight line between samples is a filter, and not a small one.** It
+  looked harmless because it is exact at 48 kHz and 0 %, the case every test
+  signal used, while nearly every real file is at 44.1. Test a deck with the
+  sample rates people have.
+- **Several changes in one command are one change to the ear.** Each used to
+  start its own fade from the state the last one had just set, which nobody
+  had heard, so only the final one was smooth. The fade starts from what was
+  last rendered, whatever happens before the next sample.
 - **Two bands joined apart cancel where they overlap.** The splice
   stretcher split bass from the rest with a gentle filter, so 80–300 Hz
   was in both, played a few milliseconds apart whenever the halves read
@@ -1281,9 +1315,10 @@
   workflow FSM, honesty gates, a growing green lock line, a pitch coach —
   and Daniel's verdict was "to be honest it sucks … Traktor's phase meter
   is simply the easiest." Cleverer than the standard lost to the standard
-  every time it was tried; the one thing that survived all six of
-  Stillpoint's rounds is the axis (late = above the line), because it
-  was settled on the rig. Do not add motion-nulling, coaching or
+  every time it was tried; the axis is the
+  strips' own: late = below the line, where the late deck's beat line is
+  (turned round 2026-12-23; Stillpoint's late-above ran against the
+  strips). Do not add motion-nulling, coaching or
   role-inference back into the gutter. `PhaseMeter.swift`; the Stillpoint
   sub-spec stays in `docs/investigations/` as history.
 
@@ -1317,6 +1352,20 @@
   agreement, so it is a one-line change while a project is single-author and a
   CLA problem the moment it is not. Dub moved to MIT / Apache-2.0 while that
   window was open; if it ever needs moving again, the same clock applies.
+
+## Memory
+
+- **Passing every reference through a queue fills the queue.** The audio
+  thread may not free a track, so each reference it was done with went to a
+  32-place trash the main thread emptied on the next load. A start or a stop
+  is done with one too, though the track plays on; after 32 the rest were
+  forgotten on purpose and the track could never be freed. Drop in place what
+  cannot be the last reference, and empty the queue from something that runs
+  all the time.
+- **An encoder's output is not saved until it has been read back.** `flacenc`
+  wrote loud sides damaged and reported success, and the recording was
+  deleted on the strength of that. `dub-encode` now decodes every file and
+  compares every sample before anyone may throw the original away.
 
 ## Process
 

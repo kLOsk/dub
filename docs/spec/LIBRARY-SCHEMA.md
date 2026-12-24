@@ -912,6 +912,26 @@ reproduce), but for our use case — library-internal dedupe — the
 fingerprint generator's **self-consistency** is what matters, and
 that is preserved.
 
+## Copies
+
+`dub-library/src/backup.rs` (2026-12-24). A copy is a whole library file,
+made by SQLite's `VACUUM INTO` over its own connection, so it holds what is
+still in the write-ahead log and can be opened like any other. `{why}` says
+when it was made, and each kind keeps its newest few:
+
+| `{why}` | When | Kept |
+|---|---|---|
+| `daily` | the first use of a day, while no deck plays | 5 |
+| `before-upgrade` | before a newer Dub migrates the file | 2 |
+| `before-remove` | before missing tracks are removed; no copy, no removal | 3 |
+| `before-restore` | before a copy replaces the library | 2 |
+
+A library with no tracks is never copied, so it cannot push a full one out.
+Going back (Preferences ▸ Library, or the dialog when the library will not
+open) refuses a file that is no library or comes from a newer Dub. A library
+too damaged to copy is kept beside the copies as `… damaged.sqlite` and never
+pruned.
+
 ## File system locations
 
 | What | Where |
@@ -919,6 +939,7 @@ that is preserved.
 | Library database | `~/Library/Application Support/Dub/library.sqlite` |
 | WAL companion | `~/Library/Application Support/Dub/library.sqlite-wal` |
 | SHM companion | `~/Library/Application Support/Dub/library.sqlite-shm` |
+| Copies | `~/Library/Application Support/Dub/Backups/library {date} {time} {why}.sqlite` — see "Copies" below |
 | Waveform sidecars (M10.5j → M11a) | `~/Library/Caches/Dub/waveforms/{fingerprint_hex}.wf` |
 | Per-session log | `~/Library/Logs/Dub/session.log` (per PRD §2.2.7) |
 | Rip sessions (M26a + M26b, shipped) | `~/Music/Dub/Rips/{YYYYMMDD-HHMMSS}/` — see "Rip session artifacts" below |

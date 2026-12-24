@@ -82,6 +82,8 @@ pub(crate) struct CaptureShared {
     /// one poll is one a DJ watching the record will miss.
     pub(crate) clipped_at_frames: AtomicU64,
     pub(crate) stop_reason: AtomicU8,
+    /// Where sound went missing, in recorded frames — see [`LossMarks`].
+    pub(crate) dropouts: Mutex<Vec<u64>>,
     pub(crate) envelope: Mutex<Vec<PeakChunk>>,
     pub(crate) failure: Mutex<Option<String>>,
 }
@@ -96,6 +98,7 @@ impl CaptureShared {
             window_rms_bits: AtomicU32::new(0),
             clipped_at_frames: AtomicU64::new(u64::MAX),
             stop_reason: AtomicU8::new(REASON_NONE),
+            dropouts: Mutex::new(Vec::new()),
             envelope: Mutex::new(Vec::new()),
             failure: Mutex::new(None),
         }
@@ -106,6 +109,12 @@ impl CaptureShared {
     /// take the session down with it — the data is still valid.
     pub(crate) fn envelope_guard(&self) -> MutexGuard<'_, Vec<PeakChunk>> {
         self.envelope
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn dropouts_guard(&self) -> MutexGuard<'_, Vec<u64>> {
+        self.dropouts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -129,6 +138,54 @@ pub(crate) struct CaptureConfig {
     pub(crate) max_frames: u64,
     pub(crate) poll_interval: Duration,
     pub(crate) auto: crate::AutoCapture,
+    /// Frames lost on the way here, counted by the audio threads.
+    pub(crate) lost: Arc<AtomicU64>,
+}
+
+/// Losses this close together are one dropout to the ear, and usually one
+/// cause: a stall shows as silence put in and, a moment later, as the
+/// backlog skipped.
+const ONE_DROPOUT_SECS: f64 = 0.25;
+
+/// Turns the audio threads' running count of lost frames into places in
+/// the recording. The count moves within a poll of the loss, so a mark
+/// sits at most a few hundredths of a second off.
+struct LossMarks {
+    seen: u64,
+    last: Option<u64>,
+    apart: u64,
+}
+
+impl LossMarks {
+    fn new(sample_rate: u32) -> Self {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let apart = (ONE_DROPOUT_SECS * f64::from(sample_rate)) as u64;
+        Self {
+            seen: 0,
+            last: None,
+            apart,
+        }
+    }
+
+    /// `at` is where the recording had got to before this poll, or `None`
+    /// while nothing is being recorded: a loss then is nobody's.
+    fn poll(&mut self, count: u64, at: Option<u64>, dropouts: &Mutex<Vec<u64>>) {
+        if count == self.seen {
+            return;
+        }
+        self.seen = count;
+        let Some(at) = at else {
+            return;
+        };
+        let new = self.last.is_none_or(|last| at > last + self.apart);
+        self.last = Some(at);
+        if new {
+            dropouts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(at);
+        }
+    }
 }
 
 /// Ring of the last `capacity` samples seen while armed, so a trigger
@@ -313,6 +370,8 @@ fn run(rx: &mut HeapCons<f32>, shared: &CaptureShared, cfg: &CaptureConfig) {
         .silence_stop_secs
         .map(|secs| SilenceGate::new(cfg.sample_rate, secs, cfg.auto.silence_drop_db));
 
+    let mut losses = LossMarks::new(cfg.sample_rate);
+
     let reason = loop {
         match shared.command.swap(CMD_NONE, Ordering::AcqRel) {
             CMD_STOP => break REASON_MANUAL,
@@ -330,6 +389,11 @@ fn run(rx: &mut HeapCons<f32>, shared: &CaptureShared, cfg: &CaptureConfig) {
         }
 
         let mut recording = shared.state.load(Ordering::Acquire) == STATE_RECORDING;
+        losses.poll(
+            cfg.lost.load(Ordering::Relaxed),
+            recording.then(|| shared.recorded_frames.load(Ordering::Acquire)),
+            &shared.dropouts,
+        );
         let n = rx.pop_slice(&mut scratch);
 
         // Needle drop: the first block over the threshold starts the

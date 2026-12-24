@@ -50,6 +50,7 @@ import AppKit
 import os
 import DubCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One column, as the table needs it.
 struct LibraryTableColumnSpec: Equatable {
@@ -105,6 +106,65 @@ enum LibraryCrateReorder {
         let parts = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
         guard parts.first == sentinel else { return nil }
         return Array(parts.dropFirst())
+    }
+}
+
+/// What a file drop on the library means. A library row drags as the URL of
+/// its own file, so that a deck, a sample pad and a crate can take it as
+/// they take one from Finder; let go over the library it looked like a file
+/// to import, and Dub scanned a track it already had (Daniel, 2026-12-23).
+enum LibraryDrop: Equatable {
+    /// Files from outside Dub.
+    case importFiles
+    /// Rows of the open crate, let go past the last one.
+    case moveToEnd([String])
+    /// A library row let go on the library: a drag thought better of.
+    case nothing
+
+    /// On every row drag, beside the file URL.
+    static let rowType = NSPasteboard.PasteboardType("com.dub.library-row")
+
+    /// Read off the drag's pasteboard rather than the drop's item
+    /// providers: the types are private to Dub and undeclared, and the
+    /// pasteboard answers by name. `manualOrder` is the open crate's list,
+    /// the one place a row can be let go to move it.
+    static func of(_ pasteboard: NSPasteboard, manualOrder: Bool) -> LibraryDrop {
+        guard pasteboard.availableType(from: [rowType]) != nil else { return .importFiles }
+        if manualOrder,
+           let data = pasteboard.data(forType: LibraryCrateReorder.pasteboardType),
+           let ids = LibraryCrateReorder.ids(from: data), !ids.isEmpty
+        {
+            return .moveToEnd(ids)
+        }
+        return .nothing
+    }
+}
+
+/// Takes a file drop on the library, and turns away one that would do
+/// nothing before it is let go, so the pointer never offers it.
+struct LibraryDropDelegate: DropDelegate {
+    let manualOrder: () -> Bool
+    let onImport: ([NSItemProvider]) -> Bool
+    var onMoveToEnd: ([String]) -> Void = { _ in }
+
+    private var drop: LibraryDrop {
+        LibraryDrop.of(NSPasteboard(name: .drag), manualOrder: manualOrder())
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [.fileURL]) && drop != .nothing
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        switch drop {
+        case .nothing:
+            return false
+        case .moveToEnd(let ids):
+            onMoveToEnd(ids)
+            return true
+        case .importFiles:
+            return onImport(info.itemProviders(for: [.fileURL]))
+        }
     }
 }
 
@@ -469,6 +529,7 @@ struct LibraryTable: NSViewRepresentable {
             else { return nil }
             let item = NSPasteboardItem()
             item.setString(url.absoluteString, forType: .fileURL)
+            item.setString(parent.tracks[row].id, forType: LibraryDrop.rowType)
             if parent.callbacks.crateReorderEnabled() {
                 let ids = MainActor.assumeIsolated { self.draggedIds(primaryRow: row) }
                 item.setData(

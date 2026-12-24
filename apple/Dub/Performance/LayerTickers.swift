@@ -84,7 +84,7 @@ final class PlayheadHostView: NSView {
     /// Same cadence the `TimelineView` had: on a four-minute track
     /// the bracket moves < 0.4 px a tick, and on a side less. The
     /// tick is free now, but a faster one would buy nothing visible.
-    private static let interval: TimeInterval = 0.25
+    static let interval: TimeInterval = 0.25
 
     private let marker = CALayer()
     private let halo = CALayer()
@@ -207,6 +207,116 @@ final class PlayheadHostView: NSView {
             "frame": NSNull(), "path": NSNull(),
         ]
         for l in [marker, halo, core, chevronA, chevronB] { l.actions = none }
+    }
+}
+
+// MARK: - Played
+
+/// The part of the overview behind the playhead, sunk toward the strip's
+/// ground, so how far the track has run reads as how much is still lit
+/// (Daniel, 2026-12-23: the playhead line alone was hard to find). Under
+/// the hot cues and the playhead, over the bars: a cue already passed is
+/// still one to jump back to. A layer that is resized, as the playhead is
+/// one that is moved.
+struct PlayedShade: NSViewRepresentable {
+    let orientation: WaveformOrientation
+    /// As `PlayheadLayer.fraction`.
+    let fraction: () -> Double?
+    var dragFraction: Double? = nil
+
+    func makeNSView(context: Context) -> PlayedShadeView {
+        let v = PlayedShadeView()
+        configure(v)
+        return v
+    }
+
+    func updateNSView(_ v: PlayedShadeView, context: Context) {
+        configure(v)
+    }
+
+    private func configure(_ v: PlayedShadeView) {
+        v.orientation = orientation
+        v.fraction = fraction
+        v.dragFraction = dragFraction
+        v.refresh()
+    }
+}
+
+final class PlayedShadeView: NSView {
+    var orientation: WaveformOrientation = .horizontal
+    var fraction: () -> Double? = { nil }
+    var dragFraction: Double?
+
+    /// How far a played bar sinks: plainly spent, its shape still readable
+    /// for a jump back.
+    static let depth: CGFloat = 0.68
+
+    /// The playhead's own cadence, so the two move together.
+    private static let interval = PlayheadHostView.interval
+
+    private let shade = CALayer()
+    private var timer: Timer?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        shade.backgroundColor = NSColor(DubColor.surface1).withAlphaComponent(Self.depth).cgColor
+        shade.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "hidden": NSNull()]
+        shade.isHidden = true
+        layer?.addSublayer(shade)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unused") }
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// What is shaded with the playhead at `fraction`: from the strip's end
+    /// up to the line, on the grid the bars and the playhead share.
+    static func shaded(_ fraction: Double, in size: CGSize, _ orientation: WaveformOrientation) -> CGRect {
+        let pad = OverviewLayout.endPadding
+        let f = CGFloat(max(0, min(1, fraction)))
+        switch orientation {
+        case .vertical:
+            return CGRect(x: 0, y: 0, width: size.width, height: pad + max(0, size.height - 2 * pad) * f)
+        case .horizontal:
+            return CGRect(x: 0, y: 0, width: pad + max(0, size.width - 2 * pad) * f, height: size.height)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        timer?.invalidate()
+        timer = nil
+        guard window != nil else { return }
+        let t = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        refresh()
+    }
+
+    override func layout() {
+        super.layout()
+        refresh()
+    }
+
+    func refresh() {
+        let f = dragFraction ?? fraction()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        // At the very start nothing has been played: no sliver at the edge.
+        guard let f, f > 0 else {
+            shade.isHidden = true
+            return
+        }
+        shade.isHidden = false
+        shade.frame = Self.shaded(f, in: bounds.size, orientation)
     }
 }
 

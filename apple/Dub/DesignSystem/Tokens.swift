@@ -823,6 +823,14 @@ enum DubLayout {
     /// *over* the column. The column insets its outer padding by this
     /// much, or the tab prints straight through the section headings.
     static let deckSignalTabWidth: CGFloat = 18
+    static let deckSignalTabHeight: CGFloat = 96
+    /// Down from the pane's top: beside the artist and title, clear of the
+    /// overview under them. Centred, the tab stood right against the
+    /// jump-to-start button, one press from the other (Daniel, 2026-12-23).
+    static let deckSignalTabTop: CGFloat = 56
+    /// The same on a DUB FX deck: against the rack's ear, below the title
+    /// and the signal path, which start further out than a column's text.
+    static let fxSignalTabTop: CGFloat = 100
 
     /// The signal panel's open width. A token because the drawer
     /// animates *to* it — the panel's frame and the tab's position are

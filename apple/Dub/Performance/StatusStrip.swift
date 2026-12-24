@@ -59,6 +59,10 @@ struct StatusStripState: Equatable {
     /// waits on the answer, and the strip says so rather than IDLE.
     var awaitingMicrophone: Bool = false
 
+    /// The interface that went while the decks wait for it
+    /// (`InterfaceWatch.swift`): no green lamp over dead audio.
+    var interfaceLost: String? = nil
+
     /// Sample rate formatted as "48.0 kHz" or `nil` if `0` (engine
     /// not running yet).
     var sampleRateText: String? {
@@ -333,6 +337,16 @@ struct StatusStrip: View {
                     .tracking(0.6)
                     .foregroundStyle(DubColor.textSecondary)
             }
+        } else if let device = state.interfaceLost {
+            HStack(spacing: DubSpacing.sm) {
+                Circle()
+                    .fill(DubColor.stateError)
+                    .frame(width: 6, height: 6)
+                Text("\(device.uppercased()) IS GONE")
+                    .font(DubFont.caps)
+                    .tracking(0.6)
+                    .foregroundStyle(DubColor.stateError)
+            }
         } else if state.isRunning {
             HStack(spacing: DubSpacing.sm) {
                 Circle()
@@ -434,6 +448,7 @@ struct StatusStripContainer: View {
     var onToggleMap: (() -> Void)? = nil
     var connecting: String? = nil
     var awaitingMicrophone: Bool = false
+    var interfaceLost: String? = nil
     var showsMap: Bool = true
     let openPreferences: () -> Void
     let openAbout: () -> Void
@@ -462,7 +477,8 @@ struct StatusStripContainer: View {
                 mapMode: mapMode,
                 showsMap: showsMap,
                 connecting: connecting,
-                awaitingMicrophone: awaitingMicrophone),
+                awaitingMicrophone: awaitingMicrophone,
+                interfaceLost: interfaceLost),
             openPreferences: openPreferences,
             openAbout: openAbout,
             onSelectMode: onSelectMode,

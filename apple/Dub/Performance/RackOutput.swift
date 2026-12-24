@@ -62,6 +62,13 @@ struct RackOutputState: Equatable {
         }
     }
 
+    /// The siren's level on each deck it lands on. On A + B it leaves on
+    /// two mixer channels at once, and with both faders up the same siren
+    /// adds to itself, 6 dB hotter than it is levelled to (too loud,
+    /// Daniel, 2026-12-23). Dub cannot see the faders, so it meets them
+    /// halfway: 3 dB down on each.
+    var sirenLevel: Double { decks.count > 1 ? 0.708 : 1 }
+
     /// The deck whose state a rack shows when it can only show one —
     /// the siren's unit and knob. `A+B` shows A's; the writes go to both.
     var primary: DeckSide { decks[0] }

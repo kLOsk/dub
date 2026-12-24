@@ -1009,7 +1009,11 @@ final class WaveformAppModel: ObservableObject {
     }
     /// Same for the siren. Persisted under `dub.sirenOutput`.
     @Published var sirenOutput: RackOutput {
-        didSet { UserDefaults.standard.set(sirenOutput.rawValue, forKey: Self.kSirenOutput) }
+        didSet {
+            UserDefaults.standard.set(sirenOutput.rawValue, forKey: Self.kSirenOutput)
+            // The level per deck goes with the output (`sirenLevel`).
+            syncSiren()
+        }
     }
 
     /// The siren box's DUB knob, 0…1 — one knob for the one box, written
@@ -1115,7 +1119,7 @@ final class WaveformAppModel: ObservableObject {
     @Published var sirenEnabled: Bool {
         didSet {
             UserDefaults.standard.set(sirenEnabled, forKey: Self.kSirenEnabled)
-            if !sirenEnabled { disengageAllSiren() }
+            if sirenEnabled { syncSiren() } else { disengageAllSiren() }
         }
     }
 
@@ -2150,6 +2154,9 @@ final class WaveformAppModel: ObservableObject {
         // still opening the interface, `stopEngine` waits for it and then
         // stops what it opened.
         engineStarts.cancel()
+        openInterface = nil
+        interfaceLost = nil
+        stallWatch = AudioStallWatch()
         engine.stopEngine()
         isRunning = false
         twoDeckMode = false
@@ -2275,12 +2282,15 @@ final class WaveformAppModel: ObservableObject {
     private func reevaluateModeForDeviceChange() {
         let token = deviceChangeToken
         let engine = self.engine
+        deviceProbesInFlight += 1
         deviceQueue.async {
             let all = engine.listOutputDevices()
             let hasInterface = engine.hasExternalAudioInterface()
             Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.deviceProbesInFlight -= 1
                 // A newer change is pending: its own probe applies.
-                guard let self, token == self.deviceChangeToken else { return }
+                guard token == self.deviceChangeToken else { return }
                 self.applyDeviceChange(all: all, hasInterface: hasInterface)
             }
         }
@@ -2308,9 +2318,122 @@ final class WaveformAppModel: ObservableObject {
             modeOverride = nil
         }
 
+        if engineMode == .timecode, isRunning, !isInternalMixer, let open = openInterface {
+            let decksInUse = [deckA, deckB].contains { $0.hasTrack || $0.isThru }
+            switch InterfaceMove.next(
+                open: open, lost: interfaceLost != nil, decksInUse: decksInUse,
+                present: performanceDevices.map { OpenInterface(uid: $0.uid, name: $0.name) })
+            {
+            case .hold:
+                holdDecks()
+                return
+            case .reconnect(let next):
+                holdDecks()
+                reconnectInterface(next)
+                return
+            case .carryOn, .leave:
+                break
+            }
+        }
+
         let desired = detectEngineMode(hasInterface: hasInterface)
         guard desired != engineMode else { return }
         engineMode = desired
+        applyConfig()
+    }
+
+    // MARK: An interface that goes mid-set (InterfaceWatch.swift, FFI 100)
+
+    /// The interface Performance opened; `nil` in every other session.
+    private var openInterface: OpenInterface?
+    /// Its name while it is gone and the decks wait for one.
+    @Published private(set) var interfaceLost: String?
+    private var stallWatch = AudioStallWatch()
+    private var interfaceAskedAt: TimeInterval = 0
+    private var deviceProbesInFlight = 0
+
+    /// Keep everything as it stands. The engine still counts as running:
+    /// it has only no one to play to.
+    private func holdDecks() {
+        guard interfaceLost == nil, let open = openInterface else { return }
+        interfaceLost = open.name
+        dubLog.error("interface lost: \(open.name, privacy: .public); the decks are held")
+    }
+
+    /// Twice a second from the poll: is the audio alive, and while it is
+    /// not, look for an interface again. macOS says when one arrives, but
+    /// one that is listed and will not open yet has to be asked again.
+    private func watchInterface() {
+        guard engineMode == .timecode, openInterface != nil, !engineStarts.inFlight,
+              deviceProbesInFlight == 0
+        else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - interfaceAskedAt >= (interfaceLost == nil ? 0.5 : 2) else { return }
+        interfaceAskedAt = now
+        if interfaceLost == nil {
+            guard stallWatch.stalled(engine.audioHeartbeat(), now: now) else { return }
+            holdDecks()
+        }
+        reevaluateModeForDeviceChange()
+    }
+
+    private func reconnectInterface(_ next: OpenInterface) {
+        guard !engineStarts.inFlight,
+              let device = performanceDevices.first(where: { $0.uid == next.uid })
+        else { return }
+        applySavedRouting(for: device)
+        let routing = engine.performanceRoutingFor(deviceName: device.name)
+        // The engine was built for as many decks as its interface had. A
+        // spare with another number is a new session, decks and all.
+        guard routing.twoDeck == twoDeckMode else {
+            applyConfig()
+            return
+        }
+        startOnDeviceQueue(device: device.name, { engine in
+            try engine.reconnectPerformance(
+                deviceName: device.name,
+                channelsA: routing.deckAInput,
+                channelsB: routing.twoDeck ? routing.deckBInput : [],
+                outputDeviceUid: device.uid)
+        }, commit: { [weak self] result in
+            self?.commitReconnect(result, on: next, routing: routing)
+        })
+    }
+
+    private func commitReconnect(
+        _ result: Result<Void, Error>, on next: OpenInterface, routing: PerformanceRouting
+    ) {
+        stallWatch = AudioStallWatch()
+        interfaceAskedAt = ProcessInfo.processInfo.systemUptime
+        switch result {
+        case .success:
+            let spare = next.name != openInterface?.name
+            openInterface = next
+            interfaceLost = nil
+            selectedInputUID = next.uid
+            showChannels(of: routing)
+            dubLog.notice("interface back: \(next.name, privacy: .public)")
+            // Another interface has its own level and channel balance.
+            if spare {
+                for (idx, deck) in [deckA, deckB].enumerated() where deck.controlMode == 1 {
+                    try? engine.calibrateDeck(deckIdx: UInt64(idx))
+                }
+            }
+        case .failure(EngineError.NotRunning):
+            // The engine did not come back from the dead connection. A
+            // fresh one is empty, and the next best thing.
+            dubLog.error("interface reconnect lost the engine; starting again")
+            applyConfig()
+        case .failure(let error):
+            // Held still; `watchInterface` tries again.
+            dubLog.error("interface reconnect failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// The way out of the wait: on without an interface.
+    func leaveLostInterface() {
+        guard interfaceLost != nil else { return }
+        engineMode = .prep
         applyConfig()
     }
 
@@ -2414,7 +2537,13 @@ final class WaveformAppModel: ObservableObject {
         }, commit: { [weak self] result in
             guard let self else { return }
             self.commitTimecodeStart(result, routing: routing)
-            if case .success = result { self.pointAtAudioIfUnrouted(inputDevice) }
+            if case .success = result {
+                // Not the DEV live-input session: it has no decks to keep.
+                if !useThru {
+                    self.openInterface = OpenInterface(uid: inputDevice.uid, name: inputDevice.name)
+                }
+                self.pointAtAudioIfUnrouted(inputDevice)
+            }
         })
     }
 
@@ -2497,12 +2626,7 @@ final class WaveformAppModel: ObservableObject {
         switch result {
         case .success:
             twoDeckMode = routing.twoDeck
-            // Mirror the resolved channels into the text fields so the
-            // DEV Preferences surface shows what the registry picked.
-            channelsAText = routing.deckAInput.map(String.init).joined(separator: ",")
-            channelsBText = routing.twoDeck
-                ? routing.deckBInput.map(String.init).joined(separator: ",")
-                : ""
+            showChannels(of: routing)
             isRunning = true
             masterDeck = stickyMaster
             if isRunning { startPolling() }
@@ -2516,6 +2640,15 @@ final class WaveformAppModel: ObservableObject {
         case .failure(let error):
             surfaceError("Unexpected error: \(error.localizedDescription)")
         }
+    }
+
+    /// Mirror the resolved channels into the text fields so the DEV
+    /// Preferences surface shows what the registry picked.
+    private func showChannels(of routing: PerformanceRouting) {
+        channelsAText = routing.deckAInput.map(String.init).joined(separator: ",")
+        channelsBText = routing.twoDeck
+            ? routing.deckBInput.map(String.init).joined(separator: ",")
+            : ""
     }
 
     /// M26a — flip the model's live-engine mirrors after the rip
@@ -2647,6 +2780,8 @@ final class WaveformAppModel: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         let dt = playedTalliedAt.map { now - $0 } ?? 0
         playedTalliedAt = now
+        // The decks stand as they were when it went, still "playing".
+        guard interfaceLost == nil else { return }
         for (side, deck) in [(DeckSide.a, deckA), (.b, deckB)] {
             // Performance only: in Prep a track is being prepared, not
             // played out, however long it runs.
@@ -2689,6 +2824,7 @@ final class WaveformAppModel: ObservableObject {
         if newA != deckA { deckA = newA }
         if newB != deckB { deckB = newB }
         tallyPlayed()
+        watchInterface()
         watchInterfaceRate()
         syncFxEcho()
         recomputeMaster()
@@ -2786,7 +2922,7 @@ final class WaveformAppModel: ObservableObject {
                 settled=\(t.pitchSettled, privacy: .public) \
                 cls=\(t.sourceClass, privacy: .public) \
                 calibrated=\(t.calibrated, privacy: .public) calibrating=\(t.calibrating, privacy: .public) \
-                weak=\(t.weakChannel, privacy: .public) \
+                weak=\(t.weakChannel, privacy: .public) wiring=\(t.wiring, privacy: .public) \
                 cal#\(t.calibrationSeq, privacy: .public) whitening=\(wStr, privacy: .public)
                 """)
             lastDiag[idx] = (t.lockState, t.calibrationSeq, t.absLocked)
@@ -3586,7 +3722,9 @@ final class WaveformAppModel: ObservableObject {
     /// call repeatedly; the FFI handle is idempotent on re-open.
     /// Called once from `MainView.onAppear`.
     func openLibraryIfNeeded() {
-        guard !libraryModel.libraryIsOpen else { return }
+        // The test runner hosts the whole app, and this is the DJ's own
+        // library: a test run scanned and copied it (2026-12-24).
+        guard !libraryModel.libraryIsOpen, !QuitGuard.underTest else { return }
         do {
             try library.openDefault()
             libraryModel.libraryIsOpen = true
@@ -3608,6 +3746,8 @@ final class WaveformAppModel: ObservableObject {
             scanEnabledSources()
         } catch {
             surfaceError("Failed to open library: \(error.localizedDescription)")
+            // After this turn: a dialog here would hold up the launch.
+            Task { @MainActor in self.offerRestore(after: error) }
         }
     }
 
@@ -3936,7 +4076,13 @@ final class WaveformAppModel: ObservableObject {
             // Initial fast pass while the user is staring at
             // the browser, then a slow steady-state cadence.
             try? await Task.sleep(nanoseconds: 1_500_000_000)
+            var copyAskedAt: Date?
             while !Task.isCancelled {
+                // Hourly, for a Dub that stays open for days.
+                if copyAskedAt.map({ Date().timeIntervalSince($0) >= 3_600 }) ?? true {
+                    copyAskedAt = Date()
+                    await self?.backUpLibraryDaily()
+                }
                 let processed = await self?.scanMissingFilesBatch(batchSize: 100) ?? 0
                 let nextDelayNs: UInt64 = processed == 0
                     ? 5 * 60 * 1_000_000_000   // nothing to do → 5 min nap
@@ -6957,12 +7103,11 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    /// Push the persisted DUB knob and snare into a freshly started engine,
-    /// whose sirens come up dry and playing Fat. Called wherever the sampler
-    /// is re-synced for the same reason.
+    /// Push the persisted DUB knob, level and snare into a freshly started
+    /// engine, whose sirens come up dry, at full level and playing Fat.
+    /// Called wherever the sampler is re-synced for the same reason.
     private func syncSiren() {
         syncSirenSnare()
-        guard sirenDub > 0 else { return }
         for side in [DeckSide.a, .b] {
             setSirenDub(side, sirenDub)
         }
@@ -7010,7 +7155,7 @@ final class WaveformAppModel: ObservableObject {
         try? engine.setSirenDubMacro(
             deckIdx: side.ffiDeckIdx,
             macroValue: Float(value),
-            volume: Float(deck.sirenVolume))
+            volume: Float(deck.sirenVolume * sirenOutputState.sirenLevel))
     }
 
     // ── Expert siren controls ───────────────────────────────────────────────
@@ -7033,7 +7178,7 @@ final class WaveformAppModel: ObservableObject {
             delayMs: Float(d.sirenDelayMs),
             feedback: Float(d.sirenFeedback),
             mix: Float(d.sirenMix),
-            volume: Float(d.sirenVolume),
+            volume: Float(d.sirenVolume * sirenOutputState.sirenLevel),
             filter: Float(d.sirenFilter),
             echoCut: echoCut)
     }

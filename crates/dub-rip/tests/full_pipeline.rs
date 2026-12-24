@@ -637,6 +637,64 @@ fn auto_start_fires_on_the_needle_drop_and_keeps_the_pre_roll() {
     );
 }
 
+/// What the Mac did not keep up with is marked where it happened, kept
+/// with the session, and still there when the session is opened again. A
+/// loss before the recording runs is nobody's.
+#[test]
+fn sound_that_went_missing_is_marked_where_it_did() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let session_dir = dir.path().join("s");
+    let mut cfg = RipConfig::new(SR, session_dir.clone());
+    cfg.poll_interval = Duration::from_millis(1);
+    let mut session = RipSession::new(cfg).unwrap();
+    let ring = HeapRb::<f32>::new(1 << 20);
+    let (mut tx, rx) = ring.split();
+    let lost = Arc::new(AtomicU64::new(7));
+    session.arm_counting(rx, Arc::clone(&lost)).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    start_recording(&mut session);
+
+    let second = vec![0.25_f32; SR as usize * 2];
+    let mut frames = 0;
+    let mut play = |secs: u64, session: &RipSession| {
+        for _ in 0..secs {
+            let mut pushed = 0;
+            while pushed < second.len() {
+                pushed += tx.push_slice(&second[pushed..]);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            frames += u64::from(SR);
+        }
+        while session.status().recorded_frames < frames {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let lose = |n: u64| {
+        lost.fetch_add(n, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    play(1, &session);
+    assert_eq!(session.status().dropout_frames, Vec::<u64>::new());
+    // Silence put in, then the backlog skipped: one dropout to the ear.
+    lose(256);
+    lose(512);
+    play(2, &session);
+    lose(64);
+    play(1, &session);
+    session.stop().unwrap();
+    let status = session.wait_stopped(Duration::from_secs(10)).unwrap();
+
+    let marks = vec![u64::from(SR), 3 * u64::from(SR)];
+    assert_eq!(status.dropout_frames, marks);
+    assert_eq!(session.manifest().dropout_frames, marks);
+    drop(session);
+    let again = RipSession::from_session_dir(session_dir).unwrap();
+    assert_eq!(again.status().dropout_frames, marks);
+}
+
 #[test]
 fn silence_auto_stop_fires_in_the_run_out_but_not_between_tracks() {
     use dub_rip::AutoCapture;

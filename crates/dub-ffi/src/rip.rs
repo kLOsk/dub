@@ -178,6 +178,10 @@ pub struct RipSessionStatus {
     /// never has. The UI latches its clip warning off this instead of
     /// off one poll's peak, which flickers.
     pub clipped_secs_ago: Option<f64>,
+    /// Where sound went missing because the Mac did not keep up, in
+    /// seconds of the recording. Empty is what every side should be.
+    /// Those places are worth a listen, or the track another play.
+    pub dropout_secs: Vec<f64>,
     /// Failure message when `phase == Failed`.
     pub error: Option<String>,
     /// Where the side starts, in seconds. The lead-in groove before
@@ -333,6 +337,7 @@ struct CommitJob {
     elapsed_secs: f64,
     stop_reason: RipStopReason,
     side_secs: (f64, f64),
+    dropout_secs: Vec<f64>,
     segments: Vec<RipSegment>,
 }
 
@@ -941,7 +946,13 @@ impl DubEngine {
             // state lock. Kept as a defensive error, never a panic.
             return Err(RipFfiError::NotCapturing);
         };
-        session.arm(record_rx).map_err(map_rip_error)?;
+        let lost = running
+            .input
+            .as_ref()
+            .map_or_else(Arc::default, dub_audio::AudioInput::lost_frames);
+        session
+            .arm_counting(record_rx, lost)
+            .map_err(map_rip_error)?;
 
         Ok(Arc::new(DubRipSession::from_parts(
             session,
@@ -1078,6 +1089,13 @@ impl DubRipSession {
     fn side_bounds(&self) -> (f64, f64) {
         side_secs_of(lock_mutex(&self.session).manifest(), self.sample_rate)
     }
+}
+
+fn dropout_secs_of(frames: &[u64], sample_rate: u32) -> Vec<f64> {
+    frames
+        .iter()
+        .map(|&at| frames_to_secs(at, sample_rate))
+        .collect()
 }
 
 fn side_secs_of(manifest: &dub_rip::RipManifest, sample_rate: u32) -> (f64, f64) {
@@ -1267,6 +1285,7 @@ impl DubRipSession {
                 level_peak: 0.0,
                 level_rms: 0.0,
                 clipped_secs_ago: None,
+                dropout_secs: Vec::new(),
                 error: None,
                 side_start_secs: 0.0,
                 side_end_secs: 0.0,
@@ -1292,10 +1311,20 @@ impl DubRipSession {
                     job.recorded_frames,
                     job.error.clone(),
                     job.side_secs,
+                    job.dropout_secs.clone(),
                 )
             })
         };
-        if let Some((phase, stop_reason, elapsed_secs, recorded_frames, error, side)) = commit {
+        if let Some((
+            phase,
+            stop_reason,
+            elapsed_secs,
+            recorded_frames,
+            error,
+            side,
+            dropout_secs,
+        )) = commit
+        {
             let (side_start_secs, side_end_secs) = side;
             return RipSessionStatus {
                 phase,
@@ -1305,6 +1334,7 @@ impl DubRipSession {
                 level_peak: 0.0,
                 level_rms: 0.0,
                 clipped_secs_ago: None,
+                dropout_secs,
                 error,
                 side_start_secs,
                 side_end_secs,
@@ -1330,6 +1360,7 @@ impl DubRipSession {
             clipped_secs_ago: s
                 .clipped_frames_ago
                 .map(|f| frames_to_secs(f, self.sample_rate)),
+            dropout_secs: dropout_secs_of(&s.dropout_frames, self.sample_rate),
             error: s.failure,
             side_start_secs,
             side_end_secs,
@@ -1805,7 +1836,15 @@ impl DubRipSession {
         self.guard_not_cancelled()?;
         self.sync_if_terminal();
 
-        let (recorded_frames, elapsed_secs, stop_reason, segment_count, side_secs, segments) = {
+        let (
+            recorded_frames,
+            elapsed_secs,
+            stop_reason,
+            segment_count,
+            side_secs,
+            segments,
+            dropout_secs,
+        ) = {
             let session = lock_mutex(&self.session);
             let status = session.status();
             let RipState::Stopped(reason) = status.state else {
@@ -1822,6 +1861,7 @@ impl DubRipSession {
                 manifest.boundaries_frames.len() + 1,
                 side_secs_of(manifest, self.sample_rate),
                 segments_of(manifest, self.sample_rate),
+                dropout_secs_of(&status.dropout_frames, self.sample_rate),
             )
         };
 
@@ -1841,6 +1881,7 @@ impl DubRipSession {
             job.stop_reason = stop_reason;
             job.side_secs = side_secs;
             job.segments = segments;
+            job.dropout_secs = dropout_secs;
             job.per_segment = (0..segment_count)
                 .map(|i| RipSegmentJob {
                     index: u32::try_from(i).unwrap_or(u32::MAX),

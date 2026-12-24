@@ -147,6 +147,7 @@ struct PreferencesSheet: View {
     /// each row can show a "Found / Not found" status without re-statting the
     /// filesystem on every render.
     @State private var sourceLocations: [LibrarySourceLocation] = []
+    @State private var libraryBackups: [LibraryBackupInfo] = []
 
     // MARK: - Sidebar
 
@@ -411,6 +412,9 @@ struct PreferencesSheet: View {
                 note("Apple Music keeps each of its libraries apart (hold ⌥ as you open Music to switch). Dub reads the one you choose here when it starts; right-click Apple Music in the sidebar to read it again after you change it. In Music, turn on Settings ▸ Files ▸ Share Library XML with other applications; Music then keeps that library's XML current, and Choose… takes it, or a library you exported with File ▸ Library ▸ Export Library….")
                     .padding(.top, DubSpacing.xs)
             }
+            group("Copies") {
+                backupRow
+            }
             group("Browser") {
                 matchStepperRow(
                     "Text size",
@@ -552,6 +556,36 @@ struct PreferencesSheet: View {
     }
 
     /// A value set by − / +: name and what it does, the value, the pair.
+    /// The library's copies: what is in them, and the way back to one.
+    private var backupRow: some View {
+        HStack(alignment: .top, spacing: DubSpacing.md) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(libraryBackups.first.map { "Last copy: \($0.dateText)" } ?? "No copy yet")
+                    .font(DubFont.body)
+                    .foregroundStyle(DubColor.textPrimary)
+                note("Dub copies its library once a day, and before it removes tracks or a new version changes it: cues, grids, crates and ratings, not your music files. The copies are on this Mac. Put one on another drive now and then.")
+            }
+            Spacer(minLength: DubSpacing.md)
+            if let newest = libraryBackups.first {
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: newest.path)])
+                }
+                .controlSize(.small)
+                Menu("Go back to…") {
+                    ForEach(libraryBackups, id: \.path) { backup in
+                        Button(backup.dateText) { model.confirmRestore(backup) }
+                    }
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(model.restoreBlocked != nil)
+                .help(model.restoreBlocked ?? "Return the library to one of its copies")
+            }
+        }
+        .padding(.vertical, DubSpacing.sm)
+        .onAppear { libraryBackups = (try? model.library.backups()) ?? [] }
+    }
+
     private func matchStepperRow(
         _ title: String, _ description: String, value: String,
         decrement: @escaping () -> Void, increment: @escaping () -> Void, last: Bool = false

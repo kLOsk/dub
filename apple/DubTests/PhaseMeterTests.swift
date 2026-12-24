@@ -170,9 +170,24 @@ final class PhaseMeterTests: XCTestCase {
     func test_markerGeometry_sitsOnTheDrawnTrack() {
         let g = PhaseMeterCanvas.geometry(CGSize(width: DubLayout.phaseMeterGutterWidth, height: 560))
         XCTAssertEqual(g.markerRect(phi: 0).midY, g.lineY, accuracy: 1e-9)
-        XCTAssertEqual(g.markerRect(phi: -0.5).midY, g.track.minY, accuracy: 1e-9)
-        XCTAssertEqual(g.markerRect(phi: 0.5).midY, g.track.maxY, accuracy: 1e-9)
+        XCTAssertEqual(g.markerRect(phi: -0.5).midY, g.track.maxY, accuracy: 1e-9)
+        XCTAssertEqual(g.markerRect(phi: 0.5).midY, g.track.minY, accuracy: 1e-9)
         XCTAssertEqual(g.markerRect(phi: 0).midX, g.track.midX, accuracy: 1e-9)
+    }
+
+    /// The marker stands where the other deck's beat line does. The strips
+    /// scroll up, so a late deck's line is still below the playhead when the
+    /// master's is on it (Daniel, 2026-12-23: the meter ran against them).
+    func test_theMarkerIsOnTheSideOfTheLateDecksBeatLine() throws {
+        let master = deck(at: 10.0)
+        let late = deck(at: 9.9)
+        let frame = PhaseMeter.frame(a: master, b: late, masterIsA: true)
+        let phi = try XCTUnwrap(frame.phaseBeats)
+        XCTAssertLessThan(phi, 0)
+        let nextLateBeat = 10.0
+        XCTAssertGreaterThan(nextLateBeat, late.playheadSecs, "its beat is still to come: below the playhead")
+        let g = PhaseMeterCanvas.geometry(CGSize(width: DubLayout.phaseMeterGutterWidth, height: 560))
+        XCTAssertGreaterThan(g.markerRect(phi: phi).midY, g.lineY)
     }
 
     // MARK: - Canvas
@@ -194,7 +209,7 @@ final class PhaseMeterTests: XCTestCase {
         snap(PhaseMeterFrame(), named: "empty")
     }
 
-    /// B late by a fifth of a beat: the marker above the line in B's tint.
+    /// B late by a fifth of a beat: the marker below the line in B's tint.
     func test_canvas_lateB() {
         snap(PhaseMeterFrame(phaseBeats: -0.2, phaseMs: -100, incomingIsA: false), named: "late-b")
     }
@@ -204,8 +219,8 @@ final class PhaseMeterTests: XCTestCase {
         snap(PhaseMeterFrame(phaseBeats: 0.01, phaseMs: 5, incomingIsA: false, locked: true), named: "locked")
     }
 
-    /// A early by nearly half a beat: the marker at the bottom end of the
-    /// track in A's tint, one frame from wrapping to the top.
+    /// A early by nearly half a beat: the marker at the top end of the
+    /// track in A's tint, one frame from wrapping to the bottom.
     func test_canvas_nearWrapA() {
         snap(PhaseMeterFrame(phaseBeats: 0.45, phaseMs: 225, incomingIsA: true), named: "near-wrap-a")
     }

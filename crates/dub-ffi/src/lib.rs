@@ -651,7 +651,21 @@ pub use rip::{
 ///       drums and [`DubEngine::set_siren_snare`] picks one. The laser keeps
 ///       firing while its key is held, so [`DubEngine::let_go_siren`] ends
 ///       that too.
-pub const FFI_VERSION: u32 = 99;
+///  100. **An interface that goes and comes back.**
+///       [`DubEngine::audio_heartbeat`] says whether the audio still runs,
+///       [`DubEngine::reconnect_performance`] puts the same decks on a new
+///       connection. **Copies of the library.** [`DubLibrary::back_up_daily`],
+///       [`DubLibrary::backups`] and [`DubLibrary::restore_backup`].
+///       **Missing is not unplugged.** [`DubLibrary::split_missing`] tells
+///       a deleted file from a drive that is not plugged in, and
+///       [`DubLibrary::remove_missing_tracks`] copies the library first and
+///       leaves the second kind alone unless told otherwise.
+///  101. **Cables the wrong way round.** [`DeckTelemetry::wiring`]: a deck
+///       whose left and right are swapped, or with one side reversed, is
+///       corrected while it calibrates and says what it corrected.
+///       **What a rip missed.** [`RipSessionStatus::dropout_secs`]: where
+///       sound went missing because the Mac did not keep up.
+pub const FFI_VERSION: u32 = 101;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -1124,7 +1138,7 @@ impl PeakSource {
 ///    releases its trash channels.
 /// 3. `output` is dropped third → `AudioOutput::drop` stops the
 ///    CoreAudio output AudioUnit and reclaims the `Engine` it
-///    owned.
+///    owned. `parked_engine` is that engine while no output has it.
 /// 4. `input` is dropped last (when present) → no more samples flow.
 struct RunningState {
     peaks: [Option<PeakSource>; 2],
@@ -1153,8 +1167,12 @@ struct RunningState {
     /// at the right point in the shutdown sequence.
     handle: EngineHandle,
     /// Live CoreAudio output AudioUnit. Held for `Drop`; renderer
-    /// never touches it.
-    output: AudioOutput,
+    /// never touches it. `None` only between two connections
+    /// ([`DubEngine::reconnect_performance`]).
+    output: Option<AudioOutput>,
+    /// The engine, decks and all, while it has no output to play on: a
+    /// reconnect that failed keeps it here for the next.
+    parked_engine: Option<Box<Engine>>,
     /// Live CoreAudio input AudioUnit. `Some` in Thru mode (M9),
     /// `None` in output-only / File-only mode (M10.5).
     #[allow(dead_code)]
@@ -2684,13 +2702,104 @@ impl DubEngine {
         let EngineState::Running(running) = &*state else {
             return None;
         };
-        if !running.output.sample_rate_drifted() {
+        let output = running.output.as_ref()?;
+        if !output.sample_rate_drifted() {
             return None;
         }
         Some(AudioRateChange {
-            opened_hz: running.output.sample_rate(),
-            now_hz: running.output.device_nominal_sample_rate()?,
+            opened_hz: output.sample_rate(),
+            now_hz: output.device_nominal_sample_rate()?,
         })
+    }
+
+    /// How often the interface has called for audio, and brought some,
+    /// since it was opened. Counts that stand still while the engine runs
+    /// are an interface that has gone, whatever CoreAudio's device list
+    /// says. `None` while nothing is open. FFI 100.
+    #[must_use]
+    pub fn audio_heartbeat(&self) -> Option<AudioHeartbeat> {
+        let state = lock_state(&self.state);
+        let EngineState::Running(running) = &*state else {
+            return None;
+        };
+        Some(AudioHeartbeat {
+            output: running.output.as_ref()?.callback_count(),
+            input: running.input.as_ref().map(AudioInput::callback_count),
+        })
+    }
+
+    /// Put the running Performance session on a new connection: its
+    /// interface went and came back, or another took its place. The same
+    /// decks go on from where the music stopped — tracks, loops, cues,
+    /// key lock, calibration — and each turntable's next signal counts as
+    /// a needle drop. Channels as for [`Self::start_performance_two_deck`];
+    /// an empty `channels_b` is a session with deck A only.
+    ///
+    /// Blocks on the interface's driver, like a start.
+    ///
+    /// # Errors
+    ///
+    /// * [`EngineError::NotRunning`] when there is no session to go on
+    ///   with; start one instead.
+    /// * Anything a start can fail with. The decks are kept for the next
+    ///   attempt, unless the error is `NotRunning`.
+    ///
+    /// FFI 100.
+    pub fn reconnect_performance(
+        &self,
+        device_name: String,
+        channels_a: Vec<u32>,
+        channels_b: Vec<u32>,
+        output_device_uid: Option<String>,
+    ) -> Result<(), EngineError> {
+        let gate = lock_gate(&self.start_gate);
+        let (output, input, parked) = {
+            let mut state = lock_state(&self.state);
+            let EngineState::Running(running) = &mut *state else {
+                return Err(EngineError::NotRunning);
+            };
+            (
+                running.output.take(),
+                running.input.take(),
+                running.parked_engine.take(),
+            )
+        };
+        // Closing waits on the driver, so not under the state lock.
+        drop(input);
+        let engine = parked.or_else(|| output.and_then(AudioOutput::into_engine));
+        let result = match engine {
+            Some(engine) => reconnect_audio(
+                engine,
+                &device_name,
+                &self.routing_info(&device_name),
+                &channels_a,
+                &channels_b,
+                output_device_uid,
+            ),
+            None => Err((EngineError::NotRunning, None)),
+        };
+        let mut state = lock_state(&self.state);
+        let EngineState::Running(running) = &mut *state else {
+            return Err(EngineError::NotRunning);
+        };
+        match result {
+            Ok((output, input)) => {
+                running.output = Some(output);
+                running.input = Some(input);
+                Ok(())
+            }
+            Err((e, Some(engine))) => {
+                running.parked_engine = Some(engine);
+                Err(e)
+            }
+            // The engine is lost, and a session without one plays nothing.
+            Err((_, None)) => {
+                drop(state);
+                drop(gate);
+                self.stop_engine();
+                Err(EngineError::NotRunning)
+            }
+        }
     }
 
     /// What `deck_idx`'s echo-out follows once its beat is in: the master
@@ -3198,7 +3307,9 @@ impl DubEngine {
     /// Advanced siren "dub" super-knob (PRD §6.3): one 0..1 `macro_value` fans
     /// across the siren's Speed + Delay + Feedback + echo Mix + FILTER on a
     /// hand-tuned curve (0 = dry siren, 1 = slow, low, long, self-feeding dub).
-    /// `volume` is the siren output level. Routes through the same path as Expert.
+    /// `volume` is the siren output level, less what the knob's echo adds to
+    /// it (`siren_dub_level`), so turning up does not get louder. Routes
+    /// through the same path as Expert.
     ///
     /// # Errors
     /// [`EngineError::NotRunning`] if the engine isn't running;
@@ -3215,6 +3326,7 @@ impl DubEngine {
             return Err(EngineError::NotRunning);
         };
         let (speed, delay_ms, feedback, mix, filter) = siren_dub_macro(macro_value);
+        let volume = volume * siren_dub_level(macro_value);
         running
             .handle
             .deck(idx)
@@ -3502,13 +3614,11 @@ impl DubEngine {
         let other = 1 - idx;
         let fresh = running.quick_scratch_parked[idx].is_none();
         let this_playing = running.handle.deck_state(idx).is_some_and(|d| d.is_playing);
-        let other_playing = running
-            .handle
-            .deck_state(other)
-            .is_some_and(|d| d.is_playing);
-        let double_to =
-            (fresh && this_playing && !other_playing && running.file_tracks[idx].is_some())
-                .then_some(other);
+        let double_to = (fresh
+            && this_playing
+            && running.handle.free_to_host(other)
+            && running.file_tracks[idx].is_some())
+        .then_some(other);
 
         running
             .handle
@@ -3758,10 +3868,14 @@ impl DubEngine {
             Ok(idx) => idx,
             Err(_) => return PositionInfo::EMPTY,
         };
-        let state = lock_state(&self.state);
-        let Some(running) = state.as_running() else {
+        let mut state = lock_state(&self.state);
+        let EngineState::Running(running) = &mut *state else {
             return PositionInfo::EMPTY;
         };
+        // The one call every shell makes many times a second. A track the
+        // decks are done with is freed here, soon after, instead of at the
+        // next load.
+        running.handle.reclaim();
         let Some(snap) = running.handle.deck_state(idx) else {
             return PositionInfo::EMPTY;
         };
@@ -4103,6 +4217,7 @@ impl DubEngine {
             whitening: tc.whitening.to_vec(),
             calibration_seq: tc.calibration_seq,
             weak_channel: tc.weak_channel,
+            wiring: tc.wiring,
             abs_locked: tc.abs_locked,
             abs_position_secs: tc.abs_position_secs,
             sticker_drift_ms: tc.sticker_drift_ms,
@@ -5207,6 +5322,15 @@ impl EngineState {
     }
 }
 
+/// [`DubEngine::audio_heartbeat`]: callbacks since the interface was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct AudioHeartbeat {
+    /// The output's.
+    pub output: u64,
+    /// The input's; `None` in a session without one.
+    pub input: Option<u64>,
+}
+
 /// An interface whose sample rate was changed while Dub plays on it
 /// ([`DubEngine::audio_rate_change`]).
 #[derive(Debug, Clone, uniffi::Record)]
@@ -5547,6 +5671,12 @@ pub struct DeckTelemetry {
     /// cable fault: 0 none · 1 first (left) · 2 second (right). Cleared
     /// by the next calibration that installs.
     pub weak_channel: u8,
+    /// What the deck's last calibration found wrong with its cables and
+    /// corrected: 0 nothing · 1 left and right swapped · 2 one side wired
+    /// in reverse · 3 one of the two, the record not telling which. The
+    /// deck plays. A real record on THRU goes past the correction, so it
+    /// is worth putting right.
+    pub wiring: u8,
     /// M6: whether the absolute LFSR position tracker is locked on the
     /// control record's bitstream. While `true` the deck's velocity and
     /// playhead come from exact groove-position deltas (bit-exact pitch,
@@ -5656,6 +5786,7 @@ impl DeckTelemetry {
             whitening: vec![1.0, 0.0, 0.0, 1.0],
             calibration_seq: 0,
             weak_channel: 0,
+            wiring: 0,
             abs_locked: false,
             abs_position_secs: 0.0,
             sticker_drift_ms: f64::NAN,
@@ -7128,27 +7259,15 @@ fn session_output_routing(
     }
 }
 
-/// Open the input device, build the engine, and attach the chosen
-/// per-deck source (Thru passthrough, or timecode-driven file
-/// playback). Returns the full [`RunningState`] on success.
-///
-/// Never touches `self.state`, only the audio subsystem: it runs
-/// inside [`DubEngine::install_session`], outside the state lock.
-// Eight because the routing is resolved by the caller, which holds the
-// overrides; every argument is one decision about the session, and a
-// struct around them would only rename the list.
-#[allow(clippy::too_many_arguments)]
-fn start_thru_inner(
+/// Open the interface's input with each deck's pair in a ring of its own:
+/// pair 0 is deck A, pair 1 deck B. `sample_rate` switches the device to
+/// that rate first; `None` takes it as it runs.
+fn open_deck_inputs(
     device_name: &str,
-    routing_info: dub_audio::PerformanceRouting,
     channels_a: &[u32],
     channels_b: Option<&[u32]>,
-    output_device_uid: Option<&str>,
-    deck_shared: &[Arc<DeckSharedState>; 2],
-    source_mode: PerfSource,
-    rip_record_tap: bool,
-) -> Result<RunningState, EngineError> {
-    // ----- 1. Build InputOptions ------------------------------------
+    sample_rate: Option<f32>,
+) -> Result<AudioInput, EngineError> {
     // Convert 1-based user-facing channel indices to 0-based
     // CoreAudio channel_map. Validation in `start_thru` /
     // `start_thru_two_deck` ensures we have valid channels.
@@ -7175,12 +7294,90 @@ fn start_thru_inner(
         channels: input_channels,
         channel_map: Some(channel_map),
         output_pairs,
+        sample_rate,
         ..InputOptions::default()
     };
+    AudioInput::start_with_options(&input_opts).map_err(|e| classify_audio_error(e, device_name))
+}
 
-    // ----- 2. Open input device -------------------------------------
-    let mut input = AudioInput::start_with_options(&input_opts)
-        .map_err(|e| classify_audio_error(e, device_name))?;
+/// Why a reconnect failed, with the engine to try again with.
+type ReconnectError = (EngineError, Option<Box<Engine>>);
+
+/// The audio half of [`DubEngine::reconnect_performance`]. On failure the
+/// engine comes back with the error, to try again with.
+fn reconnect_audio(
+    mut engine: Box<Engine>,
+    device_name: &str,
+    routing: &dub_audio::PerformanceRouting,
+    channels_a: &[u32],
+    channels_b: &[u32],
+    output_device_uid: Option<String>,
+) -> Result<(AudioOutput, AudioInput), ReconnectError> {
+    for pair in [channels_a, channels_b] {
+        if !(pair.len() == 2 || (pair.is_empty() && !channels_a.is_empty())) || pair.contains(&0) {
+            return Err((EngineError::InvalidChannels(pair.to_vec()), Some(engine)));
+        }
+    }
+    let deck_b = (!channels_b.is_empty()).then_some(channels_b);
+    // The decks were built at this rate, so the interface runs at it.
+    let opened = open_deck_inputs(device_name, channels_a, deck_b, Some(engine.sample_rate()));
+    let mut input = match opened {
+        Ok(input) => input,
+        Err(e) => return Err((e, Some(engine))),
+    };
+    for deck in 0..input.pair_count() {
+        let Some(rx) = input.take_consumer_pair(deck) else {
+            continue;
+        };
+        if engine.reconnect_timecode_input(deck, rx).is_err() {
+            let e = format!("deck {deck} has no timecode input to reconnect");
+            return Err((EngineError::AudioStartFailed(e), Some(engine)));
+        }
+    }
+    if (input.pair_count()..dub_engine::DECK_COUNT).any(|deck| engine.has_timecode_input(deck)) {
+        let e = "the session has a deck this connection has no channels for".to_owned();
+        return Err((EngineError::AudioStartFailed(e), Some(engine)));
+    }
+    let (output_channels, output_routing) = session_output_routing(routing);
+    let output_opts = OutputOptions {
+        channels: output_channels,
+        device_uid: output_device_uid.filter(|s| !s.is_empty()),
+        // This interface or none: with no name to go by, a UID that has
+        // gone opens the Mac's own speakers.
+        device_name: Some(device_name.to_owned()),
+        ..OutputOptions::default()
+    };
+    match AudioOutput::restart(engine, &output_opts, output_routing) {
+        Ok(output) => Ok((output, input)),
+        Err((e, engine)) => Err((
+            EngineError::AudioStartFailed(format!("starting output: {e}")),
+            engine,
+        )),
+    }
+}
+
+/// Open the input device, build the engine, and attach the chosen
+/// per-deck source (Thru passthrough, or timecode-driven file
+/// playback). Returns the full [`RunningState`] on success.
+///
+/// Never touches `self.state`, only the audio subsystem: it runs
+/// inside [`DubEngine::install_session`], outside the state lock.
+// Eight because the routing is resolved by the caller, which holds the
+// overrides; every argument is one decision about the session, and a
+// struct around them would only rename the list.
+#[allow(clippy::too_many_arguments)]
+fn start_thru_inner(
+    device_name: &str,
+    routing_info: dub_audio::PerformanceRouting,
+    channels_a: &[u32],
+    channels_b: Option<&[u32]>,
+    output_device_uid: Option<&str>,
+    deck_shared: &[Arc<DeckSharedState>; 2],
+    source_mode: PerfSource,
+    rip_record_tap: bool,
+) -> Result<RunningState, EngineError> {
+    // ----- 1 + 2. Open the input ------------------------------------
+    let mut input = open_deck_inputs(device_name, channels_a, channels_b, None)?;
     let input_sr_f32 = input.sample_rate();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let input_sr = input_sr_f32 as u32;
@@ -7214,6 +7411,10 @@ fn start_thru_inner(
         device_uid: output_device_uid
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        // As in `reconnect_audio`: never the Mac's own speakers instead.
+        device_name: output_device_uid
+            .filter(|s| !s.is_empty())
+            .map(|_| device_name.to_owned()),
         ..OutputOptions::default()
     };
     let output = AudioOutput::start_with_options(engine, &output_opts, output_routing)
@@ -7251,7 +7452,7 @@ fn start_thru_inner(
                         ThruTaps {
                             bpm: None,
                             peaks: Some(peaks_cfg_a),
-                            record: true,
+                            record: Some(input.lost_frames()),
                         },
                     )
                     .map_err(|e| {
@@ -7332,7 +7533,8 @@ fn start_thru_inner(
         quick_scratch_parked: [None, None],
         double_host_view: [None, None],
         handle,
-        output,
+        output: Some(output),
+        parked_engine: None,
         input: Some(input),
         sample_rate: input_sr,
         record_taps,
@@ -7404,7 +7606,8 @@ fn start_engine_inner(
         quick_scratch_parked: [None, None],
         double_host_view: [None, None],
         handle,
-        output,
+        output: Some(output),
+        parked_engine: None,
         input: None,
         sample_rate,
         record_taps: [None, None],
@@ -7437,6 +7640,14 @@ fn siren_dub_macro(macro_value: f32) -> (f32, f32, f32, f32, f32) {
     let mix = 0.9 * m.powf(0.68);
     let filter = 0.38 - m * 0.145; // darker as it deepens (LP 5.6 → 1.6 kHz)
     (speed, delay_ms, feedback, mix, filter)
+}
+
+/// What the DUB knob takes off the siren as it turns up: the 2.2 dB its echo
+/// piles on by the top, near enough evenly along the way (the loudest 400 ms
+/// of a press, over the whole bank). The knob is for more dub, not more
+/// level.
+fn siren_dub_level(macro_value: f32) -> f32 {
+    10f32.powf(-2.2 * macro_value.clamp(0.0, 1.0) / 20.0)
 }
 
 /// Translate `dub_engine::CommandError` (audio-thread feedback
@@ -8033,7 +8244,8 @@ mod tests {
         // 96→97: `audio_rate_change`.
         // 97→98: `let_go_siren`, `siren_preset_is_held`, `siren_echo_beats`.
         // 98→99: `set_siren_snare`, `siren_snare_names`.
-        assert_eq!(FFI_VERSION, 99);
+        // 100→101: `DeckTelemetry.wiring`, `RipSessionStatus.dropout_secs`.
+        assert_eq!(FFI_VERSION, 101);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {
@@ -8405,6 +8617,48 @@ mod tests {
             let (a, b) = (w[0], w[1]);
             assert!(b.0 < a.0 && b.1 > a.1 && b.2 > a.2 && b.3 > a.3 && b.4 < a.4);
         }
+    }
+
+    /// Turning the DUB knob up is more dub, not more level: what the echo
+    /// piles on, the knob takes off again. Daniel plays at three quarters
+    /// and heard the siren too loud (2026-12-23); it came out level with the
+    /// music there and not under it.
+    #[test]
+    fn the_dub_knob_does_not_make_the_siren_louder() {
+        const SR: u32 = 48_000;
+        /// The loudest 400 ms of a two-second press.
+        fn loudest(key: u8, knob: f32) -> f64 {
+            let (mut engine, mut handle) = dub_engine::Engine::new_with_handle(48_000.0, 64);
+            let mut rt = dub_engine::RealtimeContext::new();
+            let (speed, delay_ms, feedback, mix, filter) = siren_dub_macro(knob);
+            let level = siren_dub_level(knob);
+            handle
+                .deck(0)
+                .set_siren_controls(speed, delay_ms, feedback, mix, level, filter, false)
+                .unwrap();
+            handle.deck(0).set_siren_snare_dub(knob).unwrap();
+            handle.deck(0).fire_siren_preset(key, 0).unwrap();
+            let mut heard = vec![0.0f32; SR as usize * 2 * 2 / 512 * 512];
+            for block in heard.chunks_mut(512) {
+                engine.render(&mut rt, block);
+            }
+            let window = SR as usize * 4 / 10 * 2;
+            heard
+                .windows(window)
+                .step_by(window / 4)
+                .filter_map(|w| dub_dsp::measure_clip_loudness(w, SR, 2).lufs_i)
+                .fold(f64::NEG_INFINITY, f64::max)
+        }
+        let keys = 0..u8::try_from(dub_engine::SIREN_BANK_COUNT).unwrap();
+        let bank = |knob: f32| {
+            keys.clone().map(|key| loudest(key, knob)).sum::<f64>() / f64::from(keys.end)
+        };
+        let dry = bank(0.0);
+        for knob in [0.25, 0.5, 0.75, 1.0] {
+            let rise = bank(knob) - dry;
+            assert!(rise.abs() <= 0.7, "{rise:+.1} dB with the knob at {knob}");
+        }
+        assert_eq!(siren_dub_level(0.0), 1.0);
     }
 
     #[test]
@@ -9833,6 +10087,28 @@ impl From<dub_library::FileScanRow> for LibraryFileScanRow {
     }
 }
 
+/// [`DubLibrary::split_missing`]: missing tracks by why they are missing.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LibraryMissingSplit {
+    /// The file is gone from a drive that is plugged in.
+    pub gone: Vec<String>,
+    /// The track has a file on a drive that is not plugged in.
+    pub unplugged: Vec<String>,
+    /// Those drives, by name.
+    pub drives: Vec<String>,
+}
+
+/// One of [`DubLibrary::backups`].
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LibraryBackupInfo {
+    /// The copy, for [`DubLibrary::restore_backup`].
+    pub path: String,
+    /// When it was made, in unix seconds.
+    pub taken_at: i64,
+    /// Its size.
+    pub size_bytes: u64,
+}
+
 /// One row returned by [`DubLibrary::list_missing_tracks`] for
 /// the M11d.4 Relocate panel. Mirrors
 /// [`dub_library::MissingTrack`].
@@ -10512,23 +10788,92 @@ impl DubLibrary {
         })
     }
 
+    /// Sort the missing ones among `track_ids`: a file gone from a drive
+    /// that is here, or a drive that is not plugged in. Touches the drives,
+    /// so not from the main thread. FFI 100.
+    pub fn split_missing(
+        &self,
+        track_ids: Vec<String>,
+    ) -> std::result::Result<LibraryMissingSplit, LibraryFfiError> {
+        self.with_library(|lib| {
+            let split = lib.split_missing(&track_ids)?;
+            Ok(LibraryMissingSplit {
+                gone: split.gone,
+                unplugged: split.unplugged,
+                drives: split.drives,
+            })
+        })
+    }
+
     /// Remove the missing ones among `track_ids` from the library, with
     /// their cues, grids and crate places; returns how many went. A
     /// track whose file is there is never removed, whatever the caller
-    /// believed. No file on disk is touched. FFI 94.
+    /// believed, nor one on a drive that is not plugged in unless
+    /// `include_unplugged`. The library is copied first, and nothing is
+    /// removed when that fails. No file on disk is touched. FFI 94, and
+    /// as described since FFI 100.
     pub fn remove_missing_tracks(
         &self,
         track_ids: Vec<String>,
+        include_unplugged: bool,
     ) -> std::result::Result<u32, LibraryFfiError> {
         self.with_library(|lib| {
+            let split = lib.split_missing(&track_ids)?;
+            let mut going = split.gone;
+            if include_unplugged {
+                going.extend(split.unplugged);
+            }
+            if going.is_empty() {
+                return Ok(0);
+            }
+            dub_library::back_up(lib.db_path(), dub_library::BackupReason::Removal)?;
             let mut removed = 0u32;
-            for id in &track_ids {
+            for id in &going {
                 if lib.remove_track_if_missing(id)? {
                     removed += 1;
                 }
             }
             Ok(removed)
         })
+    }
+
+    /// Copy the library if today has no copy yet; `true` when one was
+    /// made. Reads the file over a connection of its own, so the browser
+    /// goes on meanwhile. FFI 100.
+    pub fn back_up_daily(&self) -> std::result::Result<bool, LibraryFfiError> {
+        let db = self.with_library(|lib| Ok(lib.db_path().to_path_buf()))?;
+        let made = dub_library::back_up(&db, dub_library::BackupReason::Daily)?;
+        Ok(made.is_some())
+    }
+
+    /// The copies of the library, newest first — also when the library
+    /// itself will not open. FFI 100.
+    pub fn backups(&self) -> std::result::Result<Vec<LibraryBackupInfo>, LibraryFfiError> {
+        let copies = dub_library::list_backups(&self.library_file()?);
+        Ok(copies
+            .into_iter()
+            .map(|b| LibraryBackupInfo {
+                path: b.path.to_string_lossy().into_owned(),
+                taken_at: b.taken_at,
+                size_bytes: b.size_bytes,
+            })
+            .collect())
+    }
+
+    /// Put the library back to one of [`Self::backups`] and open it. What
+    /// was there is copied first, or set aside when it is damaged. On
+    /// failure the library is the one it was, open if it opens. FFI 100.
+    pub fn restore_backup(&self, path: String) -> std::result::Result<(), LibraryFfiError> {
+        let db = self.library_file()?;
+        let mut inner = self.inner.lock().unwrap();
+        // Closed for the whole swap, and nobody can open it meanwhile.
+        *inner = None;
+        let restored = dub_library::restore_backup(&db, std::path::Path::new(&path));
+        let reopened = dub_library::Library::open_at(&db)
+            .map(|lib| *inner = Some(lib))
+            .map_err(|e| LibraryFfiError::OpenFailed(e.to_string()));
+        restored?;
+        reopened
     }
 
     /// Fetch the next batch of `track_files` rows for the
@@ -11466,6 +11811,15 @@ impl DubLibrary {
         f(lib)
     }
 
+    /// The open library's file, or the default one when none is open: a
+    /// library too damaged to open still has its copies beside it.
+    fn library_file(&self) -> std::result::Result<std::path::PathBuf, LibraryFfiError> {
+        if let Some(lib) = self.inner.lock().unwrap().as_ref() {
+            return Ok(lib.db_path().to_path_buf());
+        }
+        Ok(dub_library::default_library_db_path()?)
+    }
+
     /// Persist tracker-emitted history rows. Empty batches skip
     /// the library lock entirely — the common case for the polled
     /// transport edges (idempotent repeats, trackless decks).
@@ -12069,6 +12423,49 @@ mod library_ffi_tests {
             .try_relocate_candidate(stub.to_string_lossy().to_string(), 10)
             .unwrap();
         assert!(r.is_none());
+    }
+
+    #[test]
+    fn a_library_goes_back_to_a_copy_and_stays_open_when_it_cannot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("test-library.sqlite");
+        let lib = DubLibrary::new();
+        lib.open_at(path.to_string_lossy().to_string()).unwrap();
+        assert!(!lib.back_up_daily().unwrap(), "an empty library was copied");
+        lib.with_library(|l| {
+            l.insert_track("one", None, Some(1_000), None)?;
+            Ok(())
+        })
+        .unwrap();
+        lib.create_crate("Dubplates".into(), None).unwrap();
+        assert!(lib.back_up_daily().unwrap());
+        assert!(!lib.back_up_daily().unwrap(), "a second copy the same day");
+        lib.create_crate("A mistake".into(), None).unwrap();
+
+        let copy = lib.backups().unwrap().remove(0);
+        lib.restore_backup(copy.path).unwrap();
+        let names = |lib: &DubLibrary| -> Vec<String> {
+            let crates = lib.list_crates().unwrap();
+            crates.into_iter().map(|c| c.name).collect()
+        };
+        assert_eq!(names(&lib), ["Dubplates"]);
+
+        let wrong = tmp.path().join("holiday.jpg");
+        std::fs::write(&wrong, b"not a library").unwrap();
+        assert!(lib
+            .restore_backup(wrong.to_string_lossy().to_string())
+            .is_err());
+        assert_eq!(names(&lib), ["Dubplates"], "closed, or changed");
+    }
+
+    #[test]
+    fn with_no_session_there_is_nothing_to_reconnect_or_watch() {
+        let engine = DubEngine::new();
+        assert!(engine.audio_heartbeat().is_none());
+        let err = engine
+            .reconnect_performance("SL 3".into(), vec![3, 4], vec![5, 6], None)
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotRunning), "got {err:?}");
     }
 
     // === M11d-next Dub-crate FFI smoke tests =================================

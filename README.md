@@ -172,7 +172,7 @@ open apple/build/Build/Products/Release/Dub.app
 ## Under the hood
 
 A Rust engine, a SwiftUI and AppKit shell, and Metal waveforms drawn off the main
-thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **99**).
+thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **101**).
 
 - **The audio thread is guarded.** It makes no allocations, locks or system
   calls. [`assert_no_alloc`](https://crates.io/crates/assert_no_alloc) checks

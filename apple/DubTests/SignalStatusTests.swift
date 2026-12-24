@@ -9,10 +9,10 @@ final class SignalStatusTests: XCTestCase {
 
     private func status(
         input: Bool = true, lock: UInt8 = 1, weak: UInt8 = 0,
-        left: Float = 0.2, right: Float = 0.2, pitch: Double = 0
+        wiring: UInt8 = 0, left: Float = 0.2, right: Float = 0.2, pitch: Double = 0
     ) -> SignalStatus {
         SignalStatus.of(
-            hasInput: input, lockState: lock, weakChannel: weak,
+            hasInput: input, lockState: lock, weakChannel: weak, wiring: wiring,
             rms: (left, right), pitchPercent: pitch)
     }
 
@@ -22,6 +22,31 @@ final class SignalStatusTests: XCTestCase {
         XCTAssertEqual(s.advice, "Timecode · forward")
         XCTAssertEqual(status(pitch: -200).advice, "Timecode · reverse")
         XCTAssertEqual(status(pitch: -100).advice, "Timecode · stopped")
+    }
+
+    /// Dub corrects crossed cables, so the deck reads LOCKED; the line
+    /// under it names the fault, because THRU goes past the correction.
+    func testCrossedCablesAreNamedOnADeckThatPlays() {
+        for wiring in UInt8(1)...3 {
+            let s = status(wiring: wiring)
+            XCTAssertEqual(s.kind, .locked)
+            XCTAssertTrue(s.miswired)
+            XCTAssertTrue(s.advice.contains("THRU"), s.advice)
+            XCTAssertEqual(s.dotColour, DubColor.stateTentative)
+            XCTAssertEqual(s.colour, DubColor.stateLocked)
+            // The panel gives the line two rows; a third is cut off.
+            let height = NSAttributedString(
+                string: s.advice, attributes: [.font: NSFont.systemFont(ofSize: 12)]
+            ).boundingRect(
+                with: CGSize(width: DubLayout.deckSignalPanelWidth - 2 * DubSpacing.md, height: 500),
+                options: .usesLineFragmentOrigin).height
+            XCTAssertLessThanOrEqual(height, 32, s.advice)
+        }
+        XCTAssertTrue(status(wiring: 1).advice.contains("swapped"))
+        XCTAssertTrue(status(wiring: 2).advice.contains("backward"))
+        XCTAssertFalse(status().miswired)
+        XCTAssertEqual(status().dotColour, DubColor.stateLocked)
+        XCTAssertEqual(status(weak: 1, wiring: 1).kind, .weak, "a dead side comes first")
     }
 
     func testNoRoutedInputSaysWhereToFixIt() {

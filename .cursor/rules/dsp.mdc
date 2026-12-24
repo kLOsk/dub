@@ -49,8 +49,12 @@ In addition to the audio-rt rules. DSP-specific:
 
 ## Resampling
 
-- Use `rubato` for sinc resampling (off-RT) or simple linear interpolation
-  for scratching paths (on-RT, must handle negative rates).
+- Read audio between its samples with `dub_dsp::sinc`, on the audio thread
+  and off it (`Track::read_at`, `resample_track`, the stretcher's pitch
+  control). A straight line between samples costs 2 dB of the top octave and
+  leaves false sound 16 dB under it; keep it for control signals.
+- Call `dub_dsp::sinc::table()` while building whatever renders: the first
+  call allocates.
 - Forward and backward playback share the same code path. There is no
   separate "scratch resampler"; rate is just a real number, sign included.
 

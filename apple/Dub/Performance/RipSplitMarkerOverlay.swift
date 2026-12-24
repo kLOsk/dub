@@ -93,6 +93,20 @@ enum RipTrimClamp {
     }
 }
 
+/// Sound is missing here: a warning sign on a thin line. White, because
+/// amber is what warns elsewhere and deck A's waveform is that colour.
+private struct RipDropoutMark: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 10))
+            Rectangle().frame(width: 1.5)
+        }
+        .foregroundStyle(DubColor.textPrimary)
+        .shadow(color: DubColor.surface0, radius: 1)
+    }
+}
+
 struct RipSplitMarkerOverlay: View {
 
     let markers: [RipMarkerUi]
@@ -101,6 +115,9 @@ struct RipSplitMarkerOverlay: View {
     /// which is what a manual rip and every pre-M26b session get. The
     /// overlay then renders exactly as it did before trims existed.
     var trim: RipTrimUi? = nil
+    /// Where sound went missing while recording. Marks to look at and
+    /// click beside, not to move.
+    var dropoutSecs: [Double] = []
     var callbacks = RipSplitOverlayCallbacks()
     /// Snapshot hook: pre-select something without a click.
     var initialSelection: RipOverlaySelection? = nil
@@ -131,12 +148,14 @@ struct RipSplitMarkerOverlay: View {
         markers: [RipMarkerUi],
         durationSecs: Double,
         trim: RipTrimUi? = nil,
+        dropoutSecs: [Double] = [],
         callbacks: RipSplitOverlayCallbacks = RipSplitOverlayCallbacks(),
         initialSelection: RipOverlaySelection? = nil
     ) {
         self.markers = markers
         self.durationSecs = durationSecs
         self.trim = trim
+        self.dropoutSecs = dropoutSecs
         self.callbacks = callbacks
         self.initialSelection = initialSelection
         _selection = State(initialValue: initialSelection)
@@ -161,6 +180,12 @@ struct RipSplitMarkerOverlay: View {
                               height: geo.size.height)
                     trimShade(from: xPosition(secs: t.endSecs, width: geo.size.width),
                               to: geo.size.width, height: geo.size.height)
+                }
+                ForEach(dropoutSecs, id: \.self) { secs in
+                    RipDropoutMark()
+                        .position(x: xPosition(secs: secs, width: geo.size.width),
+                                  y: geo.size.height * 0.5)
+                        .allowsHitTesting(false)
                 }
                 ForEach(displayMarkers) { marker in
                     let x = xPosition(secs: marker.secs, width: geo.size.width)

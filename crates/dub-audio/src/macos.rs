@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::mem;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::{
@@ -42,7 +42,9 @@ use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioObjectSetPropertyData,
 };
-use objc2_core_audio_types::{AudioBufferList, AudioValueRange};
+use objc2_core_audio_types::{
+    AudioBufferList, AudioTimeStamp, AudioTimeStampFlags, AudioValueRange,
+};
 use objc2_core_foundation::{CFRetained, CFString};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapRb};
@@ -445,7 +447,31 @@ pub struct AudioOutput {
     /// [`OutputOptions`] / [`query_default_output`] in the multi-channel
     /// path so the CLI can echo the routing it chose.
     device_name: String,
+    /// Where the engine comes back to when the unit is closed. Only on
+    /// the multi-channel path; see [`AudioOutput::into_engine`].
+    engine_back: Option<mpsc::Receiver<Box<Engine>>>,
 }
+
+/// The engine while a render callback has it. The callback is freed with
+/// its AudioUnit, on the thread that closes it, and nothing else can reach
+/// inside: dropping this is how the engine gets out again.
+struct EngineOnLoan {
+    engine: Option<Box<Engine>>,
+    home: mpsc::Sender<Box<Engine>>,
+}
+
+impl Drop for EngineOnLoan {
+    fn drop(&mut self) {
+        if let Some(engine) = self.engine.take() {
+            // Nobody waiting for it: it is dropped here, as it always was.
+            let _ = self.home.send(engine);
+        }
+    }
+}
+
+/// Why [`AudioOutput::restart`] did not start, with the engine to try
+/// again with. `None` only if CoreAudio kept the callback it refused.
+pub type RestartError = (AudioError, Option<Box<Engine>>);
 
 /// Options for opening an [`AudioOutput`] in multi-channel mode.
 ///
@@ -645,6 +671,7 @@ impl AudioOutput {
             buffer_frames,
             channels: 2,
             device_name: get_device_name(device_id).unwrap_or_default(),
+            engine_back: None,
         })
     }
 
@@ -673,7 +700,42 @@ impl AudioOutput {
         opts: &OutputOptions,
         routing: dub_engine::OutputRouting,
     ) -> Result<Self, AudioError> {
+        Self::restart(Box::new(engine), opts, routing).map_err(|(e, _)| e)
+    }
+
+    /// [`Self::start_with_options`] for an engine that has played before
+    /// ([`Self::into_engine`]): its decks go on from where they stopped.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start_with_options`], and the engine comes back with the
+    /// error, untouched.
+    pub fn restart(
+        engine: Box<Engine>,
+        opts: &OutputOptions,
+        routing: dub_engine::OutputRouting,
+    ) -> Result<Self, RestartError> {
+        let (home, back) = mpsc::channel();
         let engine_sr = engine.sample_rate();
+        let loan = EngineOnLoan {
+            engine: Some(engine),
+            home,
+        };
+        match Self::start_on_loan(loan, engine_sr, opts, routing) {
+            Ok(mut output) => {
+                output.engine_back = Some(back);
+                Ok(output)
+            }
+            Err(e) => Err((e, back.try_recv().ok())),
+        }
+    }
+
+    fn start_on_loan(
+        mut loan: EngineOnLoan,
+        engine_sr: f32,
+        opts: &OutputOptions,
+        routing: dub_engine::OutputRouting,
+    ) -> Result<Self, AudioError> {
         for (deck_idx, slot) in routing.iter().enumerate() {
             if let Some(first) = slot {
                 if (*first).saturating_add(2) > opts.channels {
@@ -695,7 +757,6 @@ impl AudioOutput {
         let callback_count = Arc::new(AtomicU64::new(0));
         let cb_count = callback_count.clone();
 
-        let mut engine = engine;
         let mut rt = RealtimeContext::new();
         let num_channels = opts.channels as usize;
         // The routing array is Copy (it's [Option<u32>; 2]) so the
@@ -711,6 +772,9 @@ impl AudioOutput {
         audio_unit.set_render_callback(
             move |args: render_callback::Args<data::Interleaved<f32>>| {
                 // RT thread. No allocation, no locks, no syscalls.
+                let Some(engine) = loan.engine.as_mut() else {
+                    return Ok(());
+                };
                 let buffer_start_engine_ns =
                     mach_mapping.engine_ns_from_mach_ticks(args.time_stamp.mHostTime);
                 let block_duration_ns =
@@ -735,6 +799,7 @@ impl AudioOutput {
             buffer_frames,
             channels: opts.channels,
             device_name,
+            engine_back: None,
         })
     }
 
@@ -789,6 +854,7 @@ impl AudioOutput {
             buffer_frames,
             channels: opts.channels,
             device_name,
+            engine_back: None,
         })
     }
 
@@ -857,6 +923,20 @@ impl AudioOutput {
     #[must_use]
     pub fn sample_rate_drifted(&self) -> bool {
         rate_drifted(self.sample_rate, self.device_nominal_sample_rate())
+    }
+
+    /// Close the output and hand back the engine it played, with its decks
+    /// as they stand — for another connection to go on with
+    /// ([`Self::restart`]) when this one's device has gone. `None` for an
+    /// output that was not opened with an engine to give back.
+    ///
+    /// Off-RT. The device may be gone already: CoreAudio frees the
+    /// callback either way.
+    #[must_use]
+    pub fn into_engine(mut self) -> Option<Box<Engine>> {
+        let back = self.engine_back.take()?;
+        drop(self);
+        back.try_recv().ok()
     }
 
     /// Stop the AudioUnit explicitly. `Drop` does this too; calling stop
@@ -1805,6 +1885,8 @@ pub struct AudioInput {
     rxs: Vec<Option<HeapCons<f32>>>,
     callback_count: Arc<AtomicU64>,
     overflow_count: Arc<AtomicU64>,
+    /// See [`AudioInput::lost_frames`].
+    lost_frames: Arc<AtomicU64>,
     sample_rate: f32,
     channels: u32,
     buffer_frames: u32,
@@ -1970,6 +2052,9 @@ impl AudioInput {
         let overflow_count = Arc::new(AtomicU64::new(0));
         let cb_count = callback_count.clone();
         let of_count = overflow_count.clone();
+        let lost_frames = Arc::new(AtomicU64::new(0));
+        let lost = lost_frames.clone();
+        let mut clock = InputClock::default();
 
         // Capture into the closure: the producers (one per pair),
         // the channels-per-frame (= AU's logical interleave width),
@@ -1981,6 +2066,10 @@ impl AudioInput {
         audio_unit
             .set_input_callback(move |args: InputCallbackArgs| {
                 cb_count.fetch_add(1, Ordering::Relaxed);
+                let missed = clock.missed(&args.time_stamp, args.num_frames);
+                if missed > 0 {
+                    lost.fetch_add(missed, Ordering::Relaxed);
+                }
                 let overflow =
                     push_demuxed_frames(args.data.buffer, channels_us, &pairs_for_cb, &mut txs);
                 if overflow {
@@ -1997,6 +2086,7 @@ impl AudioInput {
             rxs,
             callback_count,
             overflow_count,
+            lost_frames,
             sample_rate,
             channels,
             buffer_frames,
@@ -2095,6 +2185,15 @@ impl AudioInput {
     #[must_use]
     pub fn overflow_count(&self) -> u64 {
         self.overflow_count.load(Ordering::Relaxed)
+    }
+
+    /// Frames the device played past us: the driver's clock ran on between
+    /// two callbacks because the Mac was too busy to take a buffer. A
+    /// shared counter, so a rip can add its own losses to it and mark
+    /// where it moves.
+    #[must_use]
+    pub fn lost_frames(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.lost_frames)
     }
 
     /// Sample rate of the input stream as configured (Hz).
@@ -2215,6 +2314,36 @@ fn set_input_channel_map(au: &AudioUnit, map: &[i32]) -> Result<(), AudioError> 
         )));
     }
     Ok(())
+}
+
+/// Where the input stream's own sample clock should be at the next
+/// callback.
+#[derive(Debug, Default)]
+struct InputClock {
+    next: Option<f64>,
+}
+
+impl InputClock {
+    /// Frames that never reached a callback between the last one and this.
+    /// A clock that jumps back, or by more than a minute, has started over
+    /// (the device changed underneath us) and says nothing. RT-safe.
+    fn missed(&mut self, at: &AudioTimeStamp, frames: usize) -> u64 {
+        const LONGEST: f64 = 192_000.0 * 60.0;
+        if !at.mFlags.contains(AudioTimeStampFlags::SampleTimeValid) {
+            self.next = None;
+            return 0;
+        }
+        let gap = self.next.map_or(0.0, |next| at.mSampleTime - next);
+        #[allow(clippy::cast_precision_loss)] // a buffer's worth
+        let next = at.mSampleTime + frames as f64;
+        self.next = Some(next);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        if (0.5..LONGEST).contains(&gap) {
+            gap.round() as u64
+        } else {
+            0
+        }
+    }
 }
 
 /// Demultiplex an interleaved-N IOProc frame buffer into per-pair
@@ -2393,6 +2522,44 @@ mod tests {
     };
     use ringbuf::traits::{Consumer, Split};
     use ringbuf::HeapRb;
+
+    /// A block the Mac was too busy to take shows only as a jump in the
+    /// driver's own clock; a clock that starts over is not one.
+    #[test]
+    fn frames_the_device_played_past_us_are_counted() {
+        fn at(sample: f64) -> AudioTimeStamp {
+            // SAFETY: a plain C struct of numbers, valid as all zeros.
+            let mut t: AudioTimeStamp = unsafe { mem::zeroed() };
+            t.mSampleTime = sample;
+            t.mFlags = AudioTimeStampFlags::SampleTimeValid;
+            t
+        }
+        let mut clock = InputClock::default();
+        assert_eq!(clock.missed(&at(5_000.0), 512), 0, "the first says nothing");
+        assert_eq!(clock.missed(&at(5_512.0), 512), 0);
+        assert_eq!(clock.missed(&at(7_048.0), 512), 1_024);
+        assert_eq!(clock.missed(&at(7_560.0), 512), 0, "counted once");
+        assert_eq!(clock.missed(&at(0.0), 512), 0, "the clock started over");
+        assert_eq!(clock.missed(&at(512.0), 512), 0);
+        assert_eq!(clock.missed(&at(1.0e9), 512), 0, "a new clock, not a loss");
+        let mut unmarked = at(2.0e9);
+        unmarked.mFlags = AudioTimeStampFlags::NothingValid;
+        assert_eq!(clock.missed(&unmarked, 512), 0);
+        assert_eq!(clock.missed(&at(9_000.0), 512), 0);
+    }
+
+    #[test]
+    fn an_engine_comes_home_when_its_callback_is_freed() {
+        let (home, back) = mpsc::channel();
+        let loan = EngineOnLoan {
+            engine: Some(Box::new(Engine::new(48_000.0, 256))),
+            home,
+        };
+        let callback: Box<dyn FnMut() -> bool> = Box::new(move || loan.engine.is_some());
+        assert!(back.try_recv().is_err(), "the callback still has it");
+        drop(callback);
+        assert!(back.try_recv().is_ok(), "lost with the callback");
+    }
 
     #[test]
     fn rate_drift_only_fires_past_half_a_hz_and_never_on_a_missing_read() {

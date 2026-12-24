@@ -174,7 +174,7 @@ final class SignalScopeNSView: NSView {
     /// Whether anything the text rows say has changed.
     private func needsTextRedraw() -> Bool {
         guard let t = telemetry else { return false }
-        let key = "\(t.hasTimecodeInput)/\(t.lockState)/\(t.weakChannel)/\(t.calibrating)"
+        let key = "\(t.hasTimecodeInput)/\(t.lockState)/\(t.weakChannel)/\(t.wiring)/\(t.calibrating)"
             + "/\(t.calibrated)/\(t.pitchSettled)/\(String(format: "%.2f", t.pitchPercent))"
             + "/\(SignalStatus.levelFigure(t.inputRmsLeft))/\(SignalStatus.levelFigure(t.inputRmsRight))"
             + "/\(t.vinyl)/\(t.platterRpm)/\(t.vinylPositionCode)/\(t.detectingVinyl)"
@@ -192,7 +192,7 @@ final class SignalScopeNSView: NSView {
         let w = bounds.width
         let status = SignalStatus.of(
             hasInput: t.hasTimecodeInput, lockState: t.lockState, weakChannel: t.weakChannel,
-            rms: (t.inputRmsLeft, t.inputRmsRight), pitchPercent: t.pitchPercent)
+            wiring: t.wiring, rms: (t.inputRmsLeft, t.inputRmsRight), pitchPercent: t.pitchPercent)
         let tint = NSColor(status.colour)
 
         // The state, big, and what to do about it.
@@ -204,7 +204,7 @@ final class SignalScopeNSView: NSView {
             string: status.advice,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 12),
-                .foregroundColor: NSColor(DubColor.textSecondary),
+                .foregroundColor: NSColor(status.adviceColour),
             ]
         ).draw(
             with: CGRect(x: 0, y: Self.adviceTop, width: w, height: 32),

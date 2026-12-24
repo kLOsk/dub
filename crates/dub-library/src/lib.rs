@@ -26,6 +26,7 @@
 #![warn(missing_docs)]
 
 mod analysis;
+mod backup;
 mod color_label;
 /// Configurable browser columns (PRD §8.5.3.1). Public so the FFI can
 /// mirror the registry to Swift without restating it.
@@ -78,13 +79,14 @@ pub use analysis::{
     analyze_compute, analyze_compute_with_track, analyze_decode, measure_loudness, ActiveBeatgrid,
     AnalysisComputed, AnalysisJob, AnalysisOutcome, LoudnessJob, MeasuredLoudness,
 };
+pub use backup::{back_up, list_backups, restore_backup, BackupReason, LibraryBackup};
 pub use columns::{
     ColumnGroup, ColumnKind, ColumnSet, ColumnValue, LibraryColumnId, MetadataField, MetadataSource,
 };
 pub use cues::{HotCue, PadCues};
 pub use db::{
-    CrateRow, FavoriteSlot, FileScanRow, ImportedCrateRow, Library, MissingTrack, SessionPlay,
-    StoredFingerprint, TrackRow, TrackSortKey, TransitionStat,
+    CrateRow, FavoriteSlot, FileScanRow, ImportedCrateRow, Library, MissingSplit, MissingTrack,
+    SessionPlay, StoredFingerprint, TrackRow, TrackSortKey, TransitionStat,
 };
 pub use dedupe::{
     decide as decide_dedupe, DedupeDecision, DedupeInput, SiblingReason, DURATION_DELTA_MS,

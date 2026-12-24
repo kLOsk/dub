@@ -177,6 +177,7 @@ pub struct DeckSharedState {
     tc_synthetic: AtomicBool,
     tc_counting: AtomicBool,
     tc_detecting_vinyl: AtomicBool,
+    tc_wiring: AtomicU8,
     /// Sticker-drift reading in milliseconds (see [`crate::drift`]);
     /// NaN until the first ABS-locked observation. Diagnostic only.
     tc_sticker_drift_ms_bits: AtomicU64,
@@ -373,6 +374,9 @@ pub struct TimecodeTelemetry {
     pub counting: bool,
     /// Whether calibration is naming the record right now.
     pub detecting_vinyl: bool,
+    /// What calibration found wrong with the cables, and put right: a
+    /// [`crate::WiringReport`] as its number.
+    pub wiring: u8,
 }
 
 /// What a timecode input reports beside the record it named, published
@@ -384,6 +388,7 @@ pub(crate) struct VinylFlags {
     pub(crate) synthetic: bool,
     pub(crate) counting: bool,
     pub(crate) detecting: bool,
+    pub(crate) wiring: crate::WiringReport,
 }
 
 /// [`TimecodeTelemetry::vinyl`]: no record named yet.
@@ -471,6 +476,7 @@ impl DeckSharedState {
             tc_synthetic: AtomicBool::new(false),
             tc_counting: AtomicBool::new(false),
             tc_detecting_vinyl: AtomicBool::new(false),
+            tc_wiring: AtomicU8::new(0),
             loop_active: AtomicBool::new(false),
             loop_in_secs_bits: AtomicU64::new(0.0f64.to_bits()),
             loop_out_secs_bits: AtomicU64::new(0.0f64.to_bits()),
@@ -606,6 +612,7 @@ impl DeckSharedState {
         self.tc_counting.store(flags.counting, Ordering::Relaxed);
         self.tc_detecting_vinyl
             .store(flags.detecting, Ordering::Relaxed);
+        self.tc_wiring.store(flags.wiring as u8, Ordering::Relaxed);
     }
 
     /// Publish auto source-detection + calibration state (audio thread).
@@ -827,6 +834,7 @@ impl DeckSharedState {
             synthetic: self.tc_synthetic.load(Ordering::Relaxed),
             counting: self.tc_counting.load(Ordering::Relaxed),
             detecting_vinyl: self.tc_detecting_vinyl.load(Ordering::Relaxed),
+            wiring: self.tc_wiring.load(Ordering::Relaxed),
         }
     }
 
@@ -1088,6 +1096,9 @@ impl Default for DeckSharedState {
     }
 }
 
+/// Room for tracks waiting for the engine to take them away.
+const PENDING_DISPOSAL_SLOTS: usize = 4;
+
 /// In-flight de-click crossfade state.
 ///
 /// `Idle` is the steady state. `Active` is set whenever a transport
@@ -1097,11 +1108,10 @@ impl Default for DeckSharedState {
 /// of the ramp so the render can mix the old output (fading down) with
 /// the new output (fading up).
 ///
-/// The **engine** is responsible for taking `prev_source` (an
-/// `Arc<Track>`) out of the `Active` variant once the ramp completes,
-/// because the audio thread must not drop `Arc<Track>` (would call
-/// `dealloc`). It bounces it through the trash channel like every other
-/// off-RT-thread Arc disposal in M3.
+/// `prev_source` leaves through [`Deck::retire`] once the ramp completes:
+/// the audio thread must not drop the last `Arc<Track>` (it would call
+/// `dealloc`), so a track nothing else on the deck holds goes to the engine
+/// and from there through the trash channel.
 #[derive(Debug)]
 enum DeclickState {
     Idle,
@@ -1109,6 +1119,9 @@ enum DeclickState {
         prev_source: Option<Arc<Track>>,
         prev_position: f64,
         prev_rate: f64,
+        /// The old side fades from its own level: a load or a scratch sets
+        /// the new track's gain in the same breath.
+        prev_gain: f32,
         prev_playing: bool,
         /// The old side was the key-lock stretcher's output, so the fade
         /// carries on from the stretcher, not from a raw read at
@@ -1165,11 +1178,11 @@ pub struct Deck {
     /// Current de-click ramp state.
     declick: DeclickState,
 
-    /// Holds an `Arc<Track>` that would otherwise be stranded by a
-    /// transport mutation arriving before the previous declick ramp
-    /// completed. The engine drains this each block and ferries it
-    /// through the trash channel. `None` in the steady state.
-    pending_disposal: Option<Arc<Track>>,
+    /// Tracks this deck is done with and may hold the last reference to.
+    /// The engine takes them after every command and every block and
+    /// ferries them through the trash channel. Empty in the steady state;
+    /// one command retires two at most.
+    pending_disposal: [Option<Arc<Track>>; PENDING_DISPOSAL_SLOTS],
 
     /// Exact playhead advance (in **track frames**) to apply across
     /// the next render block, accumulated via
@@ -1439,7 +1452,7 @@ impl Deck {
             shared,
             declick_envelope,
             declick: DeclickState::Idle,
-            pending_disposal: None,
+            pending_disposal: [const { None }; PENDING_DISPOSAL_SLOTS],
             pending_advance: None,
             loop_region: None,
             key_lock_enabled: false,
@@ -1550,7 +1563,7 @@ impl Deck {
     pub fn set_source(&mut self, track: Arc<Track>) {
         self.start_declick();
         let duration_secs = Self::track_duration_secs(&track);
-        self.source = Some(track);
+        self.replace_source(Some(track));
         self.position = 0.0;
         self.kl_rundown = 0.0;
         // A new track invalidates any loop set against the old one.
@@ -1573,16 +1586,15 @@ impl Deck {
     }
 
     /// Swap the deck's track for `track`. The previous source (if any)
-    /// is stashed in the de-click state for the duration of the ramp,
-    /// then must be harvested by the engine via
-    /// [`Deck::take_finished_declick_source`] and bounced through the
-    /// trash channel — the audio thread never drops `Arc<Track>`.
+    /// is held by the de-click state while it fades out, then taken by
+    /// the engine via [`Deck::take_pending_disposal`] and bounced through
+    /// the trash channel — the audio thread never frees a track.
     ///
     /// Used by [`crate::Engine`] when applying [`crate::Command::DeckLoad`].
     pub fn swap_source(&mut self, track: Arc<Track>) {
         self.start_declick();
         let duration_secs = Self::track_duration_secs(&track);
-        self.source = Some(track);
+        self.replace_source(Some(track));
         self.position = 0.0;
         self.kl_rundown = 0.0;
         self.loop_region = None;
@@ -1598,7 +1610,7 @@ impl Deck {
     /// declick window then renders silence afterward.
     pub fn clear_source(&mut self) {
         self.start_declick();
-        self.source = None;
+        self.replace_source(None);
         self.position = 0.0;
         // A loop is set against a specific track's frames and means
         // nothing without it — same reasoning as `set_source`. Missing
@@ -1635,95 +1647,101 @@ impl Deck {
     /// new state. The render loop crossfades old → new over
     /// `declick_envelope.len()` samples.
     ///
-    /// Back-to-back transport mutations: if a ramp is already in
-    /// flight when this is called, the previous ramp's `prev_source`
-    /// would be clobbered by the new snapshot — and dropping it on
-    /// the audio thread is forbidden. We move it into
-    /// [`Self::pending_disposal`], which the engine drains after every
-    /// command and ferries through the trash channel.
+    /// A command may change several things: start, track, place, level.
+    /// Only the first finds the deck as it is being heard; until a ramp
+    /// has rendered a sample, what it fades from stands. Taking a fresh
+    /// snapshot each time faded from a state nobody had heard, which cut
+    /// off the one they had.
     fn start_declick(&mut self) {
-        let new_prev_source = self.source.clone();
-        let new_prev_position = self.position;
-        let new_prev_rate = self.rate;
-        let new_prev_playing = self.playing;
-        let new_prev_stretched = self.playing
+        let n = self.declick_envelope.len();
+        if matches!(
+            self.declick,
+            DeclickState::Active { samples_remaining, .. } if samples_remaining == n
+        ) {
+            return;
+        }
+        let stretched = self.playing
             && matches!(
                 self.lock_state,
                 KeyLockState::Engaged | KeyLockState::Engaging { .. }
             );
-        let n = self.declick_envelope.len();
+        let cut_short = std::mem::replace(
+            &mut self.declick,
+            DeclickState::Active {
+                prev_source: self.source.clone(),
+                prev_position: self.position,
+                prev_rate: self.rate,
+                prev_gain: self.gain,
+                prev_playing: self.playing,
+                prev_stretched: stretched,
+                samples_remaining: n,
+            },
+        );
+        self.retire_ramp(cut_short);
+    }
 
-        // If a ramp is already active, its prev_source needs to be
-        // surfaced for trash routing before we overwrite the slot.
-        if let DeclickState::Active {
-            prev_source: ref mut stranded,
-            ..
-        } = self.declick
-        {
-            if let Some(arc) = stranded.take() {
-                // Defensive: if pending_disposal was already populated
-                // (the user did *three* transport changes in a single
-                // block), keep the older one in pending and discard
-                // this one through pending too. Both reach the engine
-                // after this block; the engine drains both. We need
-                // somewhere to stage the *second* discard, but with
-                // only one pending slot we'd have to choose. In
-                // practice this is a < 2 ms window for a human-typed
-                // burst; the worst case is two-deep, handled here.
-                if self.pending_disposal.is_none() {
-                    self.pending_disposal = Some(arc);
-                } else {
-                    // Three-deep: the audio thread cannot drop and
-                    // cannot stash. Last resort: leak via mem::forget
-                    // and let the engine surface this via a counter.
-                    // (The engine's send_to_trash already implements
-                    // this fallback, so just hand the Arc to that
-                    // path on next harvest by reusing pending — we
-                    // need another slot.) For now, we accept that
-                    // four sub-ramp-window transport changes will
-                    // leak one Arc; PRD's de-click is 2 ms, and a
-                    // human can't generate 4 distinct transport
-                    // events within 2 ms, so this is theoretical.
-                    std::mem::forget(arc);
-                }
-            }
+    /// Put `track` on the deck, letting go of the one that was there.
+    fn replace_source(&mut self, track: Option<Arc<Track>>) {
+        if let Some(old) = std::mem::replace(&mut self.source, track) {
+            self.retire(old);
         }
+    }
 
-        self.declick = DeclickState::Active {
-            prev_source: new_prev_source,
-            prev_position: new_prev_position,
-            prev_rate: new_prev_rate,
-            prev_playing: new_prev_playing,
-            prev_stretched: new_prev_stretched,
-            samples_remaining: n,
+    /// Let go of one reference to a track without ever freeing it here.
+    ///
+    /// While the deck holds the same track somewhere else, this one cannot
+    /// be the last and is simply dropped: a start, a stop or a cue ends
+    /// with the fade's reference to the track that is still playing, and
+    /// sending each to the trash filled it within a few minutes.
+    fn retire(&mut self, track: Arc<Track>) {
+        let fading = match &self.declick {
+            DeclickState::Active { prev_source, .. } => prev_source.as_ref(),
+            DeclickState::Idle => None,
         };
-    }
-
-    /// Engine-only: take any `Arc<Track>` that became orphaned because a
-    /// new transport change started before the previous declick had
-    /// finished. Returns `None` in the common case.
-    pub(crate) fn take_pending_disposal(&mut self) -> Option<Arc<Track>> {
-        self.pending_disposal.take()
-    }
-
-    /// Engine-only: if a de-click ramp finished during the most recent
-    /// render block, take the snapshot's `prev_source` so the engine can
-    /// route it through the trash channel. Returns `None` if no ramp
-    /// finished or if the previous side held no track (e.g. fading in
-    /// from silence on first load).
-    pub(crate) fn take_finished_declick_source(&mut self) -> Option<Arc<Track>> {
-        if let DeclickState::Active {
-            samples_remaining: 0,
-            ..
-        } = &self.declick
-        {
-            if let DeclickState::Active { prev_source, .. } =
-                std::mem::replace(&mut self.declick, DeclickState::Idle)
-            {
-                return prev_source;
-            }
+        let held = self
+            .source
+            .as_ref()
+            .into_iter()
+            .chain(fading)
+            .chain(self.pending_disposal.iter().flatten())
+            .any(|other| Arc::ptr_eq(other, &track));
+        if held {
+            return;
         }
-        None
+        match self.pending_disposal.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => *slot = Some(track),
+            // The engine empties the slots after every command, so this is
+            // out of reach. Leaking a track beats freeing it here.
+            None => std::mem::forget(track),
+        }
+    }
+
+    fn retire_ramp(&mut self, ramp: DeclickState) {
+        if let DeclickState::Active {
+            prev_source: Some(track),
+            ..
+        } = ramp
+        {
+            self.retire(track);
+        }
+    }
+
+    /// Engine-only: a track this deck has finished with, if there is one,
+    /// to be routed through the trash channel. Call until it returns
+    /// `None`. A de-click ramp that ended in the last block gives up the
+    /// track it faded out here.
+    pub(crate) fn take_pending_disposal(&mut self) -> Option<Arc<Track>> {
+        if matches!(
+            self.declick,
+            DeclickState::Active {
+                samples_remaining: 0,
+                ..
+            }
+        ) {
+            let done = std::mem::replace(&mut self.declick, DeclickState::Idle);
+            self.retire_ramp(done);
+        }
+        self.pending_disposal.iter_mut().find_map(Option::take)
     }
 
     /// Borrow the loaded track, if any.
@@ -2164,7 +2182,7 @@ impl Deck {
             self.rate * (f64::from(t.sample_rate()) / engine_sr_f)
         });
         // Track frames per engine frame with the platter at the record's own
-        // speed: the rate key lock feeds the stretcher at.
+        // speed: what the stretcher is fed at, whatever the platter does.
         let feed_increment = self
             .source
             .as_ref()
@@ -2185,12 +2203,6 @@ impl Deck {
                 })
                 .flatten()
         });
-        // What the stretcher is asked for when it runs this block. Key
-        // lock feeds it the record at its own speed and has it make up
-        // the platter's; without key lock the pitch is the platter's, so
-        // the record is fed at the platter's speed and the stretcher only
-        // makes up what steadying asks. The playhead moves at the two
-        // together either way.
         let steady_factor = self.steadying.unwrap_or(1.0);
         // Track a platter run-down. The block-to-block rate drop accrues;
         // acceleration and a slow decay walk it back, so a steady fader
@@ -2213,14 +2225,20 @@ impl Deck {
         }
         let holds_pitch = self.key_lock_enabled
             && matches!(self.stretch_backend, dub_stretch::StretchBackend::DubOwn);
-        let (engaged_feed, engaged_tempo) = if holds_pitch {
-            // The record is fed at the pitch it is to be heard at, and
-            // the stretcher makes up the rest of the platter's speed.
-            let pitch = key_lock_pitch_rundown(self.rate, self.kl_rundown);
-            (feed_increment * pitch, self.rate / pitch * steady_factor)
+        // What the stretcher is asked for when it runs this block. It is fed
+        // the record at its own speed, always, and told two things: how fast
+        // the record goes by — the platter, times what steadying asks — and
+        // how high it plays, which is the platter's pitch unless key lock
+        // holds it. Both act on the sound that comes out next. The pitch
+        // used to be set by the speed of the feed instead, a sixth of a
+        // second of record ahead of what is heard: after every start, sound
+        // and playhead stayed apart by what the platter had gained meanwhile.
+        let engaged_pitch = if holds_pitch {
+            key_lock_pitch_rundown(self.rate, self.kl_rundown)
         } else {
-            (new_increment, steady_factor)
+            self.rate
         };
+        let engaged_tempo = self.rate * steady_factor;
         let engaged_increment = new_increment * steady_factor;
         // Whether the stretcher ran this block: only then did steadying
         // move the playhead.
@@ -2245,6 +2263,7 @@ impl Deck {
             prev_source,
             prev_position,
             prev_rate,
+            prev_gain,
             prev_playing,
             prev_stretched,
             samples_remaining,
@@ -2256,9 +2275,10 @@ impl Deck {
             // After this method runs, we want `i` to have advanced by
             // however many fade samples we render here.
             let total_frames = out.len() / stride;
-            let prev_increment = prev_source.as_ref().map_or(0.0, |t| {
-                *prev_rate * (f64::from(t.sample_rate()) / engine_sr_f)
-            });
+            let prev_feed = prev_source
+                .as_ref()
+                .map_or(1.0, |t| f64::from(t.sample_rate()) / engine_sr_f);
+            let prev_increment = *prev_rate * prev_feed;
 
             #[allow(clippy::cast_possible_truncation)]
             let fade_frames = (*samples_remaining as usize).min(total_frames);
@@ -2287,7 +2307,7 @@ impl Deck {
                             tlen,
                             env,
                             &mut self.read_cursor,
-                            engaged_feed,
+                            prev_feed,
                             None,
                             &mut self.stretch_in,
                             &mut self.stretch_out,
@@ -2299,7 +2319,7 @@ impl Deck {
                     }
                 } else if *prev_playing {
                     if let Some(t) = prev_source.as_ref() {
-                        let (l, r) = read_stereo_at(t, *prev_position);
+                        let [l, r] = t.read_at(*prev_position, prev_increment);
                         #[allow(clippy::cast_precision_loss)]
                         let tlen = t.frames() as f64;
                         let edge = track_tail_fade_scale(tlen, *prev_position, env);
@@ -2314,7 +2334,7 @@ impl Deck {
                 // New-side sample (silence if currently paused or no source).
                 let (new_l, new_r) = if self.playing {
                     if let Some(t) = self.source.as_ref() {
-                        let (l, r) = read_stereo_at(t, pos);
+                        let [l, r] = t.read_at(pos, new_increment);
                         #[allow(clippy::cast_precision_loss)]
                         let tlen = t.frames() as f64;
                         let edge = track_tail_fade_scale(tlen, pos, env);
@@ -2326,10 +2346,9 @@ impl Deck {
                     (0.0, 0.0)
                 };
 
-                let l = old_l * fade_out + new_l * fade_in;
-                let r = old_r * fade_out + new_r * fade_in;
-                chunk[offset] += l * gain;
-                chunk[offset + 1] += r * gain;
+                let (old_gain, new_gain) = (fade_out * *prev_gain, fade_in * gain);
+                chunk[offset] += old_l * old_gain + new_l * new_gain;
+                chunk[offset + 1] += old_r * old_gain + new_r * new_gain;
 
                 // Each side only advances when its play-state was true:
                 // a paused side reads silence and stays at its position.
@@ -2346,8 +2365,7 @@ impl Deck {
 
             frames_consumed_in_fade = fade_frames;
             // If we landed exactly on samples_remaining == 0, the engine
-            // will harvest prev_source via take_finished_declick_source
-            // after this render returns.
+            // takes prev_source away after this render returns.
         }
 
         // === Phase 2: steady-state playback (no fade) for the rest. ===
@@ -2401,7 +2419,7 @@ impl Deck {
                         frames_consumed_in_fade,
                         gain,
                         new_increment,
-                        engaged_feed,
+                        feed_increment,
                         loop_seam,
                         &mut pos,
                         &mut self.read_cursor,
@@ -2415,7 +2433,7 @@ impl Deck {
                     // --- Bypass path (raw resampler) — unchanged behaviour. ---
                     let env = &self.declick_envelope;
                     for chunk in out.chunks_exact_mut(stride).skip(frames_consumed_in_fade) {
-                        let (l, r) = read_looped(track, pos, loop_seam, env);
+                        let (l, r) = read_looped(track, pos, new_increment, loop_seam, env);
                         let edge = track_tail_fade_scale(track_len, pos, env);
                         chunk[offset] += l * gain * edge;
                         chunk[offset + 1] += r * gain * edge;
@@ -2436,7 +2454,7 @@ impl Deck {
                                     &self.declick_envelope,
                                     &mut self.read_cursor,
                                     pos,
-                                    engaged_feed,
+                                    feed_increment,
                                     loop_seam,
                                     &mut self.stretch_in,
                                     &mut self.stretch_out,
@@ -2456,8 +2474,9 @@ impl Deck {
                                 frames_consumed_in_fade,
                                 gain,
                                 engaged_tempo,
+                                engaged_pitch,
                                 engaged_increment,
-                                engaged_feed,
+                                feed_increment,
                                 loop_seam,
                                 &mut pos,
                                 &mut self.read_cursor,
@@ -2521,7 +2540,7 @@ impl Deck {
                 // re-prime cleanly at the new position.
                 if !matches!(self.lock_state, KeyLockState::Bypassed) {
                     if correction.abs() <= KL_MAX_REPIN_FRAMES {
-                        self.stretchers.splice.owe(correction / engaged_feed);
+                        self.stretchers.splice.owe(correction / feed_increment);
                     } else {
                         self.lock_state = KeyLockState::Bypassed;
                         self.settle_frames = 0;
@@ -2644,41 +2663,6 @@ fn track_tail_fade_scale(track_len: f64, pos: f64, env: &DeclickEnvelope) -> f32
     env.fade_out(i.min(n_u.saturating_sub(1)))
 }
 
-/// Linear-interpolation read of a stereo (or mono-as-stereo) sample
-/// from a track at a fractional position. Out-of-range positions
-/// return `(0.0, 0.0)` — a silent contribution.
-///
-/// Hot path: called once per output frame in steady playback, twice
-/// per frame during a de-click crossfade. `#[inline]` is a hint to
-/// LLVM, which will almost always honor it for a function this small.
-/// We deliberately avoid `inline(always)` (clippy::inline_always)
-/// because it disables the compiler's heuristics across LTO boundaries
-/// and can occasionally pessimize the call site.
-#[inline]
-fn read_stereo_at(track: &Track, pos: f64) -> (f32, f32) {
-    #[allow(clippy::cast_precision_loss)]
-    let track_len = track.frames() as f64;
-    #[allow(clippy::cast_precision_loss)]
-    let last_index_f = (track.frames().saturating_sub(1)) as f64;
-    if pos < 0.0 || pos >= track_len {
-        return (0.0, 0.0);
-    }
-    let i_floor = pos.floor();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let idx = i_floor as usize;
-    #[allow(clippy::cast_possible_truncation)]
-    let frac = (pos - i_floor) as f32;
-    let a = track.frame(idx);
-    let b = if i_floor < last_index_f {
-        track.frame(idx + 1)
-    } else {
-        a
-    };
-    let l = a[0] + (b[0] - a[0]) * frac;
-    let r = a[1] + (b[1] - a[1]) * frac;
-    (l, r)
-}
-
 // === M14 key-lock engaged-render helpers (free fns so the per-block borrow of
 // one `DeckStretchers` backend stays disjoint from the deck's other fields). ===
 
@@ -2689,7 +2673,7 @@ fn read_stereo_at(track: &Track, pos: f64) -> (f32, f32) {
 /// cross-fade, and one definition means they cannot drift apart.
 type LoopSeam = (f64, f64, f64, f64);
 
-/// Read the source at `pos` with the loop seam applied.
+/// Read the source at `pos`, moving at `step`, with the loop seam applied.
 ///
 /// In the last `x` frames before `out` the loop tail is blended into
 /// the audio that leads into `in` (one loop-length back), so when the
@@ -2699,14 +2683,15 @@ type LoopSeam = (f64, f64, f64, f64);
 fn read_looped(
     track: &Track,
     pos: f64,
+    step: f64,
     seam: Option<LoopSeam>,
     env: &DeclickEnvelope,
 ) -> (f32, f32) {
-    let (mut l, mut r) = read_stereo_at(track, pos);
+    let [mut l, mut r] = track.read_at(pos, step);
     if let Some((lin, lout, len, x)) = seam {
         if x > 0.0 && pos >= lout - x && pos < lout && pos >= lin {
             let t = (pos - (lout - x)) / x;
-            let (pl, pr) = read_stereo_at(track, pos - len);
+            let [pl, pr] = track.read_at(pos - len, step);
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let idx = (t * f64::from(env.len())) as u32;
             let fade_in = env.fade_in(idx);
@@ -2756,7 +2741,7 @@ fn kl_refill<S: TimeStretcher>(
         // A loop's seam can leave the cursor between frames; reading there
         // would be a filter on the whole record.
         let at = if whole_frames { rc.round() } else { rc };
-        let (l, r) = read_looped(track, at, seam, env);
+        let (l, r) = read_looped(track, at, feed_increment, seam, env);
         let edge = track_tail_fade_scale(track_len, at, env);
         stretch_in[k * 2] = l * edge;
         stretch_in[k * 2 + 1] = r * edge;
@@ -2871,14 +2856,14 @@ fn kl_prime<S: TimeStretcher>(
 }
 
 /// Render the steady-state engaged path for one block: the record goes to
-/// `stretcher` at `feed_increment` and comes back `rate` times as fast, with
-/// the bypass↔engaged equal-power crossfade while `*lock_state` is
-/// `Engaging`. The audible playhead `*pos` advances by `new_increment` per
+/// `stretcher` at `feed_increment` and comes back `tempo` times as fast and
+/// `pitch` times as high, with the bypass↔engaged equal-power crossfade
+/// while `*lock_state` is `Engaging`. The audible playhead `*pos` advances by `new_increment` per
 /// output frame in every state, so the publish path is unchanged;
 /// `*read_cursor` is the (leading) stretcher feed.
 #[allow(clippy::too_many_arguments)]
-fn render_engaged<S: TimeStretcher>(
-    stretcher: &mut S,
+fn render_engaged(
+    stretcher: &mut dub_stretch::SpliceStretcher,
     track: &Track,
     track_len: f64,
     declick_env: &DeclickEnvelope,
@@ -2888,7 +2873,8 @@ fn render_engaged<S: TimeStretcher>(
     offset: usize,
     start: usize,
     gain: f32,
-    rate: f64,
+    tempo: f64,
+    pitch: f64,
     new_increment: f64,
     feed_increment: f64,
     seam: Option<LoopSeam>,
@@ -2900,11 +2886,15 @@ fn render_engaged<S: TimeStretcher>(
     out_read: &mut usize,
     lock_state: &mut KeyLockState,
 ) {
-    // The stretcher changes the length of what it is fed and nothing else:
-    // played `rate` times as fast, it lasts `1 / rate` as long. `rate > 0`
-    // is guaranteed by the engage predicate and the bounds on steadying.
-    stretcher.set_time_ratio(1.0 / rate);
-    stretcher.set_pitch_scale(1.0);
+    // What it has already handed over was made at the old tempo and is
+    // played at the new one: put the difference on its account, or the sound
+    // is off the playhead by that much after every change of speed.
+    #[allow(clippy::cast_precision_loss)]
+    let waiting = out_len.saturating_sub(*out_read) as f64;
+    stretcher.owe(waiting * (tempo - stretcher.tempo()));
+    // `tempo > 0` is guaranteed by the engage predicate and the bounds on
+    // steadying.
+    stretcher.set_ratios(1.0 / tempo, pitch);
 
     for chunk in out.chunks_exact_mut(stride).skip(start) {
         let (sl, sr) = kl_next(
@@ -2922,7 +2912,7 @@ fn render_engaged<S: TimeStretcher>(
         );
         let (l, r) = match *lock_state {
             KeyLockState::Engaging { i } => {
-                let (bl, br) = read_looped(track, *pos, seam, declick_env);
+                let (bl, br) = read_looped(track, *pos, new_increment, seam, declick_env);
                 let edge = track_tail_fade_scale(track_len, *pos, declick_env);
                 let fade_in = lock_xfade.fade_in(i);
                 let fade_out = 1.0 - fade_in;
@@ -2975,7 +2965,7 @@ fn render_disengaging<S: TimeStretcher>(
     lock_state: &mut KeyLockState,
 ) {
     for chunk in out.chunks_exact_mut(stride).skip(start) {
-        let (bl, br) = read_looped(track, *pos, seam, declick_env);
+        let (bl, br) = read_looped(track, *pos, new_increment, seam, declick_env);
         let edge = track_tail_fade_scale(track_len, *pos, declick_env);
         let (l, r) = if let KeyLockState::Disengaging { i } = *lock_state {
             let (sl, sr) = kl_next(
@@ -3028,7 +3018,7 @@ impl Deck {
     /// dominating the first chunk.
     pub(crate) fn quiesce_declick_for_test(&mut self) {
         self.declick = DeclickState::Idle;
-        self.pending_disposal = None;
+        self.pending_disposal = [const { None }; PENDING_DISPOSAL_SLOTS];
     }
 }
 
@@ -3624,6 +3614,114 @@ mod tests {
                     (on as f64 - off as f64) / 48.0
                 );
             }
+        }
+    }
+
+    /// The platter coming up to speed: from `from` to record speed over
+    /// `secs`, then steady. The start button, or a record let go.
+    fn kl_spin_up(deck: &mut Deck, from: f64, secs: f64, then: usize) -> Vec<f32> {
+        let ramp = (secs * 48_000.0 / 256.0) as usize;
+        let mut all = Vec::new();
+        for b in 0..ramp {
+            deck.set_rate(from + (1.0 - from) * (b as f64 + 1.0) / ramp as f64);
+            all.extend(kl_render(deck, 1, 256));
+        }
+        all.extend(kl_render(deck, then, 256));
+        all
+    }
+
+    /// Key lock engages while the platter is still coming up to speed. The
+    /// pitch was set in front of the stretcher, which holds a sixth of a
+    /// second of record: what was already in there played on at the old
+    /// speed, and after a start from the button the sound stayed 48 ms
+    /// behind the waveform until the next cue or scratch (2026-12-23).
+    #[test]
+    fn key_lock_is_with_the_playhead_after_a_slow_start() {
+        let (track, clicks) = kl_click_track(48_000 * 6);
+        for (from, secs) in [(0.0, 0.7), (0.3, 0.6), (0.4, 0.25), (1.4, 0.8)] {
+            let render = |lock: bool| {
+                let mut deck = test_deck();
+                deck.set_source(track.clone());
+                deck.set_playing(true);
+                deck.set_stretch_backend(dub_stretch::StretchBackend::DubOwn);
+                deck.set_key_lock(lock);
+                deck.quiesce_declick_for_test();
+                kl_spin_up(&mut deck, from, secs, 700)
+            };
+            let (locked, unlocked) = (render(true), render(false));
+            for &click in &clicks[3..7] {
+                let off = (click - 24_000..click + 48_000)
+                    .find(|&i| unlocked[i * 2].abs() > 0.5)
+                    .expect("the click is in the unlocked output");
+                let on = (off.saturating_sub(4_800)..off + 4_800)
+                    .find(|&i| locked[i * 2].abs() > 0.5)
+                    .expect("the click is in the locked output");
+                assert!(
+                    on.abs_diff(off) <= 144,
+                    "x{from} to x1 in {secs} s: the hit is {:.1} ms from its place",
+                    (on as f64 - off as f64) / 48.0
+                );
+            }
+        }
+    }
+
+    /// And plays the right pitch as soon as the platter is there. For 0.15 s
+    /// after such a start the record already in the stretcher came out up to
+    /// 125 cents flat.
+    #[test]
+    fn key_lock_is_in_tune_as_soon_as_the_platter_is() {
+        let mut deck = test_deck();
+        deck.set_source(kl_sine_track(440.0, 48_000 * 6));
+        deck.set_playing(true);
+        deck.set_stretch_backend(dub_stretch::StretchBackend::DubOwn);
+        deck.set_key_lock(true);
+        deck.quiesce_declick_for_test();
+        let ramp = 0.25;
+        let out = kl_spin_up(&mut deck, 0.4, ramp, 200);
+        // 60 ms from when the platter reached speed, by its zero crossings.
+        let from = (ramp * 48_000.0) as usize + 480;
+        let ups: Vec<f64> = (from..from + 2_880)
+            .filter(|&i| out[i * 2] <= 0.0 && out[(i + 1) * 2] > 0.0)
+            .map(|i| {
+                let (a, b) = (f64::from(out[i * 2]), f64::from(out[(i + 1) * 2]));
+                i as f64 - a / (b - a)
+            })
+            .collect();
+        let hz = 48_000.0 * (ups.len() - 1) as f64 / (ups[ups.len() - 1] - ups[0]);
+        let cents = 1_200.0 * (hz / 440.0).log2();
+        assert!(
+            cents.abs() < 10.0,
+            "{cents:.0} cents off just after the start"
+        );
+    }
+
+    /// Nearly every file is at 44.1 kHz and the interface at 48. Read with a
+    /// straight line between samples, a track lost 2 dB of its top octave
+    /// and gained false sound 16 dB under it, LOCK on or off.
+    #[test]
+    fn a_44_1_file_keeps_its_treble_locked_or_not() {
+        let hz = 14_000.0f32;
+        let mut s = Vec::with_capacity(44_100 * 6);
+        for i in 0..44_100 * 3 {
+            let v = (std::f32::consts::TAU * hz * i as f32 / 44_100.0).sin() * 0.5;
+            s.extend([v, v]);
+        }
+        let track = const_track(&s, 2, 44_100);
+        for lock in [false, true] {
+            let mut deck = test_deck();
+            deck.set_source(track.clone());
+            deck.set_playing(true);
+            deck.set_stretch_backend(dub_stretch::StretchBackend::DubOwn);
+            deck.set_key_lock(lock);
+            deck.quiesce_declick_for_test();
+            let out = kl_render(&mut deck, 300, 256);
+            let tail: Vec<f64> = out[24_000 * 2..60_000 * 2]
+                .chunks_exact(2)
+                .map(|f| f64::from(f[0]))
+                .collect();
+            let power = tail.iter().map(|v| v * v).sum::<f64>() / tail.len() as f64;
+            let level = 10.0 * (power / 0.125).log10();
+            assert!(level.abs() < 0.15, "lock {lock}: 14 kHz at {level:.2} dB");
         }
     }
 
@@ -4828,36 +4926,22 @@ mod tests {
         deck.swap_source(track_b.clone()); // displaces A's prev (None) → no strand
         deck.swap_source(track_c.clone()); // displaces B which was prev → goes to pending_disposal
 
-        // Verify: at this point, current = C, prev (in active declick) = B,
-        // pending_disposal might contain... let's just check the harvest
-        // surfaces the right Arcs.
-        let pending = deck.take_pending_disposal();
-        // After two swaps: pending_disposal holds the second-to-last
-        // prev (which was the first-swap's prev_source, i.e. None or
-        // an empty slot). In our specific sequence:
-        //   set_source(A): prev=None, no strand.
-        //   swap_source(B): displaces declick.prev_source (which was None
-        //                   from set_source's start_declick), nothing to
-        //                   stash; new prev = current source (A).
-        //   swap_source(C): declick.prev_source was Some(A); stash A in
-        //                   pending_disposal; new prev = B.
-        // So pending_disposal contains A.
-        assert!(pending.is_some(), "pending_disposal should hold A");
-        assert!(Arc::ptr_eq(pending.as_ref().unwrap(), &track_a));
+        // No sample has been rendered, so the fade is still from what was
+        // heard before any of this: silence. A and B were never heard and
+        // are both waiting to be taken away.
+        let first = deck.take_pending_disposal().expect("A waits");
+        let second = deck.take_pending_disposal().expect("B waits");
+        assert!(Arc::ptr_eq(&first, &track_a));
+        assert!(Arc::ptr_eq(&second, &track_b));
+        assert!(deck.take_pending_disposal().is_none());
+        drop((first, second));
+        assert_eq!(Arc::strong_count(&track_b), count_b_initial);
 
-        // Drop pending so the count goes back to start_a.
-        drop(pending);
-
-        // Now finish the fade so prev_source (= B) gets surfaced.
         let mut rt = RealtimeContext::new();
         let mut out = vec![0.0f32; 256 * 2];
-        deck.set_playing(true); // adds another declick layer; but we just want to drive render
-        deck.quiesce_declick_for_test(); // simpler: skip & start fresh
-                                         // Re-test the harvest: the prior render should've already
-                                         // bookkept; with quiesce we lose state, so this assertion
-                                         // section is observational. The real RT-safety contract is
-                                         // tested by `rt-audit`.
+        deck.set_playing(true);
         deck.render(&mut rt, &mut out, 48_000.0);
+        assert!(deck.take_pending_disposal().is_none(), "C is still playing");
 
         // The original Arcs survived without RT-thread drops.
         assert_eq!(
@@ -4865,10 +4949,11 @@ mod tests {
             count_a_initial,
             "A's count should be restored"
         );
-        // B was stashed inside the deck's declick state when we quiesced
-        // (which dropped it). C is in the deck's source slot.
-        let _ = count_b_initial;
-        assert!(Arc::strong_count(&track_c) >= count_c_initial);
+        assert_eq!(
+            Arc::strong_count(&track_c),
+            count_c_initial + 1,
+            "the deck's source slot, and nothing left over from the fade"
+        );
     }
 
     #[test]

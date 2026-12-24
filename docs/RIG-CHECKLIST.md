@@ -225,6 +225,10 @@ Clear these first; they are the open items in `history/CURRENT.md`.
       both lock from the records themselves.
 - [ ] `hands` Audio 6 with Traktor MK2 vinyl (and MK1 if you have it), both
       decks on TC → both lock.
+- [ ] `hands` Swap the left and right phono plugs of deck A's turntable,
+      press CALIBRATE with the record playing → the deck plays forward and
+      the SIGNAL panel says in amber that the plugs are swapped. Put them
+      back, press CALIBRATE again → the amber line is gone.
 - [ ] `hands` Lift the needle mid-play, drop it elsewhere → re-locks, no click or
       runaway.
 - [ ] `hands` Stop the platter by hand, start it → the waveform keeps its zoom
@@ -249,7 +253,7 @@ Clear these first; they are the open items in `history/CURRENT.md`.
       occasional scratching (the takes, back to back) → no xruns, no click
       or dropout in the recorded output, no stall dumps.
 - [ ] `hands` Two decks beatmatched → the strips scroll at the same speed and the
-      beat spacing matches; the phase meter reads late above the line.
+      beat spacing matches; the phase meter reads late below the line.
 - [ ] `hands` Waveforms never jump left/right while a deck plays steadily.
 - [ ] `loop` Key lock at a pitched platter (the −8 % and +8 % steps, a
       test tone on the deck) → the tone comes out at its own pitch.
@@ -317,6 +321,9 @@ and its import all stay inside the scratch folder.
       starts on the music (needle-drop auto-start); run-out → it stops.
 - [ ] `hands` REC armed, drop a real needle → recording starts on the
       music; run-out → it stops. Once per cut.
+- [ ] `hands` Rip a side with nothing else running → no **DROPOUT** in the
+      bar or the review. Once more with a browser opened during it → a
+      dropout, if there is one, is heard where it is marked.
 - [ ] `loop` While recording, dragging a library track onto a deck is refused.
 - [ ] `loop` Review: the tracklist splits sensibly; edit titles, artist, genre
       (suggestions from the library, a new genre accepted) → fields
@@ -364,11 +371,15 @@ and its import all stay inside the scratch folder.
 
 ## 9. Robustness
 
-- [ ] `hands` Unplug the interface mid-playback → the engine stops cleanly and the
-      app says so; plug it back → playback can resume. Note exactly what
-      the app showed.
-- [ ] `hands` Sleep and wake the Mac with Dub running → audio comes back without
-      artefacts.
+- [ ] `hands` One deck on INT, one on TC, both playing. Pull the interface's
+      USB cable → a plate says it is gone, both tracks stay on their decks.
+      Plug it back → the INT deck plays on from where it stopped, the TC deck
+      as soon as the needle reads. Note how many seconds it took.
+- [ ] `hands` The same with a quick slip: out and straight back in. The music is
+      back by itself within a few seconds.
+- [ ] `hands` The same, plugged back into another USB port.
+- [ ] `hands` Sleep and wake the Mac with Dub running → both decks are still
+      loaded and the sound comes back by itself without artefacts.
 - [ ] `loop` 60 minutes of the takes and scripted presses, then quit →
       no crash, no orphan processes (`pgrep -l Dub` is empty), no stall
       dumps.

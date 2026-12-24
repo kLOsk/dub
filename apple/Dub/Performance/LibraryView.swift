@@ -1425,9 +1425,8 @@ struct LibraryView: View {
         // the intermediate recompute and lets `refreshTracks`'s
         // own MainActor block do the single combined swap when
         // the new rows arrive.
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            handleLibraryDrop(providers)
-        }
+        .onDrop(of: [.fileURL], delegate: LibraryDropDelegate(
+            manualOrder: { false }, onImport: importDropped))
         .background {
             LibraryTextFocusDismissMonitor()
         }
@@ -2637,9 +2636,9 @@ struct LibraryView: View {
         // write sites (`navigateToSibling`, `completeReveal`,
         // `refreshTracks`) call it explicitly, so the model-side
         // `librarySelection` stays in lock-step.
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-            handleLibraryDrop(providers)
-        }
+        .onDrop(of: [.fileURL], delegate: LibraryDropDelegate(
+            manualOrder: { isCrateManualOrder }, onImport: importDropped,
+            onMoveToEnd: { ids in performCrateReorder(draggedIds: ids, toSlot: sortedTrackIds.count) }))
     }
 
     /// The table's columns: the pinned indicator gutter, then the
@@ -3018,17 +3017,6 @@ struct LibraryView: View {
         columnWidthsStorage = encoded
     }
 
-    /// In-process drag type carrying the crate-reorder payload. Kept
-    /// distinct from `public.file-url` (the deck/sidebar drop) so the
-    /// in-list reorder drop targets only ever react to a row drag
-    /// that originated inside the open crate, never to a Finder file
-    /// drag. The payload is a newline-joined list whose first line is
-    /// the `DUBCRATE` sentinel followed by the dragged track ids in
-    /// visual order. A custom reverse-DNS identifier is fine for an
-    /// in-process drag without a UTI declaration in Info.plist.
-    fileprivate static let crateReorderType =
-        UTType(exportedAs: "com.dub.crate-track-order")
-
     /// Commits a drag-reorder to a 0-based insertion slot in `0…count`
     /// (the value the AppKit document wrapper computes from the drop's
     /// y-position; `count` means "after the last row"). Removes the
@@ -3067,28 +3055,6 @@ struct LibraryView: View {
         order.insert(contentsOf: draggedIds, at: insertAt)
         guard order != current else { return }
         model.setCrateOrder(crateId, orderedTrackIds: order)
-    }
-
-    /// Decode a `DUBCRATE`-tagged reorder payload off an item
-    /// provider and hand the dragged track ids back on the main
-    /// actor. Item-provider loads complete on an arbitrary queue, so
-    /// the completion hops to the main thread before mutating order.
-    private func loadCrateReorderPayload(
-        from provider: NSItemProvider,
-        then apply: @escaping ([String]) -> Void
-    ) {
-        provider.loadDataRepresentation(
-            forTypeIdentifier: Self.crateReorderType.identifier
-        ) { data, _ in
-            guard let data,
-                  let text = String(data: data, encoding: .utf8)
-            else { return }
-            let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            guard lines.first == "DUBCRATE" else { return }
-            let ids = Array(lines.dropFirst()).filter { !$0.isEmpty }
-            guard !ids.isEmpty else { return }
-            DispatchQueue.main.async { apply(ids) }
-        }
     }
 
     private func syncModelPrimarySelection() {
@@ -3396,24 +3362,7 @@ struct LibraryView: View {
     /// `provider.loadItem` callbacks fire on an arbitrary queue, so
     /// the URL collector is serialised through a dedicated queue
     /// before the main-actor import hop.
-    private func handleLibraryDrop(_ providers: [NSItemProvider]) -> Bool {
-        // A crate-reorder drag that lands in the list's empty area
-        // (below the last row, or anywhere not over a specific row)
-        // means "move to the end". The dragged provider also carries
-        // a file URL, so without this guard the drop would fall
-        // through to the importer and re-import the track's own file.
-        // Detecting the reorder payload here is what makes the
-        // end-of-playlist drop work.
-        if isCrateManualOrder,
-           let reorderProvider = providers.first(where: {
-               $0.hasItemConformingToTypeIdentifier(Self.crateReorderType.identifier)
-           })
-        {
-            loadCrateReorderPayload(from: reorderProvider) { ids in
-                performCrateReorder(draggedIds: ids, toSlot: sortedTrackIds.count)
-            }
-            return true
-        }
+    private func importDropped(_ providers: [NSItemProvider]) -> Bool {
         guard libraryModel.libraryIsOpen, !libraryModel.libraryImportInProgress else { return false }
         let collector = DispatchQueue(label: "com.dub.library-drop-collector")
         var urls: [URL] = []
@@ -3663,30 +3612,29 @@ struct LibraryView: View {
     /// the normal refresh path, whose completion consumes the
     /// pending id (and silently drops it when the track no longer
     /// exists in the library).
-    /// Ask, then take the missing tracks out of the library. The sheet
-    /// says what goes with them, and that another app's library will
-    /// bring its own back.
+    /// Ask, then take the missing tracks out of the library
+    /// (`RemoveMissingQuestion`).
     private func confirmRemoveMissing(_ ids: [String]) {
         guard !ids.isEmpty else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = ids.count == 1
-            ? "Remove this missing track from the library?"
-            : "Remove \(ids.count) missing tracks from the library?"
-        alert.informativeText =
-            "Their cues, grids and places in crates go with them, and this cannot be undone. "
-            + "No file is deleted. A track that another app's library still lists "
-            + "comes back the next time that library is read."
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
-        alert.buttons.first?.hasDestructiveAction = true
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
         let library = model.library
         Task { @MainActor in
-            let removed = await Task.detached(priority: .userInitiated) {
-                (try? library.removeMissingTracks(trackIds: ids)) ?? 0
+            // Asks the drives, and one that sleeps answers late.
+            let split = await Task.detached(priority: .userInitiated) {
+                try? library.splitMissing(trackIds: ids)
             }.value
-            guard removed > 0 else { return }
+            guard let split else { return }
+            if let question = RemoveMissingQuestion(split) {
+                guard question.confirmed() else { return }
+                do {
+                    _ = try await Task.detached(priority: .userInitiated) {
+                        try library.removeMissingTracks(
+                            trackIds: ids, includeUnplugged: question.unplugged)
+                    }.value
+                } catch {
+                    model.surfaceError("Nothing was removed: \(error.localizedDescription)")
+                    return
+                }
+            }
             rowSelection.selectedTrackIds = []
             rowSelection.selectionAnchorId = nil
             model.refreshMissingTrackCount()

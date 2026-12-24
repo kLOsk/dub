@@ -16,8 +16,9 @@ thiserror = { workspace = true }
 flacenc = { workspace = true }
 # FLAC metadata block editor (MIT): Vorbis comments + embedded PICTURE.
 metaflac = { workspace = true }
+# The decoder the decks play with: every file is read back and compared
+# before the recording it came from may be deleted.
+symphonia = { workspace = true }
 
 [dev-dependencies]
-# Decode round-trip verification uses the same decoder the app ships.
-symphonia = { workspace = true }
 tempfile = "3"

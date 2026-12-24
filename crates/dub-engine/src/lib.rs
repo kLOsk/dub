@@ -65,8 +65,8 @@ pub use siren_bank::{
 pub use thru::{ThruAttachError, ThruInputConfig, ThruSource};
 pub use timecode::{
     AttachError as TimecodeAttachError, LiftIntent, LiftPolicy, TimecodeInput, TimecodeInputConfig,
-    DEFAULT_AMPLITUDE_THRESHOLD, DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_DISENGAGE_THRESHOLD,
-    DEFAULT_STICKY_BLOCKS_TO_DISENGAGE,
+    WiringReport, DEFAULT_AMPLITUDE_THRESHOLD, DEFAULT_CONFIDENCE_THRESHOLD,
+    DEFAULT_DISENGAGE_THRESHOLD, DEFAULT_STICKY_BLOCKS_TO_DISENGAGE,
 };
 
 pub use dub_timecode::{SourceClass, SourceClassifier};
@@ -133,6 +133,14 @@ fn siren_limit(x: f32) -> f32 {
     (SIREN_LIMIT_KNEE + range * bent).copysign(x)
 }
 
+/// How long the siren's level takes to follow the DUB knob, as a time
+/// constant: too short to hear as a fade, too long to hear as a tick.
+const SIREN_VOLUME_GLIDE_SECS: f32 = 0.005;
+
+fn siren_volume_glide(sample_rate: f32) -> f32 {
+    1.0 - (-1.0 / (SIREN_VOLUME_GLIDE_SECS * sample_rate.max(1.0))).exp()
+}
+
 /// `frames` at `speed` × the native rate (`0.65` = slower = longer).
 fn scale_frames(frames: u32, speed: f32) -> u32 {
     if frames == 0 {
@@ -177,6 +185,28 @@ pub enum ControlMode {
     /// returns to the external mixer. No track plays. This is the dub DJ's
     /// dedicated FX unit: you swap a turntable for it via the source switch.
     Fx,
+}
+
+impl ControlMode {
+    /// Whether a deck in this mode may be lent to another deck's tune while
+    /// Quick Scratch is on (PRD §7.2). On THRU and DUB FX the deck carries
+    /// live sound that its transport knows nothing about.
+    #[must_use]
+    pub const fn hosts_a_double(self) -> bool {
+        matches!(self, Self::Internal | Self::Timecode)
+    }
+
+    /// The mode as the telemetry publishes it: 0 Internal · 1 Timecode ·
+    /// 2 Thru · 3 Fx — the FFI's `DeckTelemetry.control_mode`.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Internal => 0,
+            Self::Timecode => 1,
+            Self::Thru => 2,
+            Self::Fx => 3,
+        }
+    }
 }
 
 /// Input frames captured for a channel-whitening calibration (~1 s at
@@ -497,8 +527,13 @@ pub struct Engine {
     /// skips it (siren plays dry) when the echo is off.
     siren_echo: [dub_dsp::Pt2399; DECK_COUNT],
     siren_echo_active: [bool; DECK_COUNT],
-    /// Per-deck siren output level (the GS1 "Volume" knob), default unity.
+    /// Per-deck siren output level, default unity, and where it is on its
+    /// way there: the DUB knob moves it while a key is held, and set in one
+    /// sample every notch of the knob ticked.
     siren_volume: [f32; DECK_COUNT],
+    siren_volume_now: [f32; DECK_COUNT],
+    /// Per-sample share of the way left that `siren_volume_now` covers.
+    siren_volume_glide: f32,
     /// The echo time the DUB knob (or Expert TIME) last set, ms; 0 until
     /// set. What the echo goes back to when a shot is not beat-matched.
     siren_echo_knob_ms: [f32; DECK_COUNT],
@@ -762,6 +797,8 @@ impl Engine {
             siren_echo: std::array::from_fn(|_| dub_dsp::Pt2399::new(sample_rate)),
             siren_echo_active: [false; DECK_COUNT],
             siren_volume: [1.0; DECK_COUNT],
+            siren_volume_now: [1.0; DECK_COUNT],
+            siren_volume_glide: siren_volume_glide(sample_rate),
             siren_echo_knob_ms: [0.0; DECK_COUNT],
             siren_echo_beat_ms: [0.0; DECK_COUNT],
             siren_speed: [1.0; DECK_COUNT],
@@ -864,6 +901,8 @@ impl Engine {
             siren_echo: std::array::from_fn(|_| dub_dsp::Pt2399::new(sample_rate)),
             siren_echo_active: [false; DECK_COUNT],
             siren_volume: [1.0; DECK_COUNT],
+            siren_volume_now: [1.0; DECK_COUNT],
+            siren_volume_glide: siren_volume_glide(sample_rate),
             siren_echo_knob_ms: [0.0; DECK_COUNT],
             siren_echo_beat_ms: [0.0; DECK_COUNT],
             siren_speed: [1.0; DECK_COUNT],
@@ -927,6 +966,41 @@ impl Engine {
         self.timecode_inputs
             .get_mut(deck_idx)
             .and_then(Option::take)
+    }
+
+    /// Whether `deck_idx` is driven from a turntable input.
+    #[must_use]
+    pub fn has_timecode_input(&self, deck_idx: usize) -> bool {
+        matches!(self.timecode_inputs.get(deck_idx), Some(Some(_)))
+    }
+
+    /// Put the turntable of `deck_idx` on a new input stream: the audio
+    /// interface went and came back, and the stream it fed is dead. The
+    /// deck keeps everything it knew — the record named, the calibration,
+    /// THRU and its taps — and what the needle reads next is a needle
+    /// drop: the track carries on from where it stopped, however far the
+    /// record turned while nothing was listening.
+    ///
+    /// Off-RT, on an engine no callback owns.
+    ///
+    /// # Errors
+    /// Hands `rx` back when the deck has no timecode input to put it on.
+    pub fn reconnect_timecode_input(
+        &mut self,
+        deck_idx: usize,
+        rx: ringbuf::HeapCons<f32>,
+    ) -> Result<(), ringbuf::HeapCons<f32>> {
+        let Some(input) = self
+            .timecode_inputs
+            .get_mut(deck_idx)
+            .and_then(Option::as_mut)
+        else {
+            return Err(rx);
+        };
+        input.reconnect(rx);
+        self.tc_drift[deck_idx].note_remap();
+        self.tc_display_rate[deck_idx].reset();
+        Ok(())
     }
 
     /// Read-only view of the most recent decoder output for a deck.
@@ -1347,6 +1421,9 @@ impl Engine {
         self.drive_timecode_inputs();
 
         self.advance_quick_scratch(out.len() / num_channels);
+        for voice in &mut self.samplers {
+            voice.begin_block();
+        }
 
         for sample in out.iter_mut() {
             *sample = 0.0;
@@ -1532,13 +1609,16 @@ impl Engine {
                     self.siren_echo_active[idx] = false;
                 }
             }
-            let vol = self.siren_volume[idx] * SIREN_BUS_TRIM;
+            let to = self.siren_volume[idx];
+            let mut volume = self.siren_volume_now[idx];
             for f in 0..n {
-                let s = siren_limit(scratch[f * 2] * vol);
+                volume += (to - volume) * self.siren_volume_glide;
+                let s = siren_limit(scratch[f * 2] * volume * SIREN_BUS_TRIM);
                 let o = (done + f) * num_channels + first_us;
                 out[o] += s;
                 out[o + 1] += s;
             }
+            self.siren_volume_now[idx] = volume;
             done += n;
         }
         let siren_code = self.siren[idx]
@@ -1574,17 +1654,6 @@ impl Engine {
         }
     }
 
-    /// The control mode as the telemetry publishes it: 0 Internal ·
-    /// 1 Timecode · 2 Thru · 3 Fx — the FFI's `DeckTelemetry.control_mode`.
-    const fn mode_code(mode: ControlMode) -> u8 {
-        match mode {
-            ControlMode::Internal => 0,
-            ControlMode::Timecode => 1,
-            ControlMode::Thru => 2,
-            ControlMode::Fx => 3,
-        }
-    }
-
     /// For each deck with a timecode input attached, drain whatever
     /// audio has arrived since last block, decode it, and translate
     /// the decoder's `(rate, confidence)` into deck transport. This is
@@ -1616,7 +1685,7 @@ impl Engine {
                 // reported the `DUB FX` (or `THRU`) it was switched to,
                 // and its pane stayed a turntable.
                 self.decks[idx].publish_source_state(
-                    Self::mode_code(self.control_mode[idx]),
+                    self.control_mode[idx].code(),
                     0,
                     false,
                     false,
@@ -1640,6 +1709,7 @@ impl Engine {
                         synthetic: input.synthetic(),
                         counting: input.counting(),
                         detecting: input.is_detecting_vinyl(),
+                        wiring: input.wiring(),
                     },
                     input.vinyl_seq(),
                     input.speed_factor(),
@@ -1882,7 +1952,7 @@ impl Engine {
                 SourceClass::Timecode => 1,
                 SourceClass::Record => 2,
             };
-            let mode_code = Self::mode_code(self.control_mode[idx]);
+            let mode_code = self.control_mode[idx].code();
             let (now_calibrated, now_calibrating) = {
                 let input = self.timecode_inputs[idx].as_ref();
                 (
@@ -2426,6 +2496,13 @@ impl Engine {
                 position_frames,
             } => {
                 if let Some(d) = self.decks.get_mut(idx as usize) {
+                    // The loop would fold a jump out of it straight back
+                    // in. Where the DJ asks to be wins.
+                    if d.loop_region()
+                        .is_some_and(|(lin, lout)| !(lin..lout).contains(&position_frames))
+                    {
+                        d.clear_loop();
+                    }
                     d.set_position_frames(position_frames);
                 }
                 // A deliberate jump (cue pad, overview tap) — re-anchor
@@ -2892,13 +2969,10 @@ impl Engine {
                 // read-once-and-hold value; the deck never observes the
                 // library reactively.
                 d.set_gain(gain);
-                // The OLD Arc<Track> (if any) now lives inside the
-                // deck's de-click state for the duration of the ramp;
-                // we'll harvest it after the next render block via
-                // `take_finished_declick_source`. If there was already
-                // a ramp in flight when we called swap, an even-older
-                // Arc may have been displaced into the deck's
-                // pending_disposal slot — sweep that immediately.
+                // The old track (if any) lives inside the deck's de-click
+                // state while it fades and is swept after the block that
+                // ends it. One that a second change displaced before it
+                // was ever heard waits already — sweep that now.
                 self.sweep_deck_disposal(idx as usize);
             }
             Command::SamplerLoad { slot, source } => {
@@ -3103,9 +3177,17 @@ impl Engine {
             };
             // The tune keeps playing on the other deck, out of the other
             // mixer channel, while the sample is cut against it here.
-            // Only with a tune to double and a different deck to take it.
+            // Only with a tune to double and a different deck to take it,
+            // and never one on THRU or DUB FX: that deck's transport says
+            // stopped while a real record is playing through it.
             let doubled = match (double_to, track.as_ref()) {
-                (Some(other), Some(tune)) if other != idx && other < DECK_COUNT => {
+                (Some(other), Some(tune))
+                    if other != idx
+                        && self
+                            .control_mode
+                            .get(other)
+                            .is_some_and(|mode| mode.hosts_a_double()) =>
+                {
                     self.abandon_quick_scratch(other);
                     // Park what the host has, to give back at release.
                     let host = {
@@ -3293,23 +3375,12 @@ impl Engine {
     }
 
     fn sweep_deck_disposal(&mut self, idx: usize) {
-        // Two-step take: borrow `decks` only as long as we're popping
-        // each Option, then release before calling `send_to_trash`
-        // which borrows `self.trash_tx`. Avoids `cannot borrow *self
-        // as mutable more than once`.
-        let pending = self
+        while let Some(track) = self
             .decks
             .get_mut(idx)
-            .and_then(Deck::take_pending_disposal);
-        if let Some(arc) = pending {
-            self.send_to_trash(arc);
-        }
-        let finished = self
-            .decks
-            .get_mut(idx)
-            .and_then(Deck::take_finished_declick_source);
-        if let Some(arc) = finished {
-            self.send_to_trash(arc);
+            .and_then(Deck::take_pending_disposal)
+        {
+            self.send_to_trash(track);
         }
     }
 
@@ -4201,6 +4272,44 @@ mod tests {
             "the siren peaked at {:.2} dBFS",
             20.0 * peak.log10()
         );
+    }
+
+    /// The siren's level moves with the DUB knob while a key is held, so it
+    /// has to glide: set in one sample, every notch of the knob is a tick.
+    #[test]
+    fn the_siren_level_glides_under_a_held_key() {
+        let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 256);
+        let mut rt = RealtimeContext::new();
+        let level = |handle: &mut EngineHandle, volume: f32| {
+            handle
+                .deck(0)
+                .set_siren_controls(1.0, 200.0, 0.0, 0.0, volume, 0.5, false)
+                .unwrap();
+        };
+        let step = |x: &[f32]| {
+            x.windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0, f32::max)
+        };
+        handle.deck(0).fire_siren_preset(4, 0).unwrap();
+        let own = step(&render_left(&mut engine, &mut rt, 100));
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+
+        let mut moved = render_left(&mut engine, &mut rt, 1);
+        for turn in 0..60 {
+            level(&mut handle, if turn % 2 == 0 { 0.25 } else { 1.0 });
+            moved.extend(render_left(&mut engine, &mut rt, 7));
+        }
+        assert!(
+            step(&moved) <= own * 1.1,
+            "a step of {} under the knob, the tone's own is {own}",
+            step(&moved)
+        );
+
+        level(&mut handle, 0.25);
+        let before = peak(&render_left(&mut engine, &mut rt, 1).split_off(0));
+        let quiet = peak(&render_left(&mut engine, &mut rt, 40).split_off(256 * 20));
+        assert!(quiet < before * 0.5, "it never got there: {quiet}");
     }
 
     /// Turning the DUB knob to dry while a tail rings fades it rather than
@@ -5623,6 +5732,89 @@ mod tests {
         );
     }
 
+    /// The interface goes mid-set and comes back (PRD §2.2, stage test
+    /// 11): the deck carries on where the music stopped, still
+    /// calibrated, wherever the record turned to meanwhile. Unless the
+    /// deck is told, the record's lead over the track reads as position
+    /// lost in a scratch, or as a skipped turn, and the track slides
+    /// after it for minutes.
+    #[test]
+    fn a_deck_carries_on_when_its_interface_comes_back() {
+        // A cable knocked, one turn of the record, a cable found again.
+        for gone_secs in [0.5, 1.8, 20.0] {
+            interface_gone_for(gone_secs);
+        }
+    }
+
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    fn interface_gone_for(gone_secs: f64) {
+        let sr = 48_000.0_f32;
+        let block = 256_usize;
+        let (mut engine, mut tx) = engine_with_tc_deck0(sr, block);
+        let track =
+            Arc::new(Track::from_interleaved(vec![0.5_f32; 48_000 * 60 * 2], 48_000, 2).unwrap());
+        engine.deck_mut(0).set_source(track);
+        engine.deck_mut(0).quiesce_declick_for_test();
+        let mut gen = dub_timecode::signal::Generator::new(dub_timecode::Format::SeratoCv02, sr);
+        assert!(gen.enable_absolute(dub_timecode::Format::SeratoCv02, 0.35));
+        let mut rt = RealtimeContext::new();
+        let mut buf = vec![0.0_f32; block * 2];
+        let mut sig = vec![0.0_f32; block * 2];
+        let secs = |s: f64| (s * f64::from(sr) / block as f64).round() as usize;
+        for _ in 0..secs(14.0) {
+            gen.render(&mut sig, 1.0, 0.5);
+            assert_eq!(tx.push_slice(&sig), sig.len());
+            engine.render(&mut rt, &mut buf);
+        }
+        let calibration = engine.timecode_inputs[0]
+            .as_ref()
+            .expect("attached")
+            .installed_whitening();
+        assert!(engine.deck(0).is_playing() && engine.tc_drift[0].drift_secs().abs() < 0.001);
+        let stopped_at = engine.deck(0).position_secs();
+
+        // Nothing renders, the record turns on.
+        for _ in 0..secs(gone_secs) {
+            gen.render(&mut sig, 1.0, 0.5);
+        }
+        let (new_tx, new_rx) = ringbuf::HeapRb::<f32>::new(48_000).split();
+        tx = new_tx;
+        assert!(engine.reconnect_timecode_input(0, new_rx).is_ok());
+
+        let after = 3.0;
+        for _ in 0..secs(after) {
+            gen.render(&mut sig, 1.0, 0.5);
+            assert_eq!(tx.push_slice(&sig), sig.len());
+            engine.render(&mut rt, &mut buf);
+        }
+        assert!(
+            engine.deck(0).is_playing(),
+            "gone {gone_secs} s: did not start again"
+        );
+        assert_eq!(
+            engine.timecode_inputs[0]
+                .as_ref()
+                .expect("attached")
+                .installed_whitening(),
+            calibration,
+            "gone {gone_secs} s: calibrated again"
+        );
+        let moved = engine.deck(0).position_secs() - stopped_at;
+        assert!(
+            (moved - after).abs() < 0.03,
+            "gone {gone_secs} s: moved {moved:.3} s in {after} s, not from where it stopped"
+        );
+        assert!(
+            engine.tc_drift[0].drift_secs().abs() < 0.001,
+            "gone {gone_secs} s: still sliding by {:.3} s",
+            engine.tc_drift[0].drift_secs()
+        );
+    }
+
     /// Rig, 2026-11-11: a THRU record decoded as timecode often enough to
     /// start the auto-calibration, which measured the music; back on TC
     /// the deck stuck at SETTLING PITCH 47 % until a manual Recalibrate.
@@ -6070,6 +6262,48 @@ mod tests {
             !engine.deck(0).is_playing(),
             "uncalibrated deck must hold (Traktor-style calibration gate)"
         );
+    }
+
+    /// Crossed plugs turned the carrier backward, the deck never saw a
+    /// forward record to settle on, and it held its track for good while
+    /// the panel said LOCKED (review, 2026-12-23).
+    #[test]
+    fn a_deck_with_crossed_cables_starts_and_plays_forward() {
+        let sr = 48_000.0_f32;
+        let block = 256_usize;
+        let mut engine = Engine::new(sr, block);
+        let (mut tx, rx) = HeapRb::<f32>::new(48_000 * 2).split();
+        let cfg = TimecodeInputConfig {
+            hold_until_calibrated: true,
+            detect_vinyl: true,
+            ..TimecodeInputConfig::default()
+        };
+        engine.attach_timecode_input(0, rx, cfg).unwrap();
+        let track =
+            Arc::new(Track::from_interleaved(vec![0.5_f32; 48_000 * 30 * 2], 48_000, 2).unwrap());
+        engine.deck_mut(0).set_source(track);
+        let mut rt = RealtimeContext::new();
+        let mut gen = dub_timecode::signal::Generator::new(dub_timecode::Format::SeratoCv02, sr);
+        assert!(gen.enable_absolute(dub_timecode::Format::SeratoCv02, 0.4));
+        gen.skip_cycles(60_000);
+        let mut sig = vec![0.0_f32; block * 2];
+        let mut buf = vec![0.0_f32; block * 2];
+        let mut play = |engine: &mut Engine, secs: usize| {
+            for _ in 0..secs * 48_000 / block {
+                gen.render(&mut sig, 1.0, 0.5);
+                for frame in sig.chunks_exact_mut(2) {
+                    frame.swap(0, 1);
+                }
+                assert_eq!(tx.push_slice(&sig), sig.len());
+                engine.render(&mut rt, &mut buf);
+            }
+        };
+        play(&mut engine, 12);
+        assert!(engine.deck(0).is_playing(), "held for good");
+        let before = engine.deck(0).position_frames();
+        play(&mut engine, 4);
+        let played = (engine.deck(0).position_frames() - before) / 48_000.0;
+        assert!((played - 4.0).abs() < 0.02, "played {played} s in 4 s");
     }
 
     #[test]
@@ -7656,7 +7890,7 @@ mod tests {
             tx.try_push(-0.5).unwrap();
         }
         let taps = ThruTaps {
-            record: true,
+            record: Some(std::sync::Arc::default()),
             ..ThruTaps::default()
         };
         let mut handles = handle
@@ -7697,7 +7931,7 @@ mod tests {
         let taps = ThruTaps {
             bpm: Some(dub_bpm::TrackerConfig::at(48_000)),
             peaks: Some(dub_peaks::PeakStreamConfig::at(48_000)),
-            record: true,
+            record: Some(std::sync::Arc::default()),
         };
         let mut handles = handle
             .attach_thru_source_with_taps(0, rx, thru_cfg(sr), taps)
@@ -7726,7 +7960,7 @@ mod tests {
         let rb = HeapRb::<f32>::new(64);
         let (_tx, rx) = rb.split();
         let taps = ThruTaps {
-            record: true,
+            record: Some(std::sync::Arc::default()),
             ..ThruTaps::default()
         };
         let err = handle
@@ -7747,7 +7981,7 @@ mod tests {
         let taps = ThruTaps {
             bpm: Some(dub_bpm::TrackerConfig::at(44_100)),
             peaks: None,
-            record: true,
+            record: Some(std::sync::Arc::default()),
         };
         let err = handle
             .attach_thru_source_with_taps(0, rx, thru_cfg(sr), taps)
@@ -8642,6 +8876,117 @@ mod tests {
         );
     }
 
+    /// Every start, stop and cue starts a fade, and each fade used to send
+    /// a reference to the *playing* track to the trash, which is only
+    /// emptied by the next load. After 32 of them they were forgotten
+    /// instead, and a track with a forgotten reference is never freed: a
+    /// few hundred megabytes gone for each one a DJ worked with.
+    #[test]
+    fn starts_stops_and_cues_leave_nothing_of_the_track_behind() {
+        let first = Arc::new(Track::from_interleaved(vec![0.5; 96_000], 48_000, 2).unwrap());
+        let next = Arc::new(Track::from_interleaved(vec![0.25; 96_000], 48_000, 2).unwrap());
+        let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 128);
+        let mut rt = RealtimeContext::new();
+        let mut buf = vec![0.0f32; 256];
+        engine.apply_command(Command::DeckLoad {
+            idx: 0,
+            source: Arc::clone(&first),
+            gain: 1.0,
+        });
+        for i in 0..100 {
+            engine.apply_command(Command::DeckPlay { idx: 0 });
+            engine.render(&mut rt, &mut buf);
+            engine.apply_command(Command::DeckSeek {
+                idx: 0,
+                position_frames: f64::from(i) * 100.0,
+            });
+            engine.render(&mut rt, &mut buf);
+            engine.apply_command(Command::DeckPause { idx: 0 });
+            engine.render(&mut rt, &mut buf);
+        }
+        engine.apply_command(Command::DeckLoad {
+            idx: 0,
+            source: next,
+            gain: 1.0,
+        });
+        engine.render(&mut rt, &mut buf);
+        handle.reclaim();
+        assert_eq!(handle.trash_overflow_count(), 0);
+        assert_eq!(Arc::strong_count(&first), 1, "only ours is left");
+    }
+
+    /// The double onto a stopped deck makes three changes in one go. The
+    /// track it replaced was let go of in the middle one, and nobody else
+    /// held it: freed on the audio thread, or never.
+    #[test]
+    fn an_instant_double_onto_a_stopped_deck_gives_its_track_back() {
+        let a = Arc::new(Track::from_interleaved(vec![0.5; 96_000], 48_000, 2).unwrap());
+        let b = Arc::new(Track::from_interleaved(vec![0.25; 96_000], 48_000, 2).unwrap());
+        let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 128);
+        let mut rt = RealtimeContext::new();
+        let mut buf = vec![0.0f32; 256];
+        for (idx, source) in [(0, &a), (1, &b)] {
+            engine.apply_command(Command::DeckLoad {
+                idx,
+                source: Arc::clone(source),
+                gain: 1.0,
+            });
+        }
+        engine.apply_command(Command::DeckPlay { idx: 0 });
+        for _ in 0..4 {
+            engine.render(&mut rt, &mut buf);
+        }
+        engine.apply_command(Command::DeckInstantDouble { from: 0, to: 1 });
+        assert!(
+            Arc::strong_count(&b) > 1,
+            "not let go of on the audio thread"
+        );
+        for _ in 0..4 {
+            engine.render(&mut rt, &mut buf);
+        }
+        handle.reclaim();
+        assert_eq!(handle.trash_overflow_count(), 0);
+        assert_eq!(Arc::strong_count(&b), 1, "only ours is left");
+    }
+
+    /// A cue is where the DJ wants to be. Outside the loop, the loop used to
+    /// fold the jump straight back into itself.
+    #[test]
+    fn a_cue_outside_the_loop_ends_it_and_one_inside_keeps_it() {
+        let track = Arc::new(Track::from_interleaved(vec![0.5; 960_000], 48_000, 2).unwrap());
+        for (cue, stays) in [
+            (50_000.0, true),
+            (40_000.0, true),
+            (200_000.0, false),
+            (1_000.0, false),
+            (88_000.0, false),
+        ] {
+            let mut engine = Engine::new(48_000.0, 128);
+            let mut rt = RealtimeContext::new();
+            let mut buf = vec![0.0f32; 256];
+            engine.apply_command(Command::DeckLoad {
+                idx: 0,
+                source: Arc::clone(&track),
+                gain: 1.0,
+            });
+            engine.apply_command(Command::DeckPlay { idx: 0 });
+            engine.deck_mut(0).set_position_frames(40_000.0);
+            engine.deck_mut(0).set_loop(40_000.0, 88_000.0);
+            engine.render(&mut rt, &mut buf);
+            engine.apply_command(Command::DeckSeek {
+                idx: 0,
+                position_frames: cue,
+            });
+            engine.render(&mut rt, &mut buf);
+            let at = engine.deck(0).position_frames();
+            assert!(
+                (at - cue - 128.0).abs() < 1.0,
+                "cued to {cue}, playing at {at}"
+            );
+            assert_eq!(engine.deck(0).loop_region().is_some(), stays, "cue {cue}");
+        }
+    }
+
     #[test]
     fn instant_double_from_an_empty_deck_leaves_the_destination_alone() {
         let mut engine = Engine::new(48_000.0, 64);
@@ -8813,6 +9158,42 @@ mod tests {
             buf.chunks_exact(4).any(|f| f[2] > 0.0),
             "and so does deck B's"
         );
+    }
+
+    /// And the same sample, once. Each deck used to read on from where the
+    /// other had stopped, so A+B played at double speed with a gap in each.
+    #[test]
+    fn a_sampler_voice_on_both_decks_plays_once_on_each() {
+        let ramp: Vec<f32> = (0..8192)
+            .flat_map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let v = i as f32 / 8192.0;
+                [v, v]
+            })
+            .collect();
+        let sample = Arc::new(Track::from_interleaved(ramp, 48_000, 2).unwrap());
+        let take = |deck: u8| {
+            let mut engine = Engine::new(48_000.0, 256);
+            engine.apply_command(Command::SamplerLoad {
+                slot: 0,
+                source: Arc::clone(&sample),
+            });
+            engine.apply_command(Command::SamplerSetGain { slot: 0, gain: 1.0 });
+            engine.apply_command(Command::SamplerTrigger { slot: 0, deck });
+            let mut rt = RealtimeContext::new();
+            let mut all = Vec::new();
+            for _ in 0..8 {
+                let mut buf = vec![0.0f32; 256 * 4];
+                engine.render_routed(&mut rt, &mut buf, 4, &[Some(0), Some(2)]);
+                all.extend(buf);
+            }
+            all
+        };
+        let (alone, both) = (take(0), take(crate::sampler::SAMPLER_OUTPUT_BOTH));
+        for (a, b) in alone.chunks_exact(4).zip(both.chunks_exact(4)) {
+            assert!((a[0] - b[0]).abs() < 1e-6, "deck A: {} not {}", b[0], a[0]);
+            assert!((a[0] - b[2]).abs() < 1e-6, "deck B: {} not {}", b[2], a[0]);
+        }
     }
 
     #[test]
@@ -9372,6 +9753,76 @@ mod tests {
             "and it is empty again, as it was"
         );
         assert!(Arc::ptr_eq(engine.deck(0).source().unwrap(), &tune));
+    }
+
+    /// A record on THRU is playing whatever its deck's transport says, and
+    /// the double took the deck off THRU to host the tune: the record cut
+    /// out in the room.
+    #[test]
+    fn a_deck_on_thru_or_dub_fx_never_hosts() {
+        for mode in [ControlMode::Thru, ControlMode::Fx] {
+            let (mut engine, handle, _tune, _horn) = quick_scratch_rig();
+            let mut rt = RealtimeContext::new();
+            let mut buf = vec![0.0f32; 128];
+            engine.render(&mut rt, &mut buf);
+            assert!(handle.free_to_host(1), "a stopped file deck does");
+            engine.set_deck_control_mode(1, mode);
+            engine.render(&mut rt, &mut buf);
+            assert!(!handle.free_to_host(1), "and the app knows it");
+            engine.deck_mut(0).set_playing(true);
+            engine.apply_command(Command::DeckQuickScratchEngage {
+                deck: 0,
+                slot: 2,
+                double_to: Some(1),
+            });
+            assert_eq!(engine.control_mode[1], mode, "still the live record");
+            assert!(engine.deck(1).source().is_none());
+            assert_eq!(engine.deck(0).quick_scratch_slot(), Some(2));
+        }
+    }
+
+    /// The press and the release change track, place and level in one go.
+    /// Only the last of the three was faded, so the first two cut: a step
+    /// of half the full level, on every press.
+    #[test]
+    fn a_quick_scratch_goes_in_and_out_without_a_click() {
+        for double_to in [None, Some(1)] {
+            let (mut engine, _handle, _tune, _horn) = quick_scratch_rig();
+            engine.deck_mut(0).set_position_frames(10_000.0);
+            engine.deck_mut(0).set_playing(true);
+            engine.deck_mut(0).quiesce_declick_for_test();
+            let mut rt = RealtimeContext::new();
+            let mut all = [Vec::new(), Vec::new()];
+            for block in 0..40 {
+                if block == 10 {
+                    engine.apply_command(Command::DeckQuickScratchEngage {
+                        deck: 0,
+                        slot: 2,
+                        double_to,
+                    });
+                }
+                if block == 25 {
+                    engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+                }
+                let mut buf = vec![0.0f32; 128 * 4];
+                engine.render_routed(&mut rt, &mut buf, 4, &[Some(0), Some(2)]);
+                for f in buf.chunks_exact(4) {
+                    all[0].push(f[0]);
+                    all[1].push(f[2]);
+                }
+            }
+            for (deck, out) in all.iter().enumerate() {
+                let (at, step) = out
+                    .windows(2)
+                    .map(|w| (w[1] - w[0]).abs())
+                    .enumerate()
+                    .fold((0, 0.0), |m, s| if s.1 > m.1 { s } else { m });
+                assert!(
+                    step < 0.012,
+                    "double {double_to:?}, deck {deck}: a step of {step} at frame {at}"
+                );
+            }
+        }
     }
 
     /// The host was loaded over mid-scratch: the double is gone, so

@@ -52,7 +52,7 @@ we are **not** building a controller-only DJ app (no Serato/rekordbox territory)
 crates/
   dub-engine/        Audio graph, transport, RT-safety types, ThruSource (M7). Hot path.
   dub-audio/         CoreAudio HAL input + output, ringbuf-buffered handoff.
-  dub-dsp/           Resamplers, filters, and the shipped FX: EchoOut (M15), the PT2399 dub echo,
+  dub-dsp/           The reader between samples every deck plays through (`sinc.rs`), filters, and the shipped FX: EchoOut (M15), the PT2399 dub echo,
                      the dub siren (`box_siren.rs`, the held sound-system box;
                      `dub_snare.rs` and `laser.rs` beside it) and the vintage chain
                      (spring / RE-201 / BigKnob / phaser) parked behind the deferred FX-deck role (M16).

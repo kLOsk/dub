@@ -855,6 +855,71 @@ impl Track {
             _ => unreachable!(),
         }
     }
+
+    /// The record at `pos`, in frames, played at `step` frames per output
+    /// frame — read with [`dub_dsp::sinc`], so between two frames it is the
+    /// wave that runs through them. Forwards and backwards read alike.
+    ///
+    /// Silence off either end, and past a streaming load's decode
+    /// watermark. Right at an edge the last frame there is held, so the
+    /// curve reaching over it does not ring.
+    ///
+    /// Audio thread safe once [`dub_dsp::sinc::table`] has been built.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    pub fn read_at(&self, pos: f64, step: f64) -> [f32; 2] {
+        let there = self.store.decoded_len() / usize::from(self.channels);
+        if !(pos >= 0.0 && pos < there as f64) {
+            return [0.0, 0.0];
+        }
+        if pos.fract() == 0.0 && step.abs() <= 1.0 {
+            return self.frame(pos as usize);
+        }
+        let (first, count) = dub_dsp::sinc::SincTable::span(pos, step);
+        // The small buffer is nearly every read; clearing the large one
+        // for each would cost as much as reading.
+        if count == 2 * dub_dsp::sinc::REACH {
+            let mut frames = [[0.0f32; 2]; 2 * dub_dsp::sinc::REACH];
+            self.frames_from(first, there, &mut frames);
+            dub_dsp::sinc::table().read(&frames, pos, step)
+        } else {
+            let mut frames = [[0.0f32; 2]; dub_dsp::sinc::MOST_FRAMES];
+            self.frames_from(first, there, &mut frames[..count]);
+            dub_dsp::sinc::table().read(&frames[..count], pos, step)
+        }
+    }
+
+    /// Copy out the frames from `first` on, of the `there` that can be
+    /// read. Off either end the last one is held.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )]
+    fn frames_from(&self, first: i64, there: usize, out: &mut [[f32; 2]]) {
+        if let (SampleStore::Complete(buf), 2, true) = (&*self.store, self.channels, first >= 0) {
+            let from = first as usize * 2;
+            if let Some(inside) = buf.get(from..from + out.len() * 2) {
+                for (frame, pair) in out.iter_mut().zip(inside.chunks_exact(2)) {
+                    *frame = [pair[0], pair[1]];
+                }
+                return;
+            }
+        }
+        let last = there as i64 - 1;
+        for (k, frame) in out.iter_mut().enumerate() {
+            let i = (first + k as i64).clamp(0, last) as usize;
+            *frame = if self.channels == 2 {
+                [self.store.sample(i * 2), self.store.sample(i * 2 + 1)]
+            } else {
+                [self.store.sample(i); 2]
+            };
+        }
+    }
 }
 
 /// Pre-allocation ceiling for streaming loads, in interleaved f32
@@ -1035,11 +1100,8 @@ impl StreamingLoad {
 /// doing the conversion when the slot is bound moves both costs to a
 /// moment where a few milliseconds do not matter.
 ///
-/// Linear interpolation, matching what `dub-engine`'s deck does today
-/// (`deck.rs` is explicit that anti-aliased sinc is deferred). The
-/// point of converting here is *where* the work happens, not the
-/// kernel: because this runs offline, a better kernel can replace this
-/// one later without touching the render path.
+/// Read with the curve the deck reads with ([`Track::read_at`]), so a
+/// sample keeps its treble and going down in rate folds none of it back.
 ///
 /// Returns the track unchanged when it is already at `target_sr`.
 /// Returns `None` for a zero target rate, or for a streaming track
@@ -1076,22 +1138,8 @@ pub fn resample_track(track: &Track, target_sr: u32) -> Option<Track> {
     let mut out = Vec::with_capacity(out_frames * ch);
     for f in 0..out_frames {
         #[allow(clippy::cast_precision_loss)]
-        let src = f as f64 * ratio;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let i = src.floor() as usize;
-        #[allow(clippy::cast_possible_truncation)]
-        let frac = (src - src.floor()) as f32;
-        for c in 0..ch {
-            let a = samples[i * ch + c];
-            // The final output frame can land on the last input frame;
-            // hold it rather than reading past the end.
-            let b = if i + 1 < in_frames {
-                samples[(i + 1) * ch + c]
-            } else {
-                a
-            };
-            out.push(a + (b - a) * frac);
-        }
+        let frame = track.read_at(f as f64 * ratio, ratio);
+        out.extend_from_slice(&frame[..ch]);
     }
     Track::from_interleaved(out, target_sr, channels)
 }

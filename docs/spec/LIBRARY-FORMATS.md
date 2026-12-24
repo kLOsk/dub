@@ -222,7 +222,8 @@ iTunes' ms). A track with a grid/cues is a container with `<TEMPO>` /
 scheme + `localhost`, percent-decode → absolute path (same shape as iTunes).
 
 **Grid.** The first `<TEMPO Inizio Bpm Battito>` is the grid anchor (`Inizio`
-seconds, `Bpm`, `Battito` 1–4 → 0-based bar phase). Extra `<TEMPO>`s are
+seconds, `Bpm`, `Battito` 1–4: the anchor's place in the bar, so the 1 falls
+`(5 − Battito) mod 4` beats after it, which is our bar phase). Extra `<TEMPO>`s are
 per-beat / variable-tempo markers we don't model. `AverageBpm` is the metadata
 BPM (falls back to the grid tempo when `0`).
 

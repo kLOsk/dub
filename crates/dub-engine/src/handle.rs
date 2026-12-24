@@ -153,15 +153,16 @@ impl std::fmt::Debug for LiveTapConsumers {
 /// onto the [`ThruSource`] (M26). The M8/M9 convenience variants
 /// cover the common telemetry combinations; this struct exists so
 /// adding a tap doesn't mean another multiplicative attach variant.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ThruTaps {
     /// Spawn an M8 BPM analysis thread fed by the mono tee.
     pub bpm: Option<dub_bpm::TrackerConfig>,
     /// Spawn an M9 peak-capture decimator fed by the mono tap.
     pub peaks: Option<dub_peaks::PeakStreamConfig>,
     /// Wire the M26 full-quality stereo record tap and hand its
-    /// consumer end back for `dub-rip`'s capture worker.
-    pub record: bool,
+    /// consumer end back for `dub-rip`'s capture worker. What the tap
+    /// loses is counted into this ([`ThruSource::with_loss_count`]).
+    pub record: Option<Arc<AtomicU64>>,
 }
 
 /// What [`EngineHandle::attach_thru_source_with_taps`] hands back:
@@ -332,6 +333,22 @@ impl EngineHandle {
     #[must_use]
     pub fn deck_shared(&self, idx: usize) -> Option<&DeckSharedState> {
         self.deck_shared.get(idx).map(Arc::as_ref)
+    }
+
+    /// Whether deck `idx` is free to play another deck's tune while Quick
+    /// Scratch is on (PRD §7.2): stopped, and not on THRU or DUB FX, where
+    /// a stopped transport says nothing about what is playing. The audio
+    /// thread turns the double down by the same rule.
+    #[must_use]
+    pub fn free_to_host(&self, idx: usize) -> bool {
+        let Some(shared) = self.deck_shared.get(idx) else {
+            return false;
+        };
+        let mode = shared.load_timecode_telemetry().control_mode;
+        !self.deck_state(idx).is_some_and(|d| d.is_playing)
+            && [crate::ControlMode::Internal, crate::ControlMode::Timecode]
+                .iter()
+                .any(|m| m.code() == mode)
     }
 
     /// Read-only snapshot of the given deck. Cheap (atomic load).
@@ -768,7 +785,7 @@ impl EngineHandle {
         config: ThruInputConfig,
         bpm_tx: Option<ringbuf::HeapProd<f32>>,
         peaks_tx: Option<ringbuf::HeapProd<f32>>,
-        record_tx: Option<ringbuf::HeapProd<f32>>,
+        record: Option<(ringbuf::HeapProd<f32>, Arc<AtomicU64>)>,
     ) -> Result<(), ThruAttachError> {
         if idx >= DECK_COUNT {
             return Err(ThruAttachError::InvalidDeck {
@@ -789,8 +806,8 @@ impl EngineHandle {
         if let Some(tx) = peaks_tx {
             source = source.with_peaks_tap(tx);
         }
-        if let Some(tx) = record_tx {
-            source = source.with_record_tap(tx);
+        if let Some((tx, lost)) = record {
+            source = source.with_record_tap(tx).with_loss_count(lost);
         }
 
         #[allow(clippy::cast_possible_truncation)]
@@ -998,7 +1015,7 @@ impl EngineHandle {
             ThruTaps {
                 bpm: Some(tracker),
                 peaks: Some(peaks_cfg),
-                record: false,
+                record: None,
             },
         )?;
         let bpm_stream = handles
@@ -1095,19 +1112,19 @@ impl EngineHandle {
             }
             None => (None, None),
         };
-        let (record_tx, record_rx) = if taps.record {
+        let (record, record_rx) = if let Some(lost) = taps.record {
             // Stereo: two samples per frame.
             let capacity = sr_usize
                 .saturating_mul(2)
                 .saturating_mul(RECORD_TAP_RING_CAPACITY_SECS)
                 .max(2048);
             let (tx, rx) = ringbuf::traits::Split::split(ringbuf::HeapRb::<f32>::new(capacity));
-            (Some(tx), Some(rx))
+            (Some((tx, lost)), Some(rx))
         } else {
             (None, None)
         };
 
-        self.attach_thru_source_inner(idx, rx, config, bpm_tx, peaks_tx, record_tx)?;
+        self.attach_thru_source_inner(idx, rx, config, bpm_tx, peaks_tx, record)?;
 
         let bpm = match (taps.bpm, bpm_rx) {
             (Some(tracker), Some(tee_rx)) => Some(

@@ -21,6 +21,7 @@ pub mod loudness;
 pub mod phaser;
 pub mod pt2399;
 pub mod re201;
+pub mod sinc;
 pub mod siren;
 pub mod sn76477;
 pub mod spring;

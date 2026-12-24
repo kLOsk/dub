@@ -391,3 +391,105 @@ fn real_records_are_named_at_calibration() {
         );
     }
 }
+
+/// What a detecting deck made of a recording that reached it through a
+/// pair wired like `fault`: the record, what it says about the cables, its
+/// mean rate and the share of quanta with a position fix, both over the
+/// last five seconds.
+fn play_wired(
+    samples: &[f32],
+    fault: fn(f32, f32) -> (f32, f32),
+) -> (
+    Option<dub_timecode::Detection>,
+    crate::WiringReport,
+    f64,
+    f64,
+) {
+    let (mut tx, rx) = ringbuf::HeapRb::<f32>::new(QUANTUM * 8).split();
+    let cfg = TimecodeInputConfig {
+        input_sample_rate: 48_000.0,
+        detect_vinyl: true,
+        ..TimecodeInputConfig::default()
+    };
+    let mut input = TimecodeInput::new(rx, cfg);
+    input.begin_calibration(48_000);
+    let tail = samples.len() / 2 - 5 * 48_000;
+    let (mut sum, mut fixed, mut n) = (0.0, 0.0, 0.0);
+    let mut quantum = [0.0_f32; QUANTUM * 2];
+    for (i, block) in samples.chunks_exact(QUANTUM * 2).enumerate() {
+        for (to, from) in quantum.chunks_exact_mut(2).zip(block.chunks_exact(2)) {
+            (to[0], to[1]) = fault(from[0], from[1]);
+        }
+        assert_eq!(tx.push_slice(&quantum), quantum.len());
+        let _ = input.drive();
+        if i * QUANTUM >= tail {
+            let out = input.last_output().expect("a carrier");
+            sum += out.rate;
+            fixed += f64::from(u8::from(out.abs_confidence > 0.9));
+            n += 1.0;
+        }
+    }
+    (input.vinyl(), input.wiring(), sum / n, fixed / n)
+}
+
+/// **Crossed or half-reversed cables must not stop a deck.** Its carrier
+/// turns backward while the record plays forward, so calibration never
+/// named the record and the track was held for good, under a panel saying
+/// LOCKED (review of 2026-12-23). Now it is read as the record was cut and
+/// says which fault it was.
+#[test]
+fn a_real_record_through_wrong_cables_plays_and_names_the_fault() {
+    use crate::WiringReport::{Fine, OneSideReversed, SidesSwapped};
+    type Fault = fn(f32, f32) -> (f32, f32);
+    let faults: [(Fault, crate::WiringReport); 8] = [
+        (|l, r| (l, r), Fine),
+        (|l, r| (-l, -r), Fine),
+        (|l, r| (r, l), SidesSwapped),
+        (|l, r| (-r, -l), SidesSwapped),
+        (|l, r| (-l, r), OneSideReversed),
+        (|l, r| (l, -r), OneSideReversed),
+        // Two faults at once turn the carrier the right way again: the
+        // deck plays, and is left alone.
+        (|l, r| (-r, l), Fine),
+        (|l, r| (r, -l), Fine),
+    ];
+    for (name, format, rate) in [
+        (
+            "serato-cv02-steady-nominal.flac",
+            dub_timecode::Format::SeratoCv02,
+            1.0,
+        ),
+        (
+            "serato-cv02-pitch-minus8.flac",
+            dub_timecode::Format::SeratoCv02,
+            0.92,
+        ),
+        (
+            "traktor-mk1-pitch-plus3.flac",
+            dub_timecode::Format::TraktorMk1,
+            1.032,
+        ),
+    ] {
+        let path = fixture(name);
+        if !path.exists() {
+            eprintln!("skipped: {name} is not in testdata/timecode/ (see its README)");
+            continue;
+        }
+        let track = dub_io::Track::load_from_path(&path)
+            .unwrap_or_else(|e| panic!("load {}: {e}", path.display()));
+        let straight = play_wired(track.samples(), faults[0].0);
+        for (i, (fault, report)) in faults.into_iter().enumerate() {
+            let (vinyl, said, read, fixed) = play_wired(track.samples(), fault);
+            assert_eq!(vinyl.map(|v| v.format), Some(format), "{name} fault {i}");
+            assert_eq!(said, report, "{name} fault {i}");
+            assert!((read - rate).abs() < 0.004, "{name} fault {i} reads {read}");
+            if i < 6 {
+                assert!(
+                    fixed > straight.3 - 0.01,
+                    "{name} fault {i}: a position in {fixed:.2} of it, {:.2} wired right",
+                    straight.3
+                );
+            }
+        }
+    }
+}

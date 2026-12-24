@@ -13,6 +13,11 @@ pub enum EncodeError {
     #[error("FLAC encode failed: {0}")]
     Encode(String),
 
+    /// The file was written but does not decode to the samples that went in.
+    /// It has been removed; whatever it was made from is still the only copy.
+    #[error("the saved FLAC does not read back whole: {0}")]
+    ReadBack(String),
+
     /// Filesystem error while writing the encoded stream.
     #[error(transparent)]
     Io(#[from] std::io::Error),

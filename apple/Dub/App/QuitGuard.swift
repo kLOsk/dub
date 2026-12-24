@@ -65,7 +65,7 @@ final class QuitGuard: ObservableObject {
     }
 
     /// The test runner hosts the app and ends it when the suite is done.
-    private static let underTest =
+    static let underTest =
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     /// A quit Apple event that carries a reason comes from logout,

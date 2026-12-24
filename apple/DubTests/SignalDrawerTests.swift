@@ -59,6 +59,20 @@ final class SignalDrawerTests: XCTestCase {
         XCTAssertFalse(drawer.minding)
     }
 
+    /// Dub is correcting crossed cables: the deck plays, so the drawer
+    /// goes, but not before the line that says so could be read.
+    func testItWaitsLongerWhenItSaysTheCablesAreCrossed() {
+        var crossed = locked
+        crossed.miswired = true
+        let drawer = SignalDrawer()
+        drawer.observe(measuring, at: t0)
+        drawer.observe(crossed, at: at(5))
+        drawer.observe(crossed, at: at(5 + SignalDrawer.miswiredFor - 0.1))
+        XCTAssertTrue(drawer.open)
+        drawer.observe(crossed, at: at(5 + SignalDrawer.miswiredFor))
+        XCTAssertFalse(drawer.open)
+    }
+
     func testAMomentThatIsNotLockedStartsTheWaitAgain() {
         let drawer = SignalDrawer()
         drawer.observe(measuring, at: t0)

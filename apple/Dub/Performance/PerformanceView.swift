@@ -230,6 +230,7 @@ struct PerformanceView: View {
             onToggleMap: { model.mapMode.toggle() },
             connecting: model.engineStarts.connecting,
             awaitingMicrophone: model.awaitingInputPermission,
+            interfaceLost: model.interfaceLost,
             // Performance only: Prep is prepared with the mouse and has
             // nothing to map, and recording less so (rig, 2026-09-26).
             showsMap: model.engineMode == .timecode && model.ripPhase == .none,
@@ -246,7 +247,7 @@ struct PerformanceView: View {
         guard model.vinylRecordingEnabled else { return nil }
         return ModeSwitchState(
             current: model.studioSurface,
-            showsPerf: !model.performanceDevices.isEmpty,
+            showsPerf: !model.performanceDevices.isEmpty || model.interfaceLost != nil,
             disabled: model.surfaceDisabled)
     }
 
@@ -820,6 +821,13 @@ struct PerformanceView: View {
                 perfDeckRow(columnWidth: Self.perfColumnWidth(paneWidth: geo.size.width))
             }
             .background(DubColor.divider)
+            .overlay {
+                if let name = model.interfaceLost {
+                    InterfaceLostPlate(
+                        name: name, connecting: model.engineStarts.connecting,
+                        onLeave: { model.leaveLostInterface() })
+                }
+            }
         }
     }
 
@@ -861,7 +869,7 @@ struct PerformanceView: View {
                 zoom: WaveformZoom.steps[waveZoomIndex])
             // Centre gutter: the phase meter (round 4, `PhaseMeter.swift`)
             // — Traktor's one-beat meter standing between the strips, the
-            // incoming deck's beat against the master's, late above the
+            // incoming deck's beat against the master's, late below the
             // line. Tempo is matched by the header numbers and by the two
             // strips scrolling at one speed; this is for the last few
             // milliseconds. It replaced Stillpoint (round 3, kept in
@@ -927,7 +935,8 @@ struct PerformanceView: View {
         } else if Self.overviewEnabled {
             ZStack {
                 TrackOverviewView(model: model, side: .a, deckIdx: 0,
-                                  orientation: .horizontal)
+                                  orientation: .horizontal,
+                                  showsPlayed: model.ripPhase != .review)
                 // M26a — split-marker editing over the loaded spill
                 // during rip review. Shares the overview's fraction
                 // grid (`OverviewLayout.endPadding`).
@@ -940,6 +949,7 @@ struct PerformanceView: View {
                         },
                         durationSecs: ripSideDurationSecs,
                         trim: ripTrim,
+                        dropoutSecs: model.ripStatus?.dropoutSecs ?? [],
                         callbacks: RipSplitOverlayCallbacks(
                             addSplit: { secs in model.addRipSplit(atSecs: secs) },
                             moveSplit: { id, secs in
@@ -1125,7 +1135,8 @@ struct PerformanceView: View {
                 elapsedSecs: model.ripStatus?.elapsedSecs ?? 0,
                 levelPeak: model.ripStatus?.levelPeak ?? 0,
                 levelRms: model.ripStatus?.levelRms ?? 0,
-                clippedSecsAgo: model.ripStatus?.clippedSecsAgo)
+                clippedSecsAgo: model.ripStatus?.clippedSecsAgo,
+                dropoutSecs: model.ripStatus?.dropoutSecs ?? [])
         case .failed:
             return PrepRipBarState(
                 phase: .failed,
@@ -1205,6 +1216,7 @@ struct PerformanceView: View {
             trimmedSecs: max(0, ripSideDurationSecs - ripCommittedSideSecs),
             segments: segments,
             jobDots: dots,
+            dropoutSecs: model.ripStatus?.dropoutSecs ?? [],
             overallStatus: status,
             recognition: model.ripRecognition,
             playingIndex: model.ripPlayingSegment,

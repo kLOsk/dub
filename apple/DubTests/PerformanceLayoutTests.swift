@@ -158,6 +158,31 @@ final class PerformanceLayoutTests: XCTestCase {
             accuracy: 0.5)
     }
 
+    /// The SIGNAL tab stands clear above the overview, whose outer end is
+    /// the jump-to-start button: side by side, a press meant for one could
+    /// land on the other (Daniel, 2026-12-23).
+    @MainActor
+    func test_signalTab_standsClearOfTheJumpToStartButton() {
+        final class Found { var top: CGFloat? }
+        let found = Found()
+        let width = columnWidthAt1440
+        let host = NSHostingView(rootView: DeckColumn(state: Self.columnFixture) {
+            GeometryReader { geo -> Color in
+                found.top = geo.frame(in: .named("column")).minY
+                return Color.clear
+            }
+            .frame(height: DubLayout.deckColumnOverviewHeight)
+        }
+        .coordinateSpace(name: "column")
+        .frame(width: width))
+        host.frame = CGRect(origin: .zero, size: host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        let tabFoot = DubLayout.deckSignalTabTop + DubLayout.deckSignalTabHeight
+        XCTAssertGreaterThanOrEqual(
+            found.top ?? 0, tabFoot + DubSpacing.sm,
+            "the tab ends at \(tabFoot), the overview starts at \(String(describing: found.top))")
+    }
+
     /// The column's floor has to hold the trigger row — the scratch
     /// pads, the loop at its narrowest and the echo — because the three
     /// never wrap. If any floor grows or the column's shrinks, the ×2

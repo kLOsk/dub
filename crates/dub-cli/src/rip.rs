@@ -82,7 +82,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let rx = input
         .take_consumer()
         .ok_or_else(|| anyhow!("input consumer already taken"))?;
-    session.arm(rx).context("arming capture")?;
+    session
+        .arm_counting(rx, input.lost_frames())
+        .context("arming capture")?;
 
     println!(
         "rip: device='{}' sr={} Hz  session={}",
@@ -142,6 +144,12 @@ pub fn run(args: &[String]) -> Result<()> {
         "captured {:.1} s ({} frames), stopped: {:?}",
         status.elapsed_secs, status.recorded_frames, status.state
     );
+    for &at in &status.dropout_frames {
+        println!(
+            "dropout at {}: the Mac did not keep up and sound is missing there",
+            mmss(frames_to_secs(at, sample_rate))
+        );
+    }
 
     // ---- Split + metadata ------------------------------------------
     if rip_args.auto_split {

@@ -22,6 +22,9 @@ struct SignalStatus: Equatable {
     let word: String
     /// One line of what is going on, or what to check.
     let advice: String
+    /// The cables are the wrong way round and Dub is putting it right:
+    /// the deck is fine, and there is still something to fix.
+    var miswired = false
 
     /// Below this RMS a channel carries nothing worth calling a signal
     /// (about −50 dBFS).
@@ -38,8 +41,11 @@ struct SignalStatus: Equatable {
     ///     none, 1 left, 2 right.
     ///   - rms: the input's RMS, left and right, linear.
     ///   - pitchPercent: the deck's pitch, for the direction.
+    ///   - wiring: what calibration found wrong with the cables and
+    ///     corrected — 0 nothing, 1 left and right swapped, 2 one side
+    ///     backward, 3 one of the two.
     static func of(
-        hasInput: Bool, lockState: UInt8, weakChannel: UInt8,
+        hasInput: Bool, lockState: UInt8, weakChannel: UInt8, wiring: UInt8,
         rms: (left: Float, right: Float), pitchPercent: Double
     ) -> SignalStatus {
         guard hasInput else {
@@ -54,6 +60,9 @@ struct SignalStatus: Equatable {
         }
         switch lockState {
         case 1:
+            if let fault = wiringAdvice(wiring) {
+                return SignalStatus(kind: .locked, word: "LOCKED", advice: fault, miswired: true)
+            }
             let rate = 1 + pitchPercent / 100
             let direction = abs(rate) < 0.02 ? "stopped" : rate < 0 ? "reverse" : "forward"
             return SignalStatus(kind: .locked, word: "LOCKED", advice: "Timecode · \(direction)")
@@ -68,6 +77,19 @@ struct SignalStatus: Equatable {
             return SignalStatus(
                 kind: .noSignal, word: "NO SIGNAL",
                 advice: "Needle down, record turning? Check the PHONO/LINE switch.")
+        }
+    }
+
+    /// What is wrong with the cables, and why it is worth putting right
+    /// on a deck that plays: a real record on THRU goes past the
+    /// correction. Swapped it plays mirrored; with one side backward it
+    /// loses its bass on a mono system.
+    static func wiringAdvice(_ wiring: UInt8) -> String? {
+        switch wiring {
+        case 1: return "Left and right plugs are swapped. Fixed here, not on THRU."
+        case 2: return "One side is wired backward. Fixed here, not on THRU."
+        case 3: return "Plugs swapped, or a side backward. Fixed here, not on THRU."
+        default: return nil
         }
     }
 
@@ -101,6 +123,14 @@ struct SignalStatus: Equatable {
     static func levelFraction(_ linear: Float) -> Double {
         Double(min(1, max(0, (decibels(linear) + 60) / 60)))
     }
+
+    /// The advice line's colour: amber when it asks for something the big
+    /// word doesn't show.
+    var adviceColour: Color { miswired ? DubColor.stateTentative : DubColor.textSecondary }
+
+    /// The closed drawer's dot. It has no words, so it is amber for
+    /// anything the DJ should open it for.
+    var dotColour: Color { miswired ? DubColor.stateTentative : colour }
 
     var colour: Color {
         switch kind {

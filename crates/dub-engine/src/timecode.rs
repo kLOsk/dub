@@ -54,7 +54,8 @@ use ringbuf::traits::{Consumer, Observer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 
 use dub_timecode::{
-    whitening_from_covariance, DecodeOutput, Decoder, Detection, Format, PlatterSpeed, RateSmoother,
+    whitening_from_covariance, DecodeOutput, Decoder, Detection, Format, PlatterSpeed,
+    RateSmoother, WiringFault,
 };
 
 use crate::anchor::AnchorMap;
@@ -911,6 +912,21 @@ struct ZeroCapture {
     elapsed: f64,
 }
 
+/// What calibration found wrong with a deck's cables, and put right.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WiringReport {
+    /// Nothing (or no record named yet).
+    #[default]
+    Fine = 0,
+    /// Left and right are swapped.
+    SidesSwapped = 1,
+    /// One side's two wires are the wrong way round.
+    OneSideReversed = 2,
+    /// One of the two: the record has no code to tell them apart by.
+    Either = 3,
+}
+
 /// What calibration found with the record it named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Named {
@@ -1114,7 +1130,7 @@ impl TimecodeInput {
         // driving meanwhile, so recalibrating mid-set never changes what
         // plays unless the record did.
         if !self.spares.is_empty() {
-            self.probe = Some(VinylProbe::default());
+            self.start_probe();
             for spare in &mut self.spares {
                 spare.reset();
             }
@@ -1128,7 +1144,27 @@ impl TimecodeInput {
     /// has not changed. RT-safe.
     pub(crate) fn cancel_calibration(&mut self) {
         self.cal = None;
+        self.stop_probe();
+    }
+
+    fn stop_probe(&mut self) {
         self.probe = None;
+        self.decoder.watch_code_edge(false);
+    }
+
+    /// Read from `rx` instead: the stream before it died with its
+    /// interface. See [`crate::Engine::reconnect_timecode_input`]. What
+    /// was measured stays, what was being measured starts over, and the
+    /// signal's own history goes: the record moved on unheard. Off-RT —
+    /// frees the old ring.
+    pub(crate) fn reconnect(&mut self, rx: HeapCons<f32>) {
+        self.rx = rx;
+        self.last_popped = 0;
+        self.cancel_calibration();
+        self.zero_anchor_cap = None;
+        self.decoder.reset();
+        self.rate_smoother.reset();
+        self.policy.force_disengaged();
     }
 
     /// Fold one decoded chunk into the vinyl detection. `out` is the
@@ -1136,12 +1172,13 @@ impl TimecodeInput {
     /// decoders that read a position code decode the same chunk, so a
     /// lock on either code is seen whichever record is being read.
     ///
-    /// Counts only a chunk turning forward near a control record's
-    /// carrier; a slice that moved more than [`VINYL_PROBE_STEADY`] from
-    /// the last restarts the run. After [`VINYL_PROBE_SECS`] of steady
-    /// carrier it names the record ([`dub_timecode::detect`]) — or, if
-    /// nothing fits, starts over. RT-safe: decoding into parked
-    /// decoders and scalar arithmetic.
+    /// Counts only a chunk turning near a control record's carrier; a
+    /// slice that moved more than [`VINYL_PROBE_STEADY`] from the last
+    /// restarts the run. After [`VINYL_PROBE_SECS`] of steady carrier it
+    /// names the record ([`dub_timecode::detect`]) — or, if nothing fits,
+    /// starts over. A pair wired wrong is put right first
+    /// ([`Self::check_wiring`]) and named in the second after. RT-safe:
+    /// decoding into parked decoders and scalar arithmetic.
     fn probe_vinyl(&mut self, start: usize, end: usize, out: &DecodeOutput, dt: f64) {
         let (mut serato, mut traktor) = match self.decoder.format() {
             Format::SeratoCv02 => (self.decoder.absolute_locked(), false),
@@ -1162,7 +1199,7 @@ impl TimecodeInput {
         let carrier = out.rate * f64::from(self.decoder.carrier_hz());
         let clean = out.confidence >= CAL_CONFIDENCE_FLOOR
             && out.amplitude >= self.anchor_amp_floor
-            && VINYL_PROBE_HZ.contains(&carrier);
+            && VINYL_PROBE_HZ.contains(&carrier.abs());
         let Some(p) = self.probe.as_mut() else {
             return;
         };
@@ -1194,6 +1231,9 @@ impl TimecodeInput {
         } else {
             VinylProbe::default()
         };
+        if !steady {
+            self.decoder.watch_code_edge(true);
+        }
         *p = VinylProbe {
             sum: run.sum + filled.slice_sum,
             secs: run.secs + filled.slice_secs,
@@ -1220,9 +1260,79 @@ impl TimecodeInput {
             position_code: locked.is_some(),
             synthetic: locked.is_none() && p.level_spread() < SYNTHETIC_MAX_SPREAD,
         };
+        if self.check_wiring(carrier, locked.is_some()) {
+            self.start_probe();
+            return;
+        }
         match dub_timecode::detect(carrier, locked) {
             Some(found) => self.adopt_vinyl(found, named),
-            None => self.probe = Some(VinylProbe::default()),
+            None => self.start_probe(),
+        }
+    }
+
+    /// Start naming the record from nothing. RT-safe.
+    fn start_probe(&mut self) {
+        self.probe = Some(VinylProbe::default());
+        self.decoder.watch_code_edge(true);
+    }
+
+    /// Put the pair right if a second of steady `carrier` says it is wired
+    /// wrong, and say whether it was. RT-safe.
+    ///
+    /// Backward means crossed or half-reversed cables, unless a Traktor
+    /// code locked on the way: that happens only on a record really
+    /// turning backward. A Serato lock says nothing. Side B's code is side
+    /// A's mirrored, so either one through crossed cables locks as the
+    /// other turning backward (`dub_timecode` *wiring*), and a motor run in
+    /// reverse for the whole of a calibration is much the rarer of the two.
+    /// Calibrating again puts that right.
+    ///
+    /// Forward, only both sides reversed is looked for: the deck plays,
+    /// but its code is read half a turn off and gone under the hand. That
+    /// is as far from right as the code's place can be; anything nearer is
+    /// left alone, so a normal deck is never touched.
+    fn check_wiring(&mut self, carrier: f64, locked: bool) -> bool {
+        let Some(like) = dub_timecode::detect(carrier.abs(), None).map(|d| d.format) else {
+            return false;
+        };
+        let backward = carrier < 0.0;
+        if backward && locked && like != Format::SeratoCv02 {
+            return false;
+        }
+        let quarters = self
+            .decoder
+            .code_edge()
+            .and_then(|edge| edge.quarters_off(like, backward));
+        let quarters = match (backward, quarters) {
+            (true, q) => q.unwrap_or(0),
+            (false, Some(2)) if like != Format::TraktorMk2 => 2,
+            (false, _) => return false,
+        };
+        let wiring = self.decoder.wiring().then(backward, quarters);
+        for decoder in std::iter::once(&mut self.decoder).chain(&mut self.spares) {
+            decoder.set_wiring(wiring);
+            decoder.reset();
+        }
+        self.rate_smoother.reset();
+        // Whatever was named was read off the wrong pair.
+        self.named = None;
+        true
+    }
+
+    /// What is wrong with the deck's cables, once the record is named. The
+    /// deck reads them right regardless; a real record on THRU goes
+    /// through as it comes.
+    #[must_use]
+    pub fn wiring(&self) -> WiringReport {
+        let Some(named) = self.named else {
+            return WiringReport::Fine;
+        };
+        match self.decoder.wiring().fault() {
+            None => WiringReport::Fine,
+            // Only the code tells the two apart.
+            Some(_) if !named.position_code => WiringReport::Either,
+            Some(WiringFault::SidesSwapped) => WiringReport::SidesSwapped,
+            Some(WiringFault::OneSideReversed) => WiringReport::OneSideReversed,
         }
     }
 
@@ -1232,7 +1342,7 @@ impl TimecodeInput {
     /// recalibration of the same record changes nothing that plays.
     /// RT-safe: a swap and scalar resets.
     fn adopt_vinyl(&mut self, found: Detection, named: Named) {
-        self.probe = None;
+        self.stop_probe();
         let unchanged = self.vinyl == found
             && self.decoder.format() == found.format
             && self.named.is_some_and(|n| n.synthetic == named.synthetic);
@@ -1708,10 +1818,10 @@ impl TimecodeInput {
     /// passes only chunks of a turning carrier — see [`CAL_RATE_BAND`].
     /// No-op when not calibrating. RT-safe.
     fn fold_calibration(&mut self, start: usize, end: usize) {
+        let wiring = self.decoder.wiring();
         if let Some(cal) = self.cal.as_mut() {
             for frame in self.scratch[start..end].chunks_exact(2) {
-                let re = f64::from(frame[1]);
-                let im = f64::from(frame[0]);
+                let (re, im) = wiring.apply(f64::from(frame[1]), f64::from(frame[0]));
                 cal.saa += re * re;
                 cal.sbb += im * im;
                 cal.sab += re * im;
@@ -1735,13 +1845,17 @@ impl TimecodeInput {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let timeout = (CAL_TIMEOUT_SECS * self.input_sample_rate) as usize;
             if cal.frames < cal.target && cal.elapsed >= timeout {
-                self.cal = None;
-                self.probe = None;
+                self.cancel_calibration();
                 return;
             }
             if cal.frames >= cal.target {
                 if let Some(weak) = cal.weak_channel() {
-                    self.weak_channel = weak;
+                    // Named by the socket it comes in on.
+                    self.weak_channel = if self.decoder.wiring().swaps_sides() {
+                        3 - weak
+                    } else {
+                        weak
+                    };
                     self.cal = None;
                     return;
                 }
@@ -2801,6 +2915,114 @@ mod vinyl_detection_tests {
             }
         }
         sum / n
+    }
+
+    /// `gen` through a pair wired like `fault`, for `secs`; the mean rate
+    /// over the last quarter second.
+    fn play_wired(
+        input: &mut TimecodeInput,
+        tx: &mut ringbuf::HeapProd<f32>,
+        gen: &mut Generator,
+        fault: fn(f32, f32) -> (f32, f32),
+        rate: f64,
+        secs: f64,
+    ) -> f64 {
+        let mut sig = vec![0.0_f32; BLOCK * 2];
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let blocks = (secs * f64::from(SR) / BLOCK as f64) as usize;
+        let (mut sum, mut n) = (0.0, 0.0);
+        for b in 0..blocks {
+            gen.render(&mut sig, rate, 0.4);
+            for frame in sig.chunks_exact_mut(2) {
+                (frame[0], frame[1]) = fault(frame[0], frame[1]);
+            }
+            assert_eq!(tx.push_slice(&sig), sig.len());
+            let _ = input.drive();
+            if b + 47 >= blocks {
+                if let Some(out) = input.last_output() {
+                    sum += out.rate;
+                    n += 1.0;
+                }
+            }
+        }
+        sum / n
+    }
+
+    const SWAPPED: fn(f32, f32) -> (f32, f32) = |l, r| (r, l);
+    const LEFT_REVERSED: fn(f32, f32) -> (f32, f32) = |l, r| (-l, r);
+    const RIGHT_REVERSED: fn(f32, f32) -> (f32, f32) = |l, r| (l, -r);
+
+    #[test]
+    fn a_miswired_deck_plays_forward_and_says_what_is_wrong() {
+        for format in [Format::SeratoCv02, Format::TraktorMk1, Format::TraktorMk2] {
+            for (fault, named) in [
+                (SWAPPED, WiringReport::SidesSwapped),
+                (LEFT_REVERSED, WiringReport::OneSideReversed),
+                (RIGHT_REVERSED, WiringReport::OneSideReversed),
+            ] {
+                let (mut input, mut tx) = detecting_input();
+                let mut gen = record(format);
+                input.begin_calibration(24_000);
+                let rate = play_wired(&mut input, &mut tx, &mut gen, fault, 1.02, 5.0);
+                assert!((rate - 1.02).abs() < 0.003, "{format:?} reads {rate}");
+                assert_eq!(input.vinyl().map(|v| v.format), Some(format));
+                assert!(input.is_calibrated());
+                // MK2 has no code to tell the faults apart by.
+                let coded = format != Format::TraktorMk2;
+                assert_eq!(input.position_code(), coded, "{format:?}");
+                if coded {
+                    // The generator's bit sits a little off a real
+                    // record's, near enough to tell the two faults apart
+                    // but not a left from a right.
+                    assert_ne!(input.wiring(), WiringReport::Fine, "{format:?} {named:?}");
+                } else {
+                    assert_eq!(input.wiring(), WiringReport::Either);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cables_put_right_are_read_right_at_the_next_calibration() {
+        let (mut input, mut tx) = detecting_input();
+        let mut gen = record(Format::SeratoCv02);
+        input.begin_calibration(24_000);
+        play_wired(&mut input, &mut tx, &mut gen, SWAPPED, 1.0, 4.0);
+        assert_ne!(input.wiring(), WiringReport::Fine);
+
+        let right: fn(f32, f32) -> (f32, f32) = |l, r| (l, r);
+        play_wired(&mut input, &mut tx, &mut gen, right, 1.0, 0.5);
+        input.begin_calibration(24_000);
+        let rate = play_wired(&mut input, &mut tx, &mut gen, right, 1.0, 4.0);
+        assert!((rate - 1.0).abs() < 0.003, "reads {rate}");
+        assert_eq!(input.wiring(), WiringReport::Fine);
+    }
+
+    /// Serato's code can't tell the two apart; Traktor's can.
+    #[test]
+    fn a_traktor_record_turning_backward_is_not_taken_for_crossed_cables() {
+        let (mut input, mut tx) = detecting_input();
+        let mut gen = record(Format::TraktorMk1);
+        gen.skip_cycles(60_000);
+        input.begin_calibration(24_000);
+        let rate = play(
+            &mut input,
+            &mut tx,
+            &mut gen,
+            PlatterSpeed::Rpm33,
+            -1.0,
+            4.0,
+        );
+        assert!(rate < 0.0, "reads {rate}");
+        assert_eq!(input.vinyl(), None, "named going backward");
+        let rate = play(&mut input, &mut tx, &mut gen, PlatterSpeed::Rpm33, 1.0, 4.0);
+        assert!((rate - 1.0).abs() < 0.003, "reads {rate}");
+        assert_eq!(input.wiring(), WiringReport::Fine);
+        assert_eq!(input.vinyl().map(|v| v.format), Some(Format::TraktorMk1));
     }
 
     #[test]

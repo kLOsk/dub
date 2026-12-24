@@ -3,7 +3,7 @@
 //! manifest persistence, and commit orchestration.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -143,6 +143,8 @@ pub struct RipStatus {
     /// UI latches its warning off this rather than off an
     /// instantaneous sample; `None` means it never has.
     pub clipped_frames_ago: Option<u64>,
+    /// Where sound went missing so far, in recorded frames.
+    pub dropout_frames: Vec<u64>,
     /// Failure message when `state == Failed`.
     pub failure: Option<String>,
 }
@@ -308,6 +310,7 @@ impl RipSession {
             .recorded_frames
             .store(manifest.recorded_frames, Ordering::Release);
         *shared.envelope_guard() = envelope;
+        shared.dropouts_guard().clone_from(&manifest.dropout_frames);
 
         let mut cfg = RipConfig::new(manifest.sample_rate, session_dir);
         // Nothing will record on this session; keep the cap honest
@@ -394,6 +397,7 @@ impl RipSession {
             .store(REASON_RECOVERED, Ordering::Release);
         shared.recorded_frames.store(frames, Ordering::Release);
         *shared.envelope_guard() = envelope;
+        shared.dropouts_guard().clone_from(&manifest.dropout_frames);
 
         Ok(Self {
             cfg: RipConfig::new(sample_rate, session_dir),
@@ -451,6 +455,17 @@ impl RipSession {
     /// session moves to `Armed`: draining but discarding until
     /// [`Self::start`].
     pub fn arm(&mut self, record_rx: HeapCons<f32>) -> Result<(), RipError> {
+        self.arm_counting(record_rx, Arc::default())
+    }
+
+    /// [`Self::arm`], with the audio threads' count of the frames that
+    /// never reached `record_rx`. Where it moves during the recording
+    /// becomes a dropout ([`RipStatus::dropout_frames`]).
+    pub fn arm_counting(
+        &mut self,
+        record_rx: HeapCons<f32>,
+        lost: Arc<AtomicU64>,
+    ) -> Result<(), RipError> {
         if self.worker.is_some() {
             return Err(self.invalid_state("arm"));
         }
@@ -466,6 +481,7 @@ impl RipSession {
                 max_frames,
                 poll_interval: self.cfg.poll_interval,
                 auto: self.cfg.auto,
+                lost,
             },
         )?;
         // Armed is visible the moment `arm` returns — a `start()`
@@ -522,6 +538,7 @@ impl RipSession {
                 u64::MAX => None,
                 at => Some(recorded_frames.saturating_sub(at)),
             },
+            dropout_frames: self.shared.dropouts_guard().clone(),
             failure: self.shared.failure_guard().clone(),
         }
     }
@@ -558,6 +575,9 @@ impl RipSession {
             ));
         }
         self.manifest.recorded_frames = status.recorded_frames;
+        self.manifest
+            .dropout_frames
+            .clone_from(&status.dropout_frames);
         manifest::save(&self.cfg.session_dir, &self.manifest)?;
         Ok(status)
     }

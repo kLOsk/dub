@@ -210,6 +210,10 @@ final class SampleBankTests: XCTestCase {
         XCTAssertEqual(both.primary, .a)
         XCTAssertEqual(both.label, "→ A+B")
         XCTAssertNil(both.tintDeck, "no one deck's colour")
+
+        // On two channels at once the siren gives up 3 dB on each.
+        XCTAssertEqual(pinned.sirenLevel, 1)
+        XCTAssertEqual(20 * log10(both.sirenLevel), -3, accuracy: 0.01)
     }
 
     /// With a deck on DUB FX (F-38) a rack landing there fires into the

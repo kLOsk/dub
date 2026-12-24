@@ -53,6 +53,8 @@ final class SignalDrawer: ObservableObject {
         var settled: Bool
         /// LOCKED, the record named, and the VINYL line asks nothing.
         var healthy: Bool
+        /// Healthy, with a line to read: Dub is correcting the cables.
+        var miswired = false
     }
 
     enum Want: Equatable {
@@ -88,6 +90,10 @@ final class SignalDrawer: ObservableObject {
     /// How long a calibrated deck reads locked before the drawer goes —
     /// long enough to see *Calibrated* and LOCKED turn green.
     static let healthyFor: TimeInterval = 1.5
+    /// The same on a deck whose cables Dub corrects: long enough to read
+    /// what is wrong with them. The deck plays, so it does go; the tab's
+    /// dot stays amber.
+    static let miswiredFor: TimeInterval = 12
     /// A click: quick, no bounce.
     static let clicked = Animation.spring(duration: 0.3)
     /// By itself: slower, so it is seen going.
@@ -144,7 +150,7 @@ final class SignalDrawer: ObservableObject {
             guard want == .go else { return }
             let since = healthySince ?? now
             healthySince = since
-            if now.timeIntervalSince(since) >= Self.healthyFor {
+            if now.timeIntervalSince(since) >= (deck.miswired ? Self.miswiredFor : Self.healthyFor) {
                 minding = false
                 move(to: false, byItself: true)
             }
@@ -180,9 +186,10 @@ extension SignalDrawer.Deck {
         settled = !SignalStatus.measuring(hasInput: t.hasTimecodeInput, pitchSettled: t.pitchSettled)
         let status = SignalStatus.of(
             hasInput: t.hasTimecodeInput, lockState: t.lockState, weakChannel: t.weakChannel,
-            rms: (t.inputRmsLeft, t.inputRmsRight), pitchPercent: t.pitchPercent)
+            wiring: t.wiring, rms: (t.inputRmsLeft, t.inputRmsRight), pitchPercent: t.pitchPercent)
         healthy = status.kind == .locked && !t.detectingVinyl
             && !SignalStatus.vinylAsks(vinyl: t.vinyl, synthetic: t.vinylSynthetic, counted: t.vinylCounted)
+        miswired = status.miswired
     }
 }
 
@@ -206,6 +213,8 @@ struct DeckSignalSlideOut: View {
     /// Whether it is open, and what it does by itself. Changes a few
     /// times a session.
     @ObservedObject var drawer: SignalDrawer
+    /// Where the tab stands, down from the pane's top.
+    var tabTop: CGFloat = DubLayout.deckSignalTabTop
 
     /// What the tab draws, kept apart from the telemetry it comes from:
     /// the levels differ on every poll, and storing the whole telemetry
@@ -228,7 +237,7 @@ struct DeckSignalSlideOut: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(alignment: .top, spacing: 0) {
             if side == .a {
                 panel
                 tab
@@ -306,10 +315,11 @@ struct DeckSignalSlideOut: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Toggle \(side.label) signal panel")
+        .padding(.top, tabTop)
     }
 
     private static let tabWidth = DubLayout.deckSignalTabWidth
-    private static let tabHeight: CGFloat = 96
+    private static let tabHeight = DubLayout.deckSignalTabHeight
 
     /// Scaled rather than sized: a transform, so a step of it lays
     /// nothing out. Eased across the poll interval so it fills rather
@@ -341,8 +351,8 @@ struct DeckSignalSlideOut: View {
     static func dotColour(_ t: DeckTelemetry) -> Color {
         SignalStatus.of(
             hasInput: t.hasTimecodeInput, lockState: t.lockState, weakChannel: t.weakChannel,
-            rms: (t.inputRmsLeft, t.inputRmsRight), pitchPercent: t.pitchPercent
-        ).colour
+            wiring: t.wiring, rms: (t.inputRmsLeft, t.inputRmsRight), pitchPercent: t.pitchPercent
+        ).dotColour
     }
 }
 

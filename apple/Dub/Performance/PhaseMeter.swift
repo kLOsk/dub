@@ -16,11 +16,13 @@
 //
 //  Vertical, because the strips are: the centre line is collinear with
 //  the strips' playheads (25 % from the top, PRD §9.1), and the meter
-//  spans one beat of the gutter's height centred on it. The axis is the
-//  one Stillpoint's round 6 settled on the rig — **late = above the
-//  line**, the gap the room has opened ahead of you; push the record
-//  and the marker settles down onto the line. Past half a beat it wraps
-//  to the other end, as a phase does.
+//  spans one beat of the gutter's height centred on it. **Late = below
+//  the line, early = above**: the marker is where the other deck's beat
+//  *lines* stand against the master's on the strips, which scroll up, so
+//  meter and strips move the same way under the hand; push the record and
+//  the marker rises onto the line. It ran the other way from Stillpoint's
+//  round 6 until Daniel had played sets on it (2026-12-23). Past half a
+//  beat it wraps to the other end, as a phase does.
 //
 //  The maths is a pure function of both decks' grids and playheads, so
 //  the whole thing is unit-testable; the canvas is a pure function of
@@ -115,7 +117,7 @@ struct PhaseMeterInputs: Equatable {
 /// Everything the canvas draws.
 struct PhaseMeterFrame: Equatable {
     /// The incoming deck's beat against the master's, in beats,
-    /// −0.5 … 0.5. Negative = late (drawn above the line). `nil` when
+    /// −0.5 … 0.5. Negative = late (drawn below the line). `nil` when
     /// either deck has no grid.
     var phaseBeats: Double?
     /// The same, in the room's milliseconds — the master's beat length.
@@ -265,9 +267,10 @@ struct PhaseMeterCanvas: View {
         let cx: CGFloat
         let track: CGRect
 
-        /// The marker for a phase of `phi` beats.
+        /// The marker for a phase of `phi` beats: early rises, as the
+        /// strip of a record that is ahead has.
         func markerRect(phi: Double) -> CGRect {
-            let y = lineY + CGFloat(phi) * beat
+            let y = lineY - CGFloat(phi) * beat
             return CGRect(
                 x: cx - PhaseMeterCanvas.markerWidth / 2, y: y - PhaseMeterCanvas.markerHeight / 2,
                 width: PhaseMeterCanvas.markerWidth, height: PhaseMeterCanvas.markerHeight)

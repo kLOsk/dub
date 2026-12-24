@@ -23,12 +23,13 @@ use std::path::{Path, PathBuf};
 use dub_fingerprint::Fingerprint;
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::backup::{back_up, BackupReason};
 use crate::columns::{ColumnSet, ColumnValue};
 use crate::error::{LibraryError, Result};
 use crate::history::HistoryWrite;
 use crate::paths::default_library_db_path;
-use crate::schema::open_and_migrate;
-use crate::volumes::DiscoveredVolume;
+use crate::schema::{on_disk_version, open_and_migrate, SCHEMA_VERSION};
+use crate::volumes::{self, DiscoveredVolume};
 
 /// Normalise an optional metadata string: trim whitespace, return
 /// `None` when the result is empty. Matches the schema's
@@ -110,6 +111,17 @@ pub struct MissingTrack {
     /// matching. Cached at SELECT-time so the Apple side doesn't
     /// parse paths twice.
     pub last_filename: Option<String>,
+}
+
+/// Missing tracks by why they are missing. See [`Library::split_missing`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MissingSplit {
+    /// The file is gone from a drive that is plugged in.
+    pub gone: Vec<String>,
+    /// The track has a file on a drive that is not plugged in.
+    pub unplugged: Vec<String>,
+    /// Those drives, by name.
+    pub drives: Vec<String>,
 }
 
 /// One row in the M11d browser's track list. The PRD §8.1
@@ -705,6 +717,9 @@ fn build_fts_query(query: &str) -> String {
 pub struct Library {
     conn: Connection,
     db_path: PathBuf,
+    /// Whether a volume is plugged in, by UUID and mount point. A field so
+    /// a test can pull the drive.
+    is_mounted: fn(&str, &Path) -> bool,
     /// PRD-BEATS C1 (round 4) — per-Library override for the
     /// waveform-sidecar cache directory. `None` falls back to
     /// [`crate::paths::default_waveforms_cache_dir`] (i.e.
@@ -845,10 +860,18 @@ impl Library {
             }
         }
         let mut conn = Connection::open(path).map_err(|e| LibraryError::sqlite("open", e))?;
+        if on_disk_version(&conn)?.is_some_and(|v| (1..SCHEMA_VERSION).contains(&v)) {
+            // Each step of the upgrade lands whole or not at all, so a full
+            // disk is no reason to keep a DJ out of the library.
+            if let Err(e) = back_up(path, BackupReason::Upgrade) {
+                eprintln!("dub-library: no copy before the upgrade: {e}");
+            }
+        }
         open_and_migrate(&mut conn)?;
         Ok(Self {
             conn,
             db_path: path.to_path_buf(),
+            is_mounted: volumes::is_mounted,
             waveforms_cache_dir_override: None,
             _owned_waveforms_tempdir: None,
             extra_columns: ColumnSet::default(),
@@ -876,6 +899,7 @@ impl Library {
         Ok(Self {
             conn,
             db_path: PathBuf::from(":memory:"),
+            is_mounted: volumes::is_mounted,
             waveforms_cache_dir_override: Some(dir_path),
             _owned_waveforms_tempdir: Some(tempdir),
             extra_columns: ColumnSet::default(),
@@ -1575,11 +1599,72 @@ impl Library {
         collect_track_rows(rows, "missing_track_rows")
     }
 
+    /// Sort the missing ones among `track_ids` by why they are missing:
+    /// the file is gone from a drive that is here, or the drive is not
+    /// plugged in. Only the first is a track nobody can play again; an
+    /// unplugged drive brings all of its own back.
+    pub fn split_missing(&self, track_ids: &[String]) -> Result<MissingSplit> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT tf.is_missing, v.volume_uuid, v.last_known_mount_point, v.display_name \
+                 FROM tracks t \
+                 LEFT JOIN track_files tf ON tf.track_id = t.id \
+                 LEFT JOIN volumes v ON v.volume_uuid = tf.volume_uuid \
+                 WHERE t.id = ?1",
+            )
+            .map_err(|e| LibraryError::sqlite("prepare_split_missing", e))?;
+        let mut split = MissingSplit::default();
+        // Asked once a drive, not once a track.
+        let mut mounted = std::collections::HashMap::new();
+        for id in track_ids {
+            let files = stmt
+                .query_map(params![id], |r| {
+                    Ok((
+                        r.get::<_, Option<bool>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+                .map_err(|e| LibraryError::sqlite("query_split_missing", e))?;
+            if files.is_empty() || files.iter().any(|(missing, ..)| *missing == Some(false)) {
+                continue;
+            }
+            let mut waits = false;
+            for (_, uuid, mount, name) in files {
+                let Some(uuid) = uuid else { continue };
+                let here = *mounted.entry(uuid).or_insert_with_key(|uuid| {
+                    mount
+                        .as_deref()
+                        .is_some_and(|m| (self.is_mounted)(uuid, Path::new(m)))
+                });
+                if !here {
+                    waits = true;
+                    let name = name.unwrap_or_default();
+                    if !split.drives.contains(&name) {
+                        split.drives.push(name);
+                    }
+                }
+            }
+            if waits {
+                split.unplugged.push(id.clone());
+            } else {
+                split.gone.push(id.clone());
+            }
+        }
+        Ok(split)
+    }
+
     /// Remove `track_id` from the catalog if, and only if, it is
     /// missing: none of its files is still there. Returns whether it
     /// was removed. The guard is here rather than in the caller so a
     /// list that went stale — the drive came back, the file was
     /// relocated — cannot take a track that can be played with it.
+    ///
+    /// A track on an unplugged drive counts as missing here: whether it
+    /// goes is the caller's to decide, with [`Self::split_missing`].
     ///
     /// Everything Dub holds for the track goes with it (cues, grids,
     /// crate membership); see [`Self::delete_track`]. A track another
@@ -4121,6 +4206,57 @@ mod tests {
         assert!(lib.track_row_by_id(&ids[1]).unwrap().is_none());
         assert_eq!(lib.missing_track_count().unwrap(), 0);
         assert!(!lib.remove_track_if_missing(&ids[1]).unwrap());
+    }
+
+    #[test]
+    fn a_track_on_an_unplugged_drive_is_not_a_track_that_is_gone() {
+        let mut lib = Library::open_in_memory().unwrap();
+        let ids = seed_tracks(&lib, &["Here", "Deleted", "OnTheSsd", "OnBoth"]);
+        let ssd = DiscoveredVolume {
+            volume_uuid: "22222222-2222-2222-2222-222222222222".into(),
+            mount_point: PathBuf::from("/Volumes/Touring SSD"),
+            display_name: "Touring SSD".into(),
+            is_internal: false,
+        };
+        lib.upsert_volume(&ssd).unwrap();
+        for id in &ids[2..] {
+            lib.upsert_track_file(
+                id,
+                &ssd.volume_uuid,
+                &format!("{id}.wav"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        // "OnTheSsd" has no other file; "OnBoth" lost its internal one too.
+        lib.conn
+            .execute(
+                "DELETE FROM track_files WHERE track_id = ?1 AND volume_uuid != ?2",
+                params![ids[2], ssd.volume_uuid],
+            )
+            .unwrap();
+        for row in lib.list_files_for_scan(10).unwrap() {
+            if row.track_id != ids[0] {
+                lib.mark_file_state(row.file_id, true, 1).unwrap();
+            }
+        }
+
+        lib.is_mounted = |_, mount| mount == Path::new("/");
+        let split = lib.split_missing(&ids).unwrap();
+        assert_eq!(split.gone, vec![ids[1].clone()]);
+        assert_eq!(split.unplugged, ids[2..].to_vec());
+        assert_eq!(split.drives, vec!["Touring SSD".to_string()]);
+
+        // Plugged in, and still not there: gone like the other.
+        lib.is_mounted = |_, _| true;
+        let split = lib.split_missing(&ids).unwrap();
+        assert_eq!(split.gone, ids[1..].to_vec());
+        assert!(split.unplugged.is_empty() && split.drives.is_empty());
     }
 
     #[test]

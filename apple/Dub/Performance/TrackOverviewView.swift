@@ -92,6 +92,10 @@ struct TrackOverviewView: View {
     /// that and printed the overview over the artist line.
     var height: CGFloat?
 
+    /// Whether the part already played is darkened. Off while a rip's
+    /// splits are placed: the strip is a map of the side there.
+    var showsPlayed = true
+
     /// Bucket count for the decimated overview. 480 is enough to
     /// resolve every visible pixel on a typical 600 px-tall strip
     /// at 2× DPR (1200 device pixels) without being so dense that
@@ -175,7 +179,8 @@ struct TrackOverviewView: View {
 
     init(
         model: WaveformAppModel, side: DeckSide, deckIdx: UInt64,
-        orientation: WaveformOrientation = .vertical, height: CGFloat? = nil
+        orientation: WaveformOrientation = .vertical, height: CGFloat? = nil,
+        showsPlayed: Bool = true
     ) {
         self.model = model
         self._deck = ObservedObject(wrappedValue: model.deckStore(side))
@@ -183,6 +188,7 @@ struct TrackOverviewView: View {
         self.deckIdx = deckIdx
         self.orientation = orientation
         self.height = height
+        self.showsPlayed = showsPlayed
     }
 
     var body: some View {
@@ -229,13 +235,25 @@ struct TrackOverviewView: View {
                     if let buckets, !buckets.isEmpty {
                         drawBars(ctx: ctx, size: size, buckets: buckets)
                         drawMinuteMarkers(ctx: ctx, size: size)
-                        drawLoopRegion(ctx: ctx, size: size)
-                        drawHotCues(ctx: ctx, size: size)
                     } else {
                         drawEmptyState(ctx: ctx, size: size)
                     }
                 }
                 if let buckets, !buckets.isEmpty {
+                    if showsPlayed {
+                        PlayedShade(
+                            orientation: orientation,
+                            fraction: { [engine = model.engine, deckIdx] in
+                                Self.enginePlayheadFraction(engine: engine, deckIdx: deckIdx)
+                            },
+                            dragFraction: dragPlayheadFraction)
+                            .allowsHitTesting(false)
+                    }
+                    Canvas { ctx, size in
+                        drawLoopRegion(ctx: ctx, size: size)
+                        drawHotCues(ctx: ctx, size: size)
+                    }
+                    .allowsHitTesting(false)
                     // Moved, never laid out — see `LayerTickers.swift`.
                     // This was a 4 Hz `TimelineView` whose every tick
                     // cost a whole-window layout pass, and on the i9

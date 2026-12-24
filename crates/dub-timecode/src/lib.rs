@@ -54,6 +54,7 @@ mod detect;
 mod format;
 pub mod signal;
 mod smoothing;
+mod wiring;
 
 pub use absolute::{
     deep_sweep, extract_bits_xwax, extract_cycles, sweep_conventions, sweep_xwax, AbsoluteTracker,
@@ -70,6 +71,7 @@ pub use defs::{
 pub use detect::{detect, nominal_hz, Detection, PlatterSpeed};
 pub use format::Format;
 pub use smoothing::RateSmoother;
+pub use wiring::{CodeEdge, Wiring, WiringFault};
 
 /// Library version reported by the crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
