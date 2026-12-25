@@ -227,6 +227,12 @@ final class ReleaseScreenTests: XCTestCase {
 
     // MARK: - Snapshots
 
+    private func lane(_ side: DeckSide, _ screen: Screen) -> some View {
+        DubColor.waveformLane
+            .overlay(alignment: .top) { DeckTempoHeader(state: .fixture(side: side, locked: true)) }
+            .frame(width: laneWidth(screen))
+    }
+
     func test_deckRowAndRackBar_onEveryReleaseScreen() {
         for screen in Self.screens {
             let column = columnWidth(screen)
@@ -235,9 +241,9 @@ final class ReleaseScreenTests: XCTestCase {
                 HStack(spacing: 1) {
                     DeckColumn(state: .loadedFixture(side: .a)) { Self.overview }
                         .frame(width: column)
-                    DubColor.waveformLane.frame(width: laneWidth(screen))
+                    lane(.a, screen)
                     DubColor.surface0.frame(width: DubLayout.phaseMeterGutterWidth)
-                    DubColor.waveformLane.frame(width: laneWidth(screen))
+                    lane(.b, screen)
                     DeckColumn(state: .loadedFixture(side: .b)) { Self.overview }
                         .frame(width: column)
                 }

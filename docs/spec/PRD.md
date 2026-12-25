@@ -632,7 +632,8 @@ v1.0 ships a **default keymap** (Daniel, 2026-11-17 — replacing the "no defaul
 | `⌘⇧←` / `⌘⇧→` | Instant double onto deck A / B (§7.3) — Serato's keys on a Mac |
 | `1–5` / `6–0` | Hot cues 1–5 on deck A / B; `⇧` or `⌘⇧` (Serato's) clears |
 | `Q` / `P` | Tap the BPM, A / B — `⇧` halves, `⌥` doubles (it absorbed Tap the grid) |
-| `W` / `O` | Loop off, A / B |
+| `W` / `O` | Loop on / off, A / B: starts the marked length, leaves a running loop |
+| `E` `R` / `U` `I` | Loop ÷2 and ×2, A / B; with no loop running they move the marked length |
 | `T` / `Y` | Echo out, A / B |
 | `A S D F` / `H J K L` | Quick Scratch pads, A / B |
 | `Z X C V B N M ,` | Sampler slots 1–8 |
@@ -821,7 +822,7 @@ Hot cues persist per track (`track_cues`, `source='user'`; see [`LIBRARY-SCHEMA.
 - Routed to a configurable output (default: Deck A output, but should support a dedicated "FX bus" output for users with mixer aux returns — **decision deferred to v1.1** unless trivial)
 
 **DUB FX** (alpha, off by default)
-- For playing dub the way a sound system does (Daniel, 2026-12-24): one turntable plays the records, the mixer does the EQ, and every effect lives in Dub. A deck switched to DUB FX stops being a deck and becomes a table of gear beside the strips and the library. Fun first: "something to go wild and not be too serious". No simplified version; the simple tool for every DJ is the siren.
+- For playing dub the way a sound system does (Daniel, 2026-12-24): one turntable plays the records, the mixer does the EQ, and every effect lives in Dub. A deck switched to DUB FX stops being a deck and becomes a table of gear beside the strips and the library. Fun first: "something to go wild and not be too serious". No simplified version; the simple tool for every DJ is the siren. The boxes stand on a black mat that runs out into the app's own surface: no table edge, no leads (Daniel, 2026-12-25; it was scuffed wood with cables).
 - **The boxes.** BASS BIN: an eleven-click filter, 70 Hz to 7.5 kHz, that takes the bass or the top out of the tune. SEASICK: two phasers in a row. Round Trip: a tape echo with heads at ½ · ¾ · 1 beat. THUNDER TANK: a spring tank you can hit. Beside them the siren, eight samples and WHAT GOES IN. Names and looks are Dub's own; no maker's mark is used.
 - **The path.** The filter and the phaser sit in the record's own channel, because taking the bass out of a tune means the tune loses it. The echo and the springs are fed from it and come back alone on the DUB FX deck's channel: the tune on one fader, the dub on the other. A switch cuts what goes *in*, never what is ringing. This is not a software mixer: nothing is blended for the DJ, both channels leave on their own pair.
 - **What goes in.** RECORD is the other deck, inside Dub, whatever it plays, a real record on THRU included. SEND is the rig's own input for a desk that has a send. MIC is the same input with a microphone in it, heard as it is too.
@@ -953,7 +954,7 @@ shows `QS2`. That is prep work, so it lives where the samples do, on both
 surfaces, and there is no separate slot table or Preferences section any
 more.
 
-**One gesture, not two.** Each deck column has a **SCRATCH row** of four
+**One gesture, not two.** Each deck column has a **QUICK SCRATCH row** of four
 pads (one per tag). Press qs2 → qs2's sample is on the deck, from 0, the
 tune parked. Press qs2 again → the tune is back. Press qs1 while qs2 is on
 → the sample swaps, the park untouched. Selecting first and activating
@@ -1113,13 +1114,13 @@ The Dub library is a SQLite database at `~/Library/Application Support/Dub/libra
 | `imported_crate_tracks` | Mirror membership. | Populated. |
 | `fingerprints` | Chromaprint hash (algorithm 2, via pure-Rust `rusty-chromaprint`) + duration + size + bitrate signature. Keyed against `tracks` for dedupe and analysis-cache lookup. | Populated (M11b). |
 | `volumes` | Known external volumes for path resolution: `(volume_uuid, last_known_mount_point, display_name, last_seen_at)`. | Populated. |
-| `play_history` | Every load, play-start, play-end, deck-to-deck transition: `(track_id, deck, event_type, timestamp, duration_played_ms, from_track_id, to_track_id, session_id)`. | Populated from v1.0 day one (data capture; transitions inferred at handover, see `LIBRARY-SCHEMA.md`). Surfaces in v1.0 as "Last Played" sort, Recently Played + Session History smart crates, and the deck-header "↝ usually" hint (M11d-history); the full Played From / Played Into side panel lands in v1.x. |
+| `play_history` | Every load, play-start, play-end, deck-to-deck transition: `(track_id, deck, event_type, timestamp, duration_played_ms, from_track_id, to_track_id, session_id)`. | Populated from v1.0 day one (data capture; transitions inferred at handover, see `LIBRARY-SCHEMA.md`). Surfaces in v1.0 as "Last Played" sort, and the Recently Played + Session History smart crates (M11d-history); the full Played From / Played Into side panel lands in v1.x. |
 | `analysis_cache` | LUFS-I, true-peak, prepared-flag inputs, waveform-sidecar pointer. Keyed by canonical fingerprint so the cache survives file moves and dedupe merges. | Populated. |
-| `smart_crates` | Future user-defined smart crates: `(name, sql_predicate)`. | Empty in v1; v1 ships two hardcoded smart crates as code, not data (§8.5.2). |
+| `smart_crates` | Future user-defined smart crates: `(name, sql_predicate)`. | Empty in v1; v1 ships its hardcoded smart crates as code, not data (§8.5.2). |
 
 The schema is documented in `docs/LIBRARY-SCHEMA.md` (published with M11a) and is part of Dub's public API surface (§8.7).
 
-**Mix-history capture.** From v1.0 day one, Dub writes a `play_history` event on every load, play-start, play-end, and deck-to-deck transition. Because the mixer is external (§1), transitions are *inferred from deck transport*: a handover is recorded when a deck stops while the other deck keeps playing a different track, gated by a minimum-accumulated-play guard so timecode cueing (needle lifts, scratch holds) never writes false edges — the full heuristic is documented in `LIBRARY-SCHEMA.md`. The data drives "Recently Played", "Last Played" sort, and the M11d-history surfaces (Session History smart crate + deck-header "↝ usually" hint) immediately; it drives the full "Played From / Played Into" side panel in v1.x. Capture is local; nothing leaves the machine. The user can disable mix-history capture in Preferences (the table is still present, just not written to); the default is on (Preferences toggle lands with M18's preferences pass).
+**Mix-history capture.** From v1.0 day one, Dub writes a `play_history` event on every load, play-start, play-end, and deck-to-deck transition. Because the mixer is external (§1), transitions are *inferred from deck transport*: a handover is recorded when a deck stops while the other deck keeps playing a different track, gated by a minimum-accumulated-play guard so timecode cueing (needle lifts, scratch holds) never writes false edges — the full heuristic is documented in `LIBRARY-SCHEMA.md`. The data drives "Recently Played", "Last Played" sort, and the Session History smart crate (M11d-history) immediately; it drives the full "Played From / Played Into" side panel in v1.x. Capture is local; nothing leaves the machine. The user can disable mix-history capture in Preferences (the table is still present, just not written to); the default is on (Preferences toggle lands with M18's preferences pass).
 
 ### 8.3 Beatgrids
 
@@ -1208,19 +1209,21 @@ Top to bottom:
 - **Smart Crates** (v1.0 hardcoded list, §8.5.2).
 - **Dub Crates** (user-created, full-color icon, editable). Drag tracks in from any source. Nestable. Persisted in `crates` / `crate_tracks`.
 - **Imported Sources**, one node per configured source (Serato, Traktor, rekordbox, iTunes), each containing a **read-only mirror** of that source's crates / playlists. **A node can be hidden (2026-11-22):** right-click ▸ Hide … Library takes the node and its playlists out of the sidebar and out of search (a track reachable only through it is not found), while the app's beat grids, keys and cues stay in use — the DJ who browses Apple Music and wants Traktor's grids has no use for a Traktor node. Preferences ▸ Library ▸ Show in sidebar brings it back. The app's switch in Preferences still decides whether its data is read at all. Visually distinguished from Dub Crates (greyscale icon + lock glyph). Re-import rewrites this subtree without touching anything else.
+- **The row of the list on screen is lit, whatever opened it.** Clicking one of the eight quick slots over the track list unfolds the section, source and folders above its playlist, lights the row and scrolls to it (Daniel, 2026-12-25). The sidebar keys carry on from there.
 - **Real Records** — live: lists committed vinyl-rip sessions and reopens one into the review panel for re-splitting (M26b, Prep-only). Fingerprint-recognized records the user has played in Thru mode remain the v1.1 expansion (§5.2.2, M21).
 
 The split between Dub Crates (editable, owned) and Imported Sources (read-only, mirrored) is non-negotiable. The user already has 200 Serato crates that took them eight years to organize; we are not the system of record for that. If we let the user "edit" an imported crate, the next re-import clobbers the edit and the DJ loses trust forever. Imported crates are sacred mirrors of the source app's truth; Dub Crates are the user's free space.
 
 #### 8.5.2 Smart crates
 
-v1.0 ships exactly three hardcoded smart crates, no user-defined rule builder:
+v1.0 ships four hardcoded smart crates, no user-defined rule builder:
 
+- **Matching**: what mixes with the track playing, by key (steps round the Camelot wheel) and tempo; Preferences ▸ Library sets how wide. It looks through the collection and every imported library shown in the sidebar, played before or not. **The playing deck names the one to try first** (Daniel, 2026-12-25: a song in key and tempo is more use than what was mixed into it before): the playing track's own genre before others, then the crate's order, leaving out what was played this session, what is on a deck and what has no file. Preferences ▸ Decks turns it off.
 - **Recently Played**: last 200 tracks across all sessions, newest first. Backed by `play_history`. The single most-used sort column in pro Serato workflows.
 - **Session History** (M11d-history): this app run's set list — every track with a `play_start` in the current session, in play order (newest first). Rows mixed into from the other deck carry a "← from \<track\>" annotation from the session's recorded transitions (§8.2). The post-gig "what did I actually play" surface, available before the DJ has even left the booth.
 - **Just Imported**: tracks added since the last app launch. Catches the "USB stick dropped on the machine 10 minutes before the gig" workflow.
 
-**Played From / Played Into** ships in two stages. **v1.0 (M11d-history)** records handover-inferred transitions (§8.2) and surfaces them in two places: the deck header's "↝ usually: \<track\>" hint (§9.5 row 3) — the most-common mix-out target for the just-loaded track — and the Session History annotations above. **v1.x** grows the full context-bound side panel on the browser: when a track is loaded on Deck A, the panel shows the N most-common tracks the DJ has previously mixed *into* it from Deck B, and the N most-common tracks they have mixed *from* it. Backed by the same `play_history` table. **No commercial DJ app surfaces this**; it is a genuine differentiator for Dub and a load-bearing feature for the working scratch DJ who plays the same tracks across many sets and wants to remember which transitions worked.
+**Played From / Played Into** ships in two stages. **v1.0 (M11d-history)** records handover-inferred transitions (§8.2) and surfaces them in the Session History annotations above. (Until 2026-12-25 a deck also named the track most often mixed into from the loaded one; the matching track below replaced it.) **v1.x** grows the full context-bound side panel on the browser: when a track is loaded on Deck A, the panel shows the N most-common tracks the DJ has previously mixed *into* it from Deck B, and the N most-common tracks they have mixed *from* it. Backed by the same `play_history` table. **No commercial DJ app surfaces this**; it is a genuine differentiator for Dub and a load-bearing feature for the working scratch DJ who plays the same tracks across many sets and wants to remember which transitions worked.
 
 A user-defined smart-crate rule builder is parked until v1.x at the earliest. The `smart_crates` table exists empty in v1.0 so v1.x lands without a migration. Every DJ app that shipped a rule builder in v1 (Serato, Traktor, Lexicon) ate a quarter of product roadmap on it and ended up with users who didn't know how to use it; we wait for real demand.
 
@@ -1401,9 +1404,9 @@ This is the ultimate anti-lock-in commitment: even if Dub disappears, the user's
 
 **Top:** the **Status Strip** (§9.3) — DUB wordmark, sample-rate, engine state, current source mode per deck (collapsed into the strip when no deck-specific info needs to be shown), wall clock, battery indicator. Persistent during the entire session.
 
-**Below that:** **Deck headers** — three logical rows (identity / live stats / track time), two columns (deck A / deck B). Source pill, track title + artist, format, BPM, pitch, key, FX state, elapsed / remaining time. See §9.5 for the live-state column responsibilities.
+**The deck row** (reworked 2026-12-25; the drawing above is the original sketch). Deck column A · strip A · phase meter · strip B · deck column B. The two columns are laid out **the same way round, not mirrored** (Daniel: the mirrored layout "is actually not good"): the same thing is in the same place on both decks, so a hand or an eye learns it once. Top to bottom: source switch, KEY LOCK and MASTER; title, artist; times over the overview band; **HOT CUES**; **QUICK SCRATCH**; **LOOP** and **ECHO OUT**. Four pad columns run through all three rows. See §9.5.
 
-**Centre:** **Two decks face each other symmetrically** — A on the left, B on the right. Each deck has a **thin overview column on its outside edge** (full track at a glance, click-jumpable per §6.1) and a **wide zoomed column on its inside edge** (~4 bars visible). Beatgrid is overlaid as faint horizontal lines on the zoomed column.
+**Centre:** the two zoomed strips (~4 bars visible) either side of the phase meter. **Tempo, key and pitch stand over each strip**, side by side at the middle of the screen, where the eyes are while matching. Beatgrid is overlaid as faint horizontal lines.
 
 **Centre gutter:** the **phase meter** (§9.4) — Dub's beatmatching aid, Traktor's one-beat meter standing vertically between the two waveforms (where the DJ's eyes naturally focus during a mix), the incoming deck's beat against the master's. This is the only thing that lives in the centre gutter; it never houses controls.
 
@@ -1451,27 +1454,22 @@ A **narrow vertical meter standing in the centre gutter between the two running 
 
 ### 9.5 Deck header (per deck)
 
-Each deck header (top of each deck's column) is a three-row, two-column-aware strip:
+Reworked 2026-12-25. What the DJ reads while beatmatching is over the strips; what they set is in the column.
 
-**Row 1 — Identity.**
-- Deck label (`DECK A` / `DECK B`) in the deck's accent tint.
-- Source pill (`TIMECODE` / `TIMECODE · HOLD` / `THRU · LIVE` / `FILE` / `OFF`) with a dot whose colour encodes the tracking-quality indicator from §5.4: green = clean lock, amber = degraded, red = no lock / scratching / cueing (per Serato convention, red is *normal* during scratching).
-- Track title + artist (live from file metadata or library, em-dash placeholder when none).
-- Format chip (`FLAC · 44.1 kHz` etc.) — chip is hidden in Thru mode.
+**Over the strip — tempo, key, pitch** (`DeckTempoHeader`, 48 pt, over what has already played).
+- **BPM**, one decimal: the tempo the record is **actually playing at** — the grid BPM scaled by the platter's pitch, so it is the number you beatmatch against and the one §9.4 means by "match the numbers". It follows the *fader*, not the hand: the scaling pitch is held while the deck is scratched. It is also the tap pad (1–2 taps set the 1, 3+ the tempo) and carries 2× / ½ / Reset / Lock on right-click. The place beside it holds the padlock, or the count of an open tap run. Blue on a grid that follows its band (Alpha).
+- **Key** in Camelot, left; **pitch** in percent, right.
+- **THRU:** the record's tempo as heard, dim until locked; under it where the number is from — `BPM`, `TAP`, `×1.5`.
+- Every number has a slot of its widest value, so no digit moves a neighbour.
 
-**Row 2 — Live stats.**
-- `PITCH ±X.X %` — deck-rate as set by the turntable (from M5 timecode pipeline) or `±0.0 %` in File mode.
-- `BPM XX.X` — the tempo the record is **actually playing at**: the `dub-bpm` grid BPM scaled by the platter's pitch, so it is the number you beatmatch against and the one §9.4 means by "match the numbers". It follows the *fader*, not the hand: the scaling pitch is held while the deck is scratched (the smoothed rate runs past ±100 % there, which would read as a nonsense BPM and jump the row), so the number changes when you move the pitch and stays put when you cut. Tentative readings shown italicized; falls back to the nominal BPM when the deck isn't being driven.
-- `KEY` — `—` until v1.x key-detection ships (or M11-imported library metadata, whichever lands first).
-- Key lock — M14, on/off by tap, and **kept across launches per deck** (2026-11-29, Daniel: on stays on, off stays off). Since 2026-11-21 a note icon beside the KEY readout, and STEADY a metronome icon beside the BPM: each was a labelled ON / OFF box taking a readout's column (Daniel: "an icon on a button is enough"). The description that follows is of the box it replaced; the two states it describes are now the icon dim and bright. At the end of the readout row the pitch it holds is on (2026-09-22; before that the control existed but was mounted nowhere, so key lock was unreachable on the performance surface). The button lights from the DJ's switch; its dot reports the *engine's* state — dim while the platter sits at unity or a loop has the stretcher bypassed, solid once a pitch is being held. Bindable in map mode (`keylock.a` / `keylock.b`). Hidden in Prep, which has no platter; the readouts live in the deck column there (§9.2), and `DeckReadouts` draws this row on both.
-- `FX` — active Smart FX state (Echo-Out / Dub Siren / off) — populated from M15 / M16 onward.
+**In the column — top row.** Deck tile, source switch (`INT · TC · THRU`), **KEY LOCK**, **STEADY** (Alpha, only on a grid that moves), **MASTER**.
+- **Key lock** (M14) is a worded button (Daniel doubted the note icon between two numbers, 2026-12-25), on or off by tap and **kept across launches per deck**. On, it reports the *engine*: outlined while the platter sits at unity or a loop has the stretcher bypassed, filled once a pitch is being held. Bindable (`keylock.a` / `keylock.b`). Absent in Prep and on THRU.
 
-**Row 3 — Track time.**
-- **Performance / Timecode mode:** `-MM:SS` remaining only. Right-aligned. Audience-facing "30 seconds to mix" cue (§6.1). The otherwise-empty middle region carries the M11d-history hint `↝ usually: <track>` (tertiary text, tail-truncated, lowest layout priority so the time never compresses): the track the DJ has most often mixed into from the loaded one, from `play_history` transitions (§8.5.2). Omitted when the track has no recorded transitions or didn't come from the library — the row's height and the time's position never change. **Clicking the hint reveals the suggested track in the library browser** (selects + scrolls, switching to All Tracks and clearing the search when the track isn't in the current listing); `Space` then loads the selection through the existing §6.4 flow. The click is a shortcut, not a requirement — keyboard search remains the no-mouse path (§1).
-- **Prep mode:** `MM:SS` elapsed (left) · `-MM:SS` remaining (right). Both shown because the single-deck rehearsal surface has the screen room and elapsed time is the natural anchor for hot-cue placement.
-- **Thru mode (no track loaded):** the row is omitted entirely — no canonical playhead concept when timecode is driving the rate.
+**Names, times, overview.** Title (20 pt) and artist on one line each; the playing deck names a track that goes with its own at the end of the artist's line, `matching: <track>`, the two sharing the width (§8.5.2). Clicking it opens the Matching crate with the track selected; `Space` then loads it; elapsed left, remaining right, over the overview. While a scratch is on the deck the title reads `SCRATCH` and the line under it shows where the tune waits. THRU shows the needle's own clock.
 
-Header height is fixed at ≈ 92 px regardless of which rows have content. Empty rows preserve their height to avoid layout reflow when source mode changes mid-set.
+**Pads.** A pad is its **key** and its **name**: the key cap leads, in the cue's colour on a hot cue, and a cue hit lights its pad. Names shrink and wrap to fit rather than being cut (`PadNameFit`). Every loop length is on the row, with the one LOOP starts outlined.
+
+The column is one height (436 pt) whatever the deck holds, so changing source never moves the library.
 
 ### 9.6 Waveform rendering
 
@@ -1509,8 +1507,8 @@ The zoomed column is **deliberately slim**. Scratch DJs need vertical *time-hist
 
 | Surface | Dimension | Constant | Notes |
 |---|---|---|---|
-| **Zoomed column, Performance (Timecode) mode** | 106 px ideal, 70 min → 150 cap | `DubLayout.performanceWaveformWidth` / `…MinWidth` / `…WidthCap` | Slim Serato-parity strip after M10.8 waveform dogfooding; keeps kick transients readable while leaving room for overview, centre gutter, and info chips. The strip absorbs the width the pad column doesn't use, up to the cap — past that the remainder stays as the reserved info-chip canvas below, rather than a fatter waveform (see the note beneath this table). Trimmed twice to feed the deck columns: 132/200/280 → 88/133/187, then by a fifth to 70/106/150 (2026-09-16, with the gutter's cut). |
-| **Performance pad column** | 224 px wide, fixed | `DubLayout.performancePadColumnWidth` | CUE / LOOP / ECHO OUT, per deck. Fixed because it used to be `maxWidth: .infinity` and ate every pixel the waveform did not have nailed down. Sized to the widest row (4 × 38 + 3 × 8 = 176) plus `DubSpacing.lg` each side; LOOP wraps to two rows to fit, unlike Prep's single-row `LoopPadRow`. |
+| **Zoomed column, Performance (Timecode) mode** | 120 px, 84 at the least | `DubLayout.performanceWaveformWidthCap` / `…MinWidth` | Slim Serato-parity strip; keeps kick transients readable and gives the rest to the deck columns. It narrows only in windows under about 1240 pt, and never below what tempo, key and pitch need over it (§9.5). |
+| **Performance deck column** | half of what the strips and the gutter leave; 478 px at the least | `DubLayout.performanceDeckColumnMinWidth` | Four pad columns of 104 px at the least (`cueCellMinWidth`), the signal tab on the outside edge. The floor is held by `test_deckColumn_floorHoldsItsRows`. |
 | **Global rack bar** | 134 px tall, full width; folds to a 22 px strip | `DubLayout.rackBarHeight` / `rackBarFoldedHeight` | Sampler · siren, one of each, below the deck panes (the siren led until 2026-09-16; the FX channel's order — samples first, the siren box at the right — is the order everywhere now, and the two swap only when deck A is the FX channel, so the siren stays under the rack). Replaces the M10.3 placeholder FX bar. Both bind to the focused deck (§6.3, §7.1). The height is the sampler's: the same two-row shelf Prep draws. Quick Scratch left the bar for a per-deck row (§7.2). **Folds** by the chevron at its leading edge (the library's `› FILTER` gesture) to a one-line strip naming the blocks; the height it gives up goes to the **library**, not the waveform — the split budgets the open bar as deck chrome, so the decks do not move. Remembered across launches. |
 | **Zoomed strip, Prep mode** | ≈ 140 px tall, full-width horizontal | `DubLayout.waveformPrepHeight` | Prep mode is single-deck and uses a horizontal scrolling playing waveform for screenshot/A-B judgement and track prep. |
 | **Overview band, Prep mode** | ≈ 60 px tall, full-width horizontal | `DubLayout.deckOverviewHeight` | Whole-track waveform stacked above the zoomed Prep waveform. Same click-to-jump semantics as the vertical overview. |

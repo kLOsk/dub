@@ -302,9 +302,9 @@ struct PreferencesSheet: View {
                 "Setting a hot cue snaps the marker to the nearest beat line, so a rough tap lands clean. Off, the cue lands exactly at the playhead. Tracks with no analysed grid keep the raw position either way.",
                 isOn: $model.cueSnapToGridEnabled)
             toggleRow(
-                "Show what you usually play next",
-                "In Performance, the deck shows “↝ usually:” and the track you have most often mixed into from the loaded one, between elapsed and remaining. Click it to find that track in the library. Learned from your own mixes; nothing leaves this Mac.",
-                isOn: $model.historyHintEnabled, last: true)
+                "Suggest a matching track",
+                "In Performance, the playing deck names a track that goes with it: from the Matching crate, the same genre first, and none you have played tonight. Click it to find that track in the library.",
+                isOn: $model.matchSuggestionEnabled, last: true)
         }
     }
 
@@ -479,7 +479,7 @@ struct PreferencesSheet: View {
                     .padding(.bottom, DubSpacing.xs)
                 note("Key. A key you set in Dub comes first, then \(orderedAppNames), then Dub's own.")
                     .padding(.bottom, DubSpacing.xs)
-                note("Hot cues. Cues you set in Dub come first. A track you haven't touched in Dub shows the hot cues of the first app in the same order that has any: \(orderedAppNames). One app's set, never a mix, and the HOTCUE heading says which. Your first change to one of those cues makes the set yours: the change sticks, and later edits in that app no longer reach Dub's pads.")
+                note("Hot cues. Cues you set in Dub come first. A track you haven't touched in Dub shows the hot cues of the first app in the same order that has any: \(orderedAppNames). One app's set, never a mix, and the HOT CUES heading says which. Your first change to one of those cues makes the set yours: the change sticks, and later edits in that app no longer reach Dub's pads.")
                     .padding(.bottom, DubSpacing.xs)
                 note("Dub never writes to these apps. What you change in Dub stays in Dub; File ▸ Export Library As… takes it elsewhere.")
             }
@@ -750,7 +750,7 @@ struct PreferencesSheet: View {
 
     /// Controls on the surface are mapped there — MAP in the top bar,
     /// click a control, press a key. What has no control to click (load
-    /// into a deck, instant doubles, the grid tap, loop off, the library
+    /// into a deck, instant doubles, the grid tap, the library
     /// keys) is mapped here, the same way: click its cap, press the key.
     /// Below that, every other bound action with its cap, and the reset.
     private var keysTab: some View {
@@ -905,7 +905,7 @@ struct PreferencesSheet: View {
         case .loadSelection: return "Load into the empty deck"
         case .loadInto(let side): return "Load into \(side == .a ? "the left deck (A)" : "the right deck (B)")"
         case .openPreferences: return "Preferences"
-        case .loopOff(let side): return "Loop off \(side.label)"
+        case .loopToggle(let side): return "Loop on / off \(side.label)"
         case .loopSize(let side, let i):
             let beats = LoopEngine.sizes.indices.contains(i) ? LoopEngine.sizes[i] : 0
             return "Loop \(LoopEngine.label(beats)) \(side.label)"

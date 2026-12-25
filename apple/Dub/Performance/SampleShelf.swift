@@ -122,7 +122,6 @@ struct SampleShelf: View {
     /// shorter `DubLayout.rackPadHeight` in Performance.
     var padHeight: CGFloat = SampleShelf.tileHeight
 
-    private var filled: Int { state.slots.filter { $0.name != nil }.count }
     private var tint: Color {
         guard let output = state.output else { return DubColor.deckATint }
         return output.tintDeck.map(DubColor.deckTint) ?? DubColor.controlAccent
@@ -152,9 +151,7 @@ struct SampleShelf: View {
 
     private var heading: some View {
         HStack(spacing: DubSpacing.sm) {
-            SectionHeading(
-                title: "SAMPLES", accent: tint,
-                trailing: "\(filled) OF \(state.slots.count)")
+            SectionHeading(title: "SAMPLES", accent: tint)
             if let output = state.output {
                 DubDeckPill(state: output, onSelect: callbacks.onOutput)
                     .help("Where samples sound — the master deck by default. "
@@ -170,11 +167,9 @@ struct SampleShelf: View {
         Array(0..<count)
     }
 
-    /// One slot. Empty slots are dashed — the drop-zone convention.
-    /// An empty slot shows its number, the way an empty cue row shows
-    /// its own; eight tiles each reading "drop" was the instruction
-    /// printed eight times, and the dashed border already says the
-    /// slot takes something.
+    /// One slot: its key, the sample's shape, its name. Empty slots are
+    /// dashed — the drop-zone convention — and keep their key, dimmed, or
+    /// their number where no key is bound, as in the menus.
     ///
     /// A sounding slot lights in the deck's tint and a sweep crosses it
     /// left to right with the take, so the eye can see how much horn
@@ -184,50 +179,11 @@ struct SampleShelf: View {
         let isEmpty = slot.name == nil
         let lit = slot.playing && !isEmpty
         HStack(spacing: DubSpacing.sm) {
-            // The pad's number leads, as on the mock: a loaded pad is
-            // still pad 3.
-            Text("\(slot.index + 1)")
-                .font(.system(size: isEmpty ? 13 : 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(DubColor.textPlaceholder)
-                .frame(maxWidth: isEmpty ? .infinity : nil)
-            if let name = slot.name, let fault = slot.fault {
-                // The badge where the shape would be: a missing file
-                // has no shape, and without the word the tile looked
-                // as if it were still loading.
-                HStack(spacing: DubSpacing.sm) {
-                    SampleFaultBadge(fault: fault)
-                    tileName(name, faulted: true)
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, slot.quickScratch == nil ? 0 : 22)
-            } else if let name = slot.name, slot.wave.isEmpty {
-                // Still loading (or not read at all): no space kept for
-                // a shape that is not there.
-                tileName(name).frame(maxWidth: .infinity, alignment: .leading)
-            } else if let name = slot.name {
-                // The shape first when there is room for it: it is what
-                // tells two horn stabs apart at a glance. One measured
-                // alternative, not nested — eight tiles, two builds each.
-                // The name reports a small ideal width: its full length is
-                // what made the shape look as if it never fit (rig,
-                // 2026-11-14). It truncates in whatever is left. The shape
-                // grows with the pad — with the siren off the shelf has the
-                // whole bar.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: DubSpacing.sm) {
-                        SampleWave(bars: slot.wave, tint: lit ? DubColor.textPrimary : tint)
-                            .frame(minWidth: 48, idealWidth: 60, maxWidth: 140)
-                            .frame(height: 16)
-                        tileName(name)
-                            .frame(minWidth: 0, idealWidth: 70, maxWidth: .infinity, alignment: .leading)
-                            .layoutPriority(1)
-                    }
-                    tileName(name)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // Room for the QS tag in the corner.
-                .padding(.trailing, slot.quickScratch == nil ? 0 : 22)
+            tileCap(slot)
+            if let name = slot.name {
+                tileFace(slot, name: name, lit: lit)
+            } else {
+                Spacer(minLength: 0)
             }
         }
         .frame(maxWidth: .infinity)
@@ -252,7 +208,7 @@ struct SampleShelf: View {
                     lit ? tint : slot.fault != nil ? DubColor.stateError.opacity(0.6) : DubColor.divider,
                     style: StrokeStyle(lineWidth: 1, dash: isEmpty ? [3, 3] : [])))
         .overlay(alignment: .topTrailing) {
-            if let pad = slot.quickScratch {
+            if let pad = slot.quickScratch, state.output == nil {
                 Text("QS\(pad + 1)")
                     .font(.system(size: 8, weight: .semibold, design: .monospaced))
                     .foregroundStyle(lit ? DubColor.textPrimary : tint)
@@ -260,13 +216,6 @@ struct SampleShelf: View {
                     .padding(.vertical, 1)
                     .background(DubColor.surface0.opacity(0.7))
                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                    .padding(3)
-            }
-        }
-        .overlay(alignment: .bottomLeading) {
-            // The key that fires it, once map mode bound one.
-            if let legend = slot.legend, !isEmpty, mapping == nil {
-                DubKeycap(key: legend, lit: lit)
                     .padding(3)
             }
         }
@@ -291,13 +240,57 @@ struct SampleShelf: View {
         .mappable(.sampler(slot.index))
     }
 
-    private func tileName(_ name: String, faulted: Bool = false) -> some View {
-        Text(name)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(faulted ? DubColor.textTertiary : DubColor.textPrimary)
-            .lineLimit(1)
-            .truncationMode(.middle)
+    @ViewBuilder
+    private func tileCap(_ slot: SampleSlotState) -> some View {
+        if let legend = slot.legend {
+            DubKeycap(
+                key: legend, size: .lead, fill: slot.name == nil ? .clear : nil,
+                ink: slot.name == nil ? DubColor.textSecondary : DubColor.textPrimary)
+                .opacity(mapping == nil ? 1 : 0)
+        } else if slot.name == nil {
+            Text("\(slot.index + 1)")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(DubColor.textPlaceholder)
+                .frame(width: DubKeycap.leadSide)
+        }
     }
+
+    /// The narrowest and widest a tile draws its sample's shape.
+    private static let waveWidths: ClosedRange<CGFloat> = 32...140
+
+    /// The shape is what tells two horn stabs apart at a glance, and the
+    /// name is what says which: the name gets the width it needs first, and
+    /// the shape grows into what is left — with the siren off the shelf has
+    /// the whole bar.
+    private func tileFace(_ slot: SampleSlotState, name: String, lit: Bool) -> some View {
+        GeometryReader { geo in
+            // Room for the QS tag in the corner, where it is drawn.
+            let tag: CGFloat = slot.quickScratch != nil && state.output == nil ? 22 : 0
+            let left = geo.size.width - tag - DubSpacing.sm
+                - PadNameFit.measure(name, size: Self.nameSize)
+            HStack(spacing: DubSpacing.sm) {
+                if let fault = slot.fault {
+                    // The badge where the shape would be: a missing file
+                    // has no shape, and without the word the tile looked
+                    // as if it were still loading.
+                    SampleFaultBadge(fault: fault)
+                } else if !slot.wave.isEmpty, geo.size.width > 90 {
+                    SampleWave(bars: slot.wave, tint: lit ? DubColor.textPrimary : tint)
+                        .frame(
+                            width: min(max(left, Self.waveWidths.lowerBound), Self.waveWidths.upperBound),
+                            height: 18)
+                }
+                PadName(
+                    text: name,
+                    ink: slot.fault != nil ? DubColor.textTertiary : DubColor.textPrimary,
+                    oneLine: Self.nameSize, twoLines: PadNameFit.smallest)
+            }
+            .padding(.trailing, tag)
+            .frame(height: geo.size.height)
+        }
+    }
+
+    private static let nameSize: CGFloat = 13
 
     /// The stopped-state menu: which Quick Scratch pad this sample sits
     /// on, its name, and the way out. Flat rather than a submenu — a

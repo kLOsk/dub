@@ -85,6 +85,13 @@ final class RigTableSnapshotTests: XCTestCase {
             named: "everything-on")
     }
 
+    /// Hit: the springs shake, and the plate in front of them covers them.
+    func test_tankHit() throws {
+        try snap(
+            RigLook(), RigReading(wheels: [0, 0], echo: 0, springs: 0.5, input: 0, loopSecs: 0.8),
+            named: "tank-hit")
+    }
+
     /// The whole Performance surface with deck B (and then A) as the rig, on
     /// a model of its own. For looking only: it draws the user's settings, so
     /// it runs when asked for, with a scratch library —

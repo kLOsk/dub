@@ -99,10 +99,9 @@ struct ImportedSourceGroup: Identifiable {
 /// setter chain. The single-writer invariant is a documentation
 /// concern, not a type-system one.
 @MainActor
-/// M11d-history — one reveal-in-browser request, emitted when the
-/// DJ clicks the deck header's "↝ usually: <track>" hint (PRD §9.5
-/// row 3). `token` differs per click so revealing the same track
-/// twice still fires the browser's `.onChange`.
+/// One "show me this song in the Matching crate" request: a click on the
+/// song a deck suggests (PRD §9.5). `token` differs per click, so asking
+/// for the same song twice still fires the browser's `.onChange`.
 struct LibraryRevealRequest: Equatable {
     let trackId: String
     let token: UUID
@@ -233,6 +232,28 @@ struct MatchWindow: Equatable {
 /// same key (or one above / below) and same bpm (plus minus 2–3 bpm) of
 /// the currently playing song"). Pure, so tested.
 enum TrackMatching {
+    /// How far the crate looks: every track, in practice.
+    private static let scanLimit: UInt32 = 200_000
+
+    /// What the crate looks through: the collection, and the other apps'
+    /// libraries the sidebar shows. A track joins the collection when Dub
+    /// first plays it, so the collection alone only ever offered what had
+    /// been played before (2026-12-25: 385 of 2 646).
+    static func pool(in library: DubLibrary, sources: [ImportedSourceKind]) throws -> [LibraryTrack] {
+        var tracks = try library.listTracks(limit: scanLimit, offset: 0)
+        var known = Set(tracks.map(\.id))
+        for source in sources {
+            tracks += try library.listTracksBySource(source: source.sourceTag, limit: scanLimit, offset: 0)
+                .filter { known.insert($0.id).inserted }
+        }
+        return tracks
+    }
+
+    /// The tracks whose file Dub has looked for and not found.
+    static func missing(in library: DubLibrary) throws -> Set<String> {
+        Set(try library.missingTracks(limit: scanLimit).map(\.id))
+    }
+
     /// Where `track` ranks against `ref`, or `nil` when it isn't a match:
     /// key distance first, then how near its tempo is.
     static func rank(
@@ -260,6 +281,51 @@ enum TrackMatching {
                     ? a.1.keyDistance < b.1.keyDistance : a.1.bpmDelta < b.1.bpmDelta
             }
             .map(\.0)
+    }
+}
+
+/// The one song the playing deck suggests: out of what the Matching crate
+/// lists for that deck's track, the one to try first.
+struct MatchSuggestion: Equatable {
+    /// The track playing, which it goes with.
+    let playingId: String
+    let trackId: String
+    /// Title · artist, as the library lists them.
+    let label: String
+
+    /// The crate says what matches; of those, songs nearest the playing
+    /// track's own genre come first — a roots tune at the tempo and in the
+    /// key of a house record is a match on paper only — and the crate's
+    /// order decides between equals. What has gone out already tonight, and
+    /// what `usable` refuses, is not offered.
+    static func best(
+        of tracks: [LibraryTrack], for ref: MatchReference, window: MatchWindow,
+        played: Set<String>, usable: (LibraryTrack) -> Bool
+    ) -> MatchSuggestion? {
+        let own = genres(tracks.first { $0.id == ref.trackId }?.genre)
+        let offered = TrackMatching.matches(tracks, against: ref, window: window)
+            .filter { !played.contains($0.id) && usable($0) && !label(of: $0).isEmpty }
+        // `min` keeps the first of equals, which is the crate's order.
+        let pick = offered.min { distance(own, genres($0.genre)) < distance(own, genres($1.genre)) }
+        return pick.map { MatchSuggestion(playingId: ref.trackId, trackId: $0.id, label: label(of: $0)) }
+    }
+
+    /// A genre field as the genres in it: DJs keep several in one, the main
+    /// one first ("Reggae - Modern", "Hip-Hop/Rap").
+    static func genres(_ field: String?) -> [String] {
+        (field ?? "").replacingOccurrences(of: " - ", with: "/").lowercased()
+            .split(whereSeparator: { "/,;|".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// 0 the same main genre, 1 one in common, 2 nothing.
+    private static func distance(_ a: [String], _ b: [String]) -> Int {
+        guard let main = a.first, let other = b.first else { return 2 }
+        return main == other ? 0 : Set(a).isDisjoint(with: b) ? 2 : 1
+    }
+
+    private static func label(of track: LibraryTrack) -> String {
+        [track.title, track.artist].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
@@ -325,10 +391,8 @@ final class LibraryAppModel: ObservableObject {
     /// as "Dub forgot everything").
     @Published var libraryIsOpen: Bool = false
 
-    /// M11d-history — pending reveal-in-browser request from the
-    /// deck header's hint click. LibraryView consumes it via
-    /// `.onChange`: select + scroll when the track is listed,
-    /// falling back to All Tracks with the search cleared.
+    /// A click on the song a deck suggests. LibraryView opens the
+    /// Matching crate and selects the song there.
     @Published var revealTrackRequest: LibraryRevealRequest? = nil
 
     /// Total canonical-track count, refreshed after every import.
@@ -481,6 +545,10 @@ final class LibraryAppModel: ObservableObject {
     /// `WaveformAppModel.reloadImportedSources()`.
     @Published var importedSources: [ImportedSourceGroup] = []
 
+    /// The playlists the last read of a source gave a new id, old to new
+    /// (`SidebarFolding.renumbered`), for whoever holds on to one.
+    @Published var importedCrateMoves: [Int64: Int64] = [:]
+
     /// v8 — the last user-owned per-track attribute change (star
     /// rating, colour label).
     ///
@@ -494,7 +562,8 @@ final class LibraryAppModel: ObservableObject {
 
     /// v8 — the occupied favourite-playlist slots (sparse, 0–7), backing
     /// the quick-access strip above the library. Refreshed on library
-    /// open and after every favourite pin / clear by
+    /// open, after every favourite pin / clear and with the imported
+    /// sources, whose playlists they point at by id, by
     /// `WaveformAppModel.reloadFavoriteSlots()`.
     @Published var favoriteSlots: [LibraryFavoriteSlot] = []
 }
@@ -558,6 +627,54 @@ struct SidebarFolding: Equatable {
     mutating func toggleFolder(_ kind: ImportedSourceKind, path: [String]) {
         toggle(Self.folderKey(kind, path: path))
     }
+
+    /// Open what hides an imported playlist: the section, its source and
+    /// every folder above it. The playlist's own fold is left alone.
+    mutating func open(to crateId: Int64, in crates: [LibraryImportedCrate], kind: ImportedSourceKind) {
+        let byId = Dictionary(crates.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        guard let path = Self.path(to: crateId, in: byId) else { return }
+        let above = path.dropLast()
+        openSection("Imported Sources")
+        keys.remove(Self.sourceKey(kind))
+        for depth in above.indices { keys.insert(Self.folderKey(kind, path: Array(above[...depth]))) }
+    }
+
+    /// The names from the source's root down to this node.
+    private static func path(to crateId: Int64, in byId: [Int64: LibraryImportedCrate]) -> [String]? {
+        guard var at = byId[crateId] else { return nil }
+        var path = [at.name]
+        // As many steps as there are rows, so a damaged tree cannot hang it.
+        for _ in 0..<byId.count {
+            guard let up = at.parentId.flatMap({ byId[$0] }) else { break }
+            path.insert(up.name, at: 0)
+            at = up
+        }
+        return path
+    }
+
+    /// Reading a source again writes its tree anew, every row under a new
+    /// id: the old id of each playlist still there, to its new one.
+    static func renumbered(
+        from old: [ImportedSourceGroup], to new: [ImportedSourceGroup]
+    ) -> [Int64: Int64] {
+        var moves: [Int64: Int64] = [:]
+        for group in old {
+            guard let now = new.first(where: { $0.kind == group.kind }) else { continue }
+            let was = Dictionary(group.crates.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let byId = Dictionary(now.crates.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            var ids: [[String]: Int64] = [:]
+            for crate in now.crates {
+                guard let path = path(to: crate.id, in: byId), ids[path] == nil else { continue }
+                ids[path] = crate.id
+            }
+            for crate in group.crates where byId[crate.id] == nil {
+                moves[crate.id] = path(to: crate.id, in: was).flatMap { ids[$0] }
+            }
+        }
+        return moves
+    }
+
+    mutating func openSection(_ heading: String) { keys.remove(Self.sectionKey(heading)) }
 
     private mutating func toggle(_ key: String) {
         if keys.contains(key) { keys.remove(key) } else { keys.insert(key) }

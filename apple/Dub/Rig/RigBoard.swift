@@ -21,6 +21,7 @@ final class RigBoard {
     private var pointers: [RigKnob: CAShapeLayer] = [:]
     private var texts: [String: CATextLayer] = [:]
     private let wheels = [CALayer(), CALayer()]
+    private var discs = [RigDisc(), RigDisc()]
     private let needle = CAShapeLayer()
     private let needleShadow = CAShapeLayer()
     private var strips: [CALayer] = []
@@ -129,20 +130,27 @@ final class RigBoard {
     }
 
     /// Two arms wound out from the hub, so a turning wheel reads as one.
+    /// Each ends along the rim itself: closed straight across, the ends
+    /// were flats that went round with the disc.
     static func spiral(turning way: CGFloat) -> CGPath {
         let rim: CGFloat = 43.5
+        let wound = CGFloat.pi * 3.4, widest: CGFloat = 1.4
         let path = CGMutablePath()
         for start in [CGFloat(0), .pi] {
             var outer: [CGPoint] = [], inner: [CGPoint] = []
             for i in 0...120 {
                 let t = CGFloat(i) / 120
                 let r = 3 + t * (rim - 3)
-                let a = start + way * t * .pi * 3.4
-                let b = a + way * (0.95 + 0.45 * t)
+                let a = start + way * t * wound
+                let b = a + way * (0.95 + (widest - 0.95) * t)
                 outer.append(CGPoint(x: r * cos(a), y: r * sin(a)))
                 inner.append(CGPoint(x: r * cos(b), y: r * sin(b)))
             }
-            path.addLines(between: outer + inner.reversed())
+            let along = (1..<24).map { i -> CGPoint in
+                let a = start + way * (wound + widest * CGFloat(i) / 24)
+                return CGPoint(x: rim * cos(a), y: rim * sin(a))
+            }
+            path.addLines(between: outer + along + inner.reversed())
             path.closeSubpath()
         }
         return path
@@ -425,7 +433,9 @@ final class RigBoard {
         tapeAt = (tapeAt + tapeSpeed * dt).truncatingRemainder(dividingBy: Double(tape.length))
         still {
             for (i, turns) in reading.wheels.prefix(2).enumerated() {
-                wheels[i].setAffineTransform(CGAffineTransform(rotationAngle: turns * 2 * .pi))
+                let speed = look.controls.speedHz * (i == 0 ? 1 : RigControls.secondDisc)
+                discs[i].follow(turns, speed: speed, dt: dt)
+                wheels[i].setAffineTransform(CGAffineTransform(rotationAngle: discs[i].at * 2 * .pi))
             }
             let angle = (-46 + 92 * needleAt) * .pi / 180
             needle.setAffineTransform(CGAffineTransform(rotationAngle: angle))
@@ -492,6 +502,35 @@ final class RigBoard {
 extension RigKnob {
     /// Seasick's four are cream; the rest are black with a metal cap.
     var isCream: Bool { [.seaSpeed, .seaDepth, .seaAgain, .seaMix].contains(self) }
+}
+
+/// One of Seasick's discs. The sound says where its sweep is once a block,
+/// and blocks and pictures do not keep step, so a disc drawn there jerks. It
+/// runs at the speed set instead, drawn towards the sweep and never back, and
+/// runs down like a motor when the sweep stands.
+struct RigDisc {
+    /// Turns.
+    private(set) var at = 0.0
+    private var speed = 0.0
+    private var heard: Double?
+    private var stood = Double.infinity
+
+    mutating func follow(_ turns: Double, speed set: Double, dt: Double) {
+        guard let last = heard else {
+            at = turns
+            heard = turns
+            return
+        }
+        heard = turns
+        stood = turns == last ? stood + dt : 0
+        let running = stood < 0.1
+        speed += ((running ? set : 0) - speed) * (1 - exp(-dt / 0.2))
+        at += speed * dt
+        guard running else { return }
+        let behind = (turns - at) - (turns - at).rounded()
+        let most = abs(speed) / 2
+        at += min(max(behind / 0.2, -most), most) * dt
+    }
 }
 
 /// A closed path as points a fixed way apart, so a splice can be put any

@@ -68,6 +68,19 @@ final class MapModeSnapshotTests: XCTestCase {
             named: "rack-bar-bound-caps")
     }
 
+    /// A deck column with MAP on and LOOP armed: one cap on every pad, the
+    /// mode's own — the pads' own caps step aside.
+    func test_deckColumn_mapMode_loopArmed() {
+        let mapping = DubMapping(armed: .loopToggle(.a), revision: 1, motion: false)
+        snap(
+            DeckColumn(
+                state: .loadedFixture(side: .a),
+                callbacks: DeckColumnCallbacks(onToggleKeyLock: {})
+            ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
+                .environment(\.dubMapping, mapping),
+            width: 641, height: 436, named: "deck-column-map-armed")
+    }
+
     /// The status strip's MAP button, off and on.
     func test_statusStrip_mapButton() {
         let base = StatusStripState(

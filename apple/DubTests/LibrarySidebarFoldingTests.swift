@@ -75,6 +75,115 @@ final class LibrarySidebarFoldingTests: XCTestCase {
         XCTAssertFalse(parent.count.isPlaylists)
     }
 
+    /// Picking a quick slot opens the way to its playlist: the section, the
+    /// source and each folder above it, and nothing else (Daniel,
+    /// 2026-12-25).
+    func testOpeningTheWayToAPlaylist() {
+        var f = SidebarFolding()
+        f.toggleSection("Imported Sources")
+        f.toggleSource(.itunes)
+        f.open(to: 4, in: tree, kind: .itunes)
+        XCTAssertFalse(f.isSectionFolded("Imported Sources"))
+        XCTAssertFalse(f.isSourceFolded(.itunes))
+        XCTAssertEqual(
+            f.visibleNodes(tree, kind: .itunes).map(\.crate.name),
+            ["Albums", "Barry White", "Live", "Beach Boys Live", "Warm up"])
+
+        let opened = f
+        f.open(to: 4, in: tree, kind: .itunes)
+        XCTAssertEqual(f, opened, "open already: nothing folds again")
+
+        var folder = SidebarFolding()
+        folder.open(to: 3, in: tree, kind: .itunes)
+        XCTAssertEqual(
+            folder.visibleNodes(tree, kind: .itunes).map(\.crate.name),
+            ["Albums", "Barry White", "Live", "Warm up"], "a folder itself stays as it was")
+
+        var none = SidebarFolding()
+        none.open(to: 99, in: tree, kind: .itunes)
+        XCTAssertEqual(none, SidebarFolding())
+        // A tree that loops back on itself ends too.
+        none.open(to: 1, in: [crate(1, "a", parent: 2), crate(2, "b", parent: 1)], kind: .itunes)
+    }
+
+    /// The buttons over the list point at their playlists by id, and Apple
+    /// Music is read again at every launch: they opened the right list and
+    /// left the tree where it was (Daniel, 2026-12-25).
+    @MainActor
+    func testAQuickSlotFindsItsPlaylistAfterARescan() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dub-slots-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let song = folder.appendingPathComponent("song.mp3")
+        try Data([0]).write(to: song)
+        let xml = folder.appendingPathComponent("Library.xml")
+        try """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0"><dict>
+            <key>Tracks</key><dict><key>1</key><dict>
+            <key>Track ID</key><integer>1</integer><key>Name</key><string>Song</string>
+            <key>Location</key><string>\(song.absoluteString)</string></dict></dict>
+            <key>Playlists</key><array>
+            <dict><key>Name</key><string>Reggae</string><key>Playlist ID</key><integer>10</integer>
+            <key>Playlist Persistent ID</key><string>AA</string><key>Folder</key><true/></dict>
+            <dict><key>Name</key><string>Roots</string><key>Playlist ID</key><integer>11</integer>
+            <key>Playlist Persistent ID</key><string>BB</string><key>Parent Persistent ID</key><string>AA</string>
+            <key>Playlist Items</key><array><dict><key>Track ID</key><integer>1</integer></dict></array></dict>
+            </array></dict></plist>
+            """.write(to: xml, atomically: true, encoding: .utf8)
+        // A second library's playlists come after the first one's, so the
+        // first, read again, is numbered on from there.
+        let other = folder.appendingPathComponent("rekordbox.xml")
+        try """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <DJ_PLAYLISTS Version="1.0.0"><COLLECTION Entries="1">
+            <TRACK TrackID="1" Name="Song" Location="\(song.absoluteString)"/></COLLECTION>
+            <PLAYLISTS><NODE Type="0" Name="ROOT" Count="1">
+            <NODE Name="Set" Type="1" KeyType="0" Entries="1"><TRACK Key="1"/></NODE>
+            </NODE></PLAYLISTS></DJ_PLAYLISTS>
+            """.write(to: other, atomically: true, encoding: .utf8)
+
+        let model = WaveformAppModel()
+        try model.library.openAt(path: folder.appendingPathComponent("library.sqlite").path)
+        model.libraryModel.libraryIsOpen = true
+        await model.importExternalSource(.itunes, path: xml.path)
+        await model.importExternalSource(.rekordbox, path: other.path)
+        func roots() throws -> Int64 {
+            try XCTUnwrap(model.library.listImportedCrates(source: "itunes").first { $0.name == "Roots" }).id
+        }
+        let first = try roots()
+        try model.library.setFavoriteImportedCrate(slot: 0, importedCrateId: first)
+        model.reloadFavoriteSlots()
+        XCTAssertEqual(model.libraryModel.favoriteSlots.first?.resolvedId, first)
+
+        await model.importExternalSource(.itunes, path: xml.path)
+        let second = try roots()
+        XCTAssertNotEqual(first, second, "a rescan that keeps its ids needs none of this")
+        XCTAssertEqual(model.libraryModel.favoriteSlots.first?.resolvedId, second)
+    }
+
+    /// A playlist is found again by its place in the tree, not by its name
+    /// alone; one that is gone, or never moved, is not on the list.
+    func testPlaylistsAreFollowedToTheirNewIds() {
+        let old = [ImportedSourceGroup(kind: .itunes, trackCount: 3, crates: tree)]
+        let new = [
+            ImportedSourceGroup(
+                kind: .itunes, trackCount: 3,
+                crates: [
+                    crate(11, "Albums", tracks: 0),
+                    crate(13, "Live", parent: 11, tracks: 0),
+                    crate(14, "Beach Boys Live", parent: 13),
+                    crate(15, "Warm up"),
+                    crate(16, "Barry White"),
+                ])
+        ]
+        XCTAssertEqual(
+            SidebarFolding.renumbered(from: old, to: new), [1: 11, 3: 13, 4: 14, 5: 15])
+        XCTAssertEqual(SidebarFolding.renumbered(from: old, to: old), [:])
+        XCTAssertEqual(SidebarFolding.renumbered(from: old, to: []), [:])
+    }
+
     /// A rescan re-imports the tree with new row ids; the folds are kept
     /// by name, so they survive it.
     func testAnOpenFolderSurvivesARescan() {

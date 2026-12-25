@@ -195,7 +195,7 @@ struct DeckState: Equatable {
     static let hotCueCount = 8
     var hotCues: [CueMark?] = Array(repeating: nil, count: DeckState.hotCueCount)
     /// The app `hotCues` came from while they are an import's — `"traktor"`,
-    /// `"serato"`, `"rekordbox"` (FFI 88) — so the HOTCUE heading can say
+    /// `"serato"`, `"rekordbox"` (FFI 88) — so the HOT CUES heading can say
     /// so. `nil` for the DJ's own cues, and from the first edit on, which
     /// takes the set over (`Library::adopt_imported_cues`).
     var hotCuesFrom: String? = nil
@@ -204,6 +204,15 @@ struct DeckState: Equatable {
     /// is. Beats because that is what the engine takes — the bars field
     /// beside it is the older, lossier view of the same fact.
     var activeLoopBeats: Double?
+
+    /// The length LOOP starts: the last one looped on this deck, moved
+    /// by ÷2 / ×2 while nothing loops. The deck's, not the track's, so
+    /// a load leaves it.
+    var loopBeats: Double = 4
+
+    /// The last hot cue hit on this deck, by mouse or key, for its pad
+    /// to light.
+    var cueHit: CueHit?
 
     /// Set while a hot-cue press-and-hold preview is running; the
     /// position the playhead returns to on release. `nil` when no
@@ -547,19 +556,6 @@ struct DeckState: Equatable {
     /// (`DubLibrary.gridFollow`): `nil` leaves it to the tracker.
     var gridFollow: Bool? = nil
 
-    /// M11d-history — display title of the track the DJ has most
-    /// often mixed into from this one (`played_into` top-1),
-    /// fetched once at load time. Drives the Performance deck column's
-    /// "↝ usually: <track>" hint (`DeckColumn.historyHint`). `nil` for
-    /// Finder drags, never-transitioned tracks, and closed
-    /// libraries — the header simply omits the hint.
-    var historyHint: String? = nil
-
-    /// Canonical track id behind `historyHint`, kept so a click on
-    /// the hint can reveal the suggested track in the library
-    /// browser. Always set/cleared together with `historyHint`.
-    var historyHintTrackId: String? = nil
-
     /// M10.6c. `true` while the engine is in Panic-Play (PRD
     /// §6.1.2): the deck is decoupled from its timecode input and
     /// running at a held last-known-velocity rate. Driven by the
@@ -593,8 +589,6 @@ struct DeckState: Equatable {
         key = nil
         sourceURL = nil
         loadedLibraryTrackId = nil
-        historyHint = nil
-        historyHintTrackId = nil
         gridAnchorSecs = nil
         autoGridBpm = nil
         autoGridAnchorSecs = nil
@@ -631,8 +625,6 @@ struct DeckState: Equatable {
         key = other.key
         sourceURL = other.sourceURL
         loadedLibraryTrackId = other.loadedLibraryTrackId
-        historyHint = other.historyHint
-        historyHintTrackId = other.historyHintTrackId
         gridAnchorSecs = other.gridAnchorSecs
         gridBeatsPerBar = other.gridBeatsPerBar
         autoGridBpm = other.autoGridBpm
@@ -873,16 +865,31 @@ final class WaveformAppModel: ObservableObject {
 
     private static let kCueSnapToGrid = "dub.cueSnapToGridEnabled"
 
-    /// The "↝ usually: <track>" hint on the Performance deck: the track
-    /// the DJ has most often mixed into from the loaded one. On by
-    /// default; Preferences ▸ Decks turns it off (Daniel, 2026-11-16).
-    /// Only the drawing — the hint is still stamped at load, so turning
-    /// it back on shows it for the tracks already loaded.
-    @Published var historyHintEnabled: Bool {
-        didSet { UserDefaults.standard.set(historyHintEnabled, forKey: Self.kHistoryHint) }
+    /// The playing deck names a song that goes with its own
+    /// (`matchSuggestion`). On by default; Preferences ▸ Decks turns it off.
+    @Published var matchSuggestionEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(matchSuggestionEnabled, forKey: Self.kMatchSuggestion)
+            updateMatchSuggestion()
+        }
     }
 
-    private static let kHistoryHint = "dub.historyHintEnabled"
+    /// Kept from the hint this one replaced ("usually next:"), so whoever
+    /// had that off does not get this one unasked.
+    private static let kMatchSuggestion = "dub.historyHintEnabled"
+
+    /// The song to try after the one playing, out of the Matching crate
+    /// (Daniel, 2026-12-25: it said what the DJ had mixed into before; a
+    /// song in key and tempo is more use).
+    @Published private(set) var matchSuggestion: MatchSuggestion? = nil
+    private var suggestionAsk: SuggestionAsk?
+    private var suggestionTask: Task<Void, Never>?
+
+    /// What the suggestion was worked out for.
+    private struct SuggestionAsk: Equatable {
+        let reference: MatchReference
+        let window: MatchWindow
+    }
 
     /// M26a vinyl-recording feature toggle (Preferences ▸ Recording).
     /// When on — and a DJ interface is present — Prep mode grows a
@@ -1839,8 +1846,8 @@ final class WaveformAppModel: ObservableObject {
             UserDefaults.standard.object(forKey: Self.kLoudnessAutoGain) as? Bool ?? true
         self.cueSnapToGridEnabled =
             UserDefaults.standard.object(forKey: Self.kCueSnapToGrid) as? Bool ?? true
-        self.historyHintEnabled =
-            UserDefaults.standard.object(forKey: Self.kHistoryHint) as? Bool ?? true
+        self.matchSuggestionEnabled =
+            UserDefaults.standard.object(forKey: Self.kMatchSuggestion) as? Bool ?? true
         // M26a — vinyl recording defaults OFF, so plain `bool(forKey:)`
         // ("unset" → false) is the correct cold-boot value. The mode
         // override is rehydrated *before* `applyAutoDetect()` below so
@@ -3698,7 +3705,6 @@ final class WaveformAppModel: ObservableObject {
             refreshLibraryStats()
             reloadCrates()
             reloadImportedSources()
-            reloadFavoriteSlots()
             refreshMissingTrackCount()
             startMissingFilesScanner()
             // Auto-rescan every enabled external library (Serato / Traktor /
@@ -3750,6 +3756,10 @@ final class WaveformAppModel: ObservableObject {
     /// include preference-enabled-but-empty sources so a freshly enabled
     /// source shows a node before its scan finishes.
     func reloadImportedSources() {
+        // The slots name their playlists by id, and a source read again has
+        // new ones: left as they were, a slot no longer found its playlist
+        // in the sidebar once the read at launch was through.
+        defer { reloadFavoriteSlots() }
         guard libraryModel.libraryIsOpen else {
             libraryModel.importedSources = []
             return
@@ -3765,7 +3775,9 @@ final class WaveformAppModel: ObservableObject {
                     ImportedSourceGroup(kind: kind, trackCount: count, crates: crates))
             }
         }
+        let moves = SidebarFolding.renumbered(from: libraryModel.importedSources, to: groups)
         libraryModel.importedSources = groups
+        if !moves.isEmpty { libraryModel.importedCrateMoves = moves }
     }
 
     /// Create a new top-level Dub crate, refresh the list, and
@@ -4479,8 +4491,6 @@ final class WaveformAppModel: ObservableObject {
         guard libraryModel.libraryIsOpen else {
             var cleared = state(for: side)
             cleared.loadedLibraryTrackId = nil
-            cleared.historyHint = nil
-            cleared.historyHintTrackId = nil
             setState(cleared, for: side)
             return
         }
@@ -4490,8 +4500,6 @@ final class WaveformAppModel: ObservableObject {
             // it so a later handover can't blame the wrong track.
             var cleared = state(for: side)
             cleared.loadedLibraryTrackId = nil
-            cleared.historyHint = nil
-            cleared.historyHintTrackId = nil
             setState(cleared, for: side)
             try? library.historyDeckUnloaded(deck: deck, timestampMs: nowMs)
             return
@@ -4530,23 +4538,6 @@ final class WaveformAppModel: ObservableObject {
             {
                 stamped.gridLocked = snap.gridLocked
                 stamped.gridDriftQuality = snap.gridDriftQuality
-            }
-            // M11d-history: top played-into target for the deck
-            // column's "↝ usually:" hint. Best-effort — a query failure
-            // just omits the hint. The id rides along so a click on the
-            // hint can reveal the track in the browser. Title · artist,
-            // as the library lists them; the column truncates the tail.
-            let topInto = (try? library.playedInto(trackId: trackId, limit: 1))?.first
-            let label = topInto.map {
-                [$0.track.title, $0.track.artist]
-                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            } ?? ""
-            if let topInto, !label.isEmpty {
-                stamped.historyHint = label
-                stamped.historyHintTrackId = topInto.track.id
-            } else {
-                stamped.historyHint = nil
-                stamped.historyHintTrackId = nil
             }
             setState(stamped, for: side)
 
@@ -4868,8 +4859,8 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    /// v8 — refresh the favourite-slot strip from the library. Called on
-    /// library open and after every pin / clear.
+    /// v8 — refresh the favourite-slot strip from the library. Called with
+    /// the imported sources and after every pin / clear.
     @MainActor
     func reloadFavoriteSlots() {
         guard libraryModel.libraryIsOpen else {
@@ -5988,14 +5979,20 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    /// M11d-history — deck-header hint click. Publishes a reveal
-    /// request the LibraryView consumes (select + scroll, falling
-    /// back to All Tracks when the track isn't in the current
-    /// listing). Space then loads the selection via the existing
-    /// flow — no separate load path from the header.
-    func revealHistoryHint(side: DeckSide) {
-        guard let trackId = state(for: side).historyHintTrackId else { return }
-        libraryModel.revealTrackRequest = LibraryRevealRequest(trackId: trackId, token: UUID())
+    /// What deck `side` suggests: only the deck whose track the Matching
+    /// crate follows says anything.
+    func matchSuggestion(for side: DeckSide) -> MatchSuggestion? {
+        guard let matchSuggestion, state(for: side).loadedLibraryTrackId == matchSuggestion.playingId
+        else { return nil }
+        return matchSuggestion
+    }
+
+    /// A click on the suggested song shows it in the Matching crate, where
+    /// Space loads it — no second way to load from the deck.
+    func revealMatchSuggestion() {
+        guard let matchSuggestion else { return }
+        libraryModel.revealTrackRequest = LibraryRevealRequest(
+            trackId: matchSuggestion.trackId, token: UUID())
     }
 
     // MARK: Helpers
@@ -6129,6 +6126,48 @@ final class WaveformAppModel: ObservableObject {
             onDecks: Set([id, other].compactMap { $0 }))
         if libraryModel.matchReference != reference {
             libraryModel.matchReference = reference
+        }
+        updateMatchSuggestion()
+    }
+
+    /// Work out the song to suggest again when the track playing, what is on
+    /// the decks or the crate's window changed. The scan is the Matching
+    /// crate's own, off the main thread, and waits a moment first: a pitch
+    /// on the move or two quick loads ask several times in a row.
+    private func updateMatchSuggestion() {
+        guard matchSuggestionEnabled, libraryModel.libraryIsOpen,
+              let reference = libraryModel.matchReference
+        else {
+            suggestionTask?.cancel()
+            suggestionAsk = nil
+            if matchSuggestion != nil { matchSuggestion = nil }
+            return
+        }
+        let ask = SuggestionAsk(reference: reference, window: libraryModel.matchWindow)
+        guard ask != suggestionAsk else { return }
+        suggestionAsk = ask
+        if let shown = matchSuggestion,
+           shown.playingId != reference.trackId || reference.onDecks.contains(shown.trackId)
+        {
+            matchSuggestion = nil
+        }
+        suggestionTask?.cancel()
+        let library = self.library
+        let played = libraryModel.playedThisSession
+        let volumes = libraryModel.volumeReachability
+        let sources = libraryModel.importedSources.map(\.kind)
+        suggestionTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            let best = await Task.detached(priority: .userInitiated) { () -> MatchSuggestion? in
+                guard let tracks = try? TrackMatching.pool(in: library, sources: sources) else { return nil }
+                let gone = (try? TrackMatching.missing(in: library)) ?? []
+                return MatchSuggestion.best(
+                    of: tracks, for: reference, window: ask.window, played: played,
+                    usable: { !gone.contains($0.id) && volumes[$0.primaryVolumeMountPoint ?? ""] != false })
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            if self.matchSuggestion != best { self.matchSuggestion = best }
         }
     }
 
@@ -6492,6 +6531,7 @@ final class WaveformAppModel: ObservableObject {
             deck = state(for: side)
             deck.atEnd = false
             deck.seekGeneration &+= 1
+            deck.cueHit = CueHit(index: index)
             setState(deck, for: side)
         } else {
             var position = engine.positionSnapshot(deckIdx: side.ffiDeckIdx).elapsedSecs
@@ -6504,6 +6544,7 @@ final class WaveformAppModel: ObservableObject {
             deck.hotCues[index] = CueMark(positionSecs: position)
             deck.hotCuesFrom = nil
             deck.seekGeneration &+= 1
+            deck.cueHit = CueHit(index: index)
             setState(deck, for: side)
             persistHotCue(deck: deck, index: index, position: position)
         }
@@ -6540,6 +6581,7 @@ final class WaveformAppModel: ObservableObject {
         deck.atEnd = false
         deck.seekGeneration &+= 1
         deck.hotCuePreviewFrom = position
+        deck.cueHit = CueHit(index: index, held: true)
         setState(deck, for: side)
         play(side: side)
         return true
@@ -6558,6 +6600,7 @@ final class WaveformAppModel: ObservableObject {
         try? engine.seek(deckIdx: side.ffiDeckIdx, positionSecs: origin)
         deck = state(for: side)
         deck.hotCuePreviewFrom = nil
+        deck.cueHit = deck.cueHit.map { CueHit(index: $0.index) }
         deck.atEnd = false
         deck.seekGeneration &+= 1
         setState(deck, for: side)
@@ -6669,6 +6712,7 @@ final class WaveformAppModel: ObservableObject {
         }
         var next = state(for: side)
         next.activeLoopBeats = beats
+        next.loopBeats = beats
         next.loopActive = true
         next.seekGeneration &+= 1
         setState(next, for: side)
@@ -6750,7 +6794,8 @@ final class WaveformAppModel: ObservableObject {
         setState(deck, for: side)
     }
 
-    /// Halve or double the running loop, **keeping its start**.
+    /// Halve or double the running loop, **keeping its start** — or, with
+    /// nothing looping, the length LOOP will start.
     ///
     /// Not the same operation as picking a length. `set_reverse_loop`
     /// re-anchors from the playhead, so re-firing at half the length
@@ -6759,34 +6804,26 @@ final class WaveformAppModel: ObservableObject {
     /// reads the live region and re-issues it as a manual in/out with
     /// the same in-point.
     ///
-    /// Clamped to the same 1/8…16-beat range the buttons offer, and a
-    /// no-op when nothing is looping — there is nothing to halve.
-    /// A loop-length key: that length, or out of the loop when it is the
-    /// running one — what a press on the button does.
-    func loopSizeFromKey(_ side: DeckSide, index: Int) {
-        guard LoopEngine.sizes.indices.contains(index) else { return }
-        let beats = LoopEngine.sizes[index]
-        let deck = state(for: side)
-        if deck.loopActive, let active = deck.activeLoopBeats, abs(active - beats) < 1e-9 {
-            exitLoop(side)
-        } else {
-            handleLoopBeats(side, beats: beats)
-        }
-    }
-
+    /// Clamped to the same 1/8…16-beat range the buttons offer.
     func scaleLoop(_ side: DeckSide, double: Bool) {
         guard isRunning else { return }
         var deck = state(for: side)
-        guard deck.hasTrack, deck.loopActive else { return }
+        guard deck.hasTrack else { return }
+        guard deck.loopActive else {
+            guard let next = LoopEngine.step(deck.loopBeats, double: double) else { return }
+            deck.loopBeats = next
+            setState(deck, for: side)
+            return
+        }
 
         let inSecs = deck.loopInSecs
         let length = deck.loopOutSecs - inSecs
         guard length > 0, inSecs.isFinite else { return }
 
         if let beats = deck.activeLoopBeats {
-            let next = double ? beats * 2 : beats / 2
-            guard next >= 0.125 - 1e-9, next <= 16 + 1e-9 else { return }
+            guard let next = LoopEngine.step(beats, double: double) else { return }
             deck.activeLoopBeats = next
+            deck.loopBeats = next
         }
         let scaled = double ? length * 2 : length / 2
         do {
@@ -6798,6 +6835,30 @@ final class WaveformAppModel: ObservableObject {
         }
         deck.seekGeneration &+= 1
         setState(deck, for: side)
+    }
+
+    /// The LOOP button and its key: into a loop of the marked length, or
+    /// out of the running one, whatever started it.
+    func toggleLoop(_ side: DeckSide) {
+        let deck = state(for: side)
+        if deck.loopActive {
+            exitLoop(side)
+        } else {
+            handleLoopBeats(side, beats: deck.loopBeats)
+        }
+    }
+
+    /// A loop-length key: that length, or out of the loop when it is the
+    /// running one — what a press on the button does.
+    func loopSizeFromKey(_ side: DeckSide, index: Int) {
+        guard LoopEngine.sizes.indices.contains(index) else { return }
+        let beats = LoopEngine.sizes[index]
+        let deck = state(for: side)
+        if deck.loopActive, let active = deck.activeLoopBeats, abs(active - beats) < 1e-9 {
+            exitLoop(side)
+        } else {
+            handleLoopBeats(side, beats: beats)
+        }
     }
 
     /// Disengage the loop on the focused deck; playback continues
@@ -7952,15 +8013,10 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 }
                 return true
             },
-            onLoopOff: { side in
-                Task { @MainActor in
-                    model.exitLoop(side)
-                }
-                return true
-            },
             onLoopKey: { action in
                 Task { @MainActor in
                     switch action {
+                    case .loopToggle(let side): model.toggleLoop(side)
                     case .loopSize(let side, let index): model.loopSizeFromKey(side, index: index)
                     case .loopScale(let side, let double): model.scaleLoop(side, double: double)
                     default: break
@@ -8092,7 +8148,6 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
             onSpace: @escaping () -> Bool,
             onCmdComma: @escaping () -> Bool,
             onLoadInto: @escaping (_ side: DeckSide) -> Bool,
-            onLoopOff: @escaping (_ side: DeckSide) -> Bool,
             onLoopKey: @escaping (_ action: DubAction) -> Bool,
             onFocusSearch: @escaping () -> Bool,
             onBrowse: @escaping (_ next: Bool, _ extend: Bool) -> Bool,
@@ -8185,15 +8240,14 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                     option: flags.contains(.option))
                 else { return event }
                 let action = binding.action
+                if event.isARepeat, !action.repeatsWhileHeld { return nil }
                 let argShift = flags.contains(.shift) && !binding.requiresShift
                 let argOption = flags.contains(.option) && !binding.requiresOption
 
                 switch action {
                 case .loadInto(let side):
                     if onLoadInto(side) { return nil }
-                case .loopOff(let side):
-                    if onLoopOff(side) { return nil }
-                case .loopSize, .loopScale:
+                case .loopToggle, .loopSize, .loopScale:
                     if onLoopKey(action) { return nil }
                 case .focusSearch:
                     if onFocusSearch() { return nil }
@@ -8208,7 +8262,6 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 case .folder(let open):
                     if onSidebar(.fold(open: open)) { return nil }
                 case .sirenPreset(let index):
-                    // Held down, macOS repeats the key; the siren is one press.
                     if self.sirenKeysDown[event.keyCode] == nil {
                         self.sirenKeysDown[event.keyCode] = index
                         onSirenKey(index, true)

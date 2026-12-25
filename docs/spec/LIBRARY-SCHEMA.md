@@ -707,10 +707,9 @@ CREATE INDEX IF NOT EXISTS idx_play_history_session
 
 Capture starts at v1.0 day one (PRD §8.2). The user can disable capture
 in Preferences (the table is still present, just not written to). The
-v1.0 user-visible surfaces are "Last Played" sort, the "Recently
-Played" + "Session History" smart crates, and the deck-header
-"↝ usually" hint (M11d-history); the full Played From / Played Into
-side panel is v1.x.
+v1.0 user-visible surfaces are "Last Played" sort and the "Recently
+Played" + "Session History" smart crates (M11d-history); the full
+Played From / Played Into side panel is v1.x.
 
 **Transition semantics (M11d-history).** The mixer is external
 (PRD §1), so Dub never sees the crossfader; transitions are inferred
@@ -1025,8 +1024,7 @@ WHERE track_metadata_fts MATCH 'donuts dilla';
 
 ```sql
 -- Given a just-loaded track, find the N tracks the DJ has most
--- often handed over to from it (deck-header "↝ usually" hint at
--- LIMIT 1). Counts transition_out rows — each handover writes
+-- often handed over to from it. Counts transition_out rows — each handover writes
 -- exactly one. Recency breaks count ties.
 SELECT to_track_id, COUNT(*) AS n, MAX(timestamp_ms) AS last_ms
 FROM play_history

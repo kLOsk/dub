@@ -28,16 +28,23 @@ struct RigTable<Switch: View>: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            DubColor.rigTable
+            // The mat in the picture runs out into this very colour, so
+            // the boxes stand on the app and not on a slab beside it.
+            DubColor.surface0
             if let art {
                 RigTableHost(art: art, look: look, hands: hands, read: read)
+                    .transition(.opacity)
                 RigMapOverlay(art: art)
             }
             sourceSwitch
                 .padding(DubSpacing.lg)
         }
         .clipped()
-        .task { if art == nil { art = await RigArt.shared() } }
+        .task {
+            guard art == nil else { return }
+            let loaded = await RigArt.shared()
+            withAnimation(.easeOut(duration: 0.25)) { art = loaded }
+        }
     }
 }
 

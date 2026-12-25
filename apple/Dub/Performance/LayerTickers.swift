@@ -462,6 +462,7 @@ struct LayerReadout: NSViewRepresentable {
     let color: Color
     let placeholder: Color
     var trailing: Bool = false
+    var weight: NSFont.Weight = .medium
     /// What `nil` reads as, in the placeholder colour.
     var nilText: String = "—"
 
@@ -479,7 +480,7 @@ struct LayerReadout: NSViewRepresentable {
         v.read = read
         v.nilText = nilText
         v.setStyle(
-            font: NSFont.monospacedSystemFont(ofSize: size, weight: .medium),
+            font: NSFont.monospacedSystemFont(ofSize: size, weight: weight),
             color: NSColor(color), placeholder: NSColor(placeholder), trailing: trailing)
     }
 }

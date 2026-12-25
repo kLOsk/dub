@@ -71,6 +71,7 @@ extension PerformanceView {
                 // The deck is the DUB FX rig: its controls are the table
                 // beside the surface, and here is only its strip — what the
                 // rig itself is sending, echoes on the record's grid.
+                // No tempo over it: the grid is the record's, on the other deck.
                 playingColumn(side: side, deckIdx: deckIdx, hasSource: hasSource, zoom: zoom)
                     .overlay(alignment: .bottom) { RigStripLabel(rig: model.rig) }
             } else {
@@ -116,10 +117,8 @@ extension PerformanceView {
                     // `performanceWaveformWidthCap`, so on any real window
                     // several hundred points were left over — and a Spacer
                     // held them empty at each outer edge. The column takes
-                    // that width instead, and the sections inside it use it:
-                    // `CueRowBank` picks its column count from what it is
-                    // handed, and the overview finally has room to be a map
-                    // rather than a 26 pt sliver.
+                    // that width instead, and the overview has room to be a
+                    // map rather than a 26 pt sliver.
                     //
                     // `layoutPriority` on the waveform is still load-bearing
                     // — without it the HStack splits the slack evenly and
@@ -130,11 +129,13 @@ extension PerformanceView {
                             playingColumn(
                                 side: side, deckIdx: deckIdx,
                                 hasSource: hasSource, zoom: zoom)
+                                .overlay(alignment: .top) { tempoHeader(side: side, deckIdx: deckIdx) }
                                 .layoutPriority(1)
                         } else {
                             playingColumn(
                                 side: side, deckIdx: deckIdx,
                                 hasSource: hasSource, zoom: zoom)
+                                .overlay(alignment: .top) { tempoHeader(side: side, deckIdx: deckIdx) }
                                 .layoutPriority(1)
                             deckColumn(side: side, deckIdx: deckIdx, width: columnWidth)
                         }
@@ -218,8 +219,7 @@ extension PerformanceView {
             state: deckColumnState(side: side),
             callbacks: deckColumnCallbacks(side: side),
             liveEngine: model.engine,
-            liveDeckIdx: deckIdx,
-            tapSession: model.tapSession(for: side)
+            liveDeckIdx: deckIdx
         ) {
             if Self.overviewEnabled {
                 overviewBand(side: side, deckIdx: deckIdx)
@@ -234,6 +234,17 @@ extension PerformanceView {
         // over the deck row — see `PerformanceView.perfColumnWidth`.
         // `nil` only in Prep, which does not draw this column.
         .frame(width: width ?? DubLayout.performanceDeckColumnMinWidth, alignment: .leading)
+    }
+
+    /// Tempo, key and pitch over the deck's own strip.
+    func tempoHeader(side: DeckSide, deckIdx: UInt64) -> some View {
+        let deck = side == .a ? model.deckA : model.deckB
+        return DeckTempoHeader(
+            state: DeckTempoState(headerState(side: side), side: side, hasTrack: deck.hasTrack),
+            live: DeckTempoLive(engine: model.engine, deckIdx: deckIdx),
+            callbacks: deckColumnCallbacks(side: side),
+            tapSession: model.tapSession(for: side))
+            .equatable()
     }
 
     /// The width-capped centre column inside a `deckPane` —

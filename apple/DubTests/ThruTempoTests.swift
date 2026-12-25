@@ -111,7 +111,7 @@ final class ThruTempoTests: XCTestCase {
         deck.thruRecordSeq = 2
         deck.thruScale = DeckState.ThruScale(factor: 1.5, recordSeq: 2)
         XCTAssertEqual(deck.thruReadout?.bpm ?? 0, 174.9, accuracy: 0.001)
-        XCTAssertEqual(deck.thruReadout?.label, "BPM · ×1.5")
+        XCTAssertEqual(deck.thruReadout?.mark, "×1.5")
         XCTAssertEqual(deck.thruReadout?.overridden, true)
         deck.thruBpm = 116.8
         XCTAssertEqual(deck.thruReadout?.bpm ?? 0, 175.2, accuracy: 0.001)
@@ -124,7 +124,7 @@ final class ThruTempoTests: XCTestCase {
         deck.thruRecordSeq = 3
         deck.thruScale = DeckState.ThruScale(factor: 2, recordSeq: 2)
         XCTAssertEqual(deck.thruReadout, ThruTempoReadout(bpm: 90))
-        XCTAssertEqual(deck.thruReadout?.label, "BPM")
+        XCTAssertEqual(deck.thruReadout?.mark, "BPM")
     }
 
     /// A tap wins over a scale for the same record.
@@ -133,7 +133,7 @@ final class ThruTempoTests: XCTestCase {
         deck.thruBpm = 133.4
         deck.thruScale = DeckState.ThruScale(factor: 0.5, recordSeq: 0)
         deck.thruTap = DeckState.ThruTap(bpm: 70, recordSeq: 0)
-        XCTAssertEqual(deck.thruReadout?.label, "BPM · TAP")
+        XCTAssertEqual(deck.thruReadout?.mark, "TAP")
         XCTAssertEqual(deck.thruReadout?.tempo, 70)
     }
 

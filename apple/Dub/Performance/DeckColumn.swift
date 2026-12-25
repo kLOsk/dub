@@ -22,25 +22,27 @@
 //  It used to be `performancePadColumnWidth` exactly, with the slack
 //  left over from the capped waveform sitting unclaimed at each outer
 //  edge — several hundred points of nothing on a laptop screen. The
-//  column now takes that space, and the sections inside it use it: the
-//  overview gets real horizontal resolution, and `CueRowBank` picks its
-//  column count from the width it is handed, so eight cues are one
-//  column when the window is narrow and two or three when it is not.
+//  column now takes that space, and the pads inside it use it.
+//
+//  ## The order, the same on both decks
+//
+//  Source and switches, the names, the times over the map, the hot cues,
+//  the scratches, the loop. The column was mirrored until 2026-12-25 —
+//  deck A's names hung left and its switch right, deck B's the other way —
+//  so every row had to be read twice over; on the rig that turned out to be
+//  the wrong trade. Only the padding is mirrored now, for the SIGNAL tab on
+//  each deck's outer edge.
 //
 //  ## What it does not own
 //
-//  The playing waveform, the phase clock and the rack. Sampler, siren,
-//  quick scratch and FX are one-at-a-time tabs in `GlobalRackBar` —
-//  they are shared across decks, so a per-deck column is the wrong home
-//  for them.
+//  The playing waveform, and the tempo, key and pitch that stand over it
+//  (`DeckTempoHeader`); the phase meter; the rack, which is shared across
+//  decks (`GlobalRackBar`).
 //
 
 import DubCore
 import SwiftUI
 
-/// Everything the column draws. `header` is the same value the old
-/// header band consumed, so title, tempo, key, pitch and the source
-/// switch keep one source of truth.
 /// The height a deck column's blocks take, padding included — the taller
 /// of the two decks. The Performance surface cuts the deck region to it:
 /// the waveform strip is no longer than the columns beside it, and what
@@ -53,6 +55,7 @@ struct DeckColumnHeightKey: PreferenceKey {
     }
 }
 
+/// Everything the column draws.
 struct DeckColumnState: Equatable {
     var side: DeckSide = .a
 
@@ -70,8 +73,13 @@ struct DeckColumnState: Equatable {
     var cues: [CueSlotState] = (0..<DeckState.hotCueCount).map { CueSlotState(index: $0) }
     /// `DeckState.hotCuesFrom`: the app the pads' cues came from.
     var cuesFrom: String?
+    /// The last cue hit, for its pad to light.
+    var cueHit: CueHit?
+    /// The running loop's length, and the one LOOP starts when none runs.
     var activeLoopBeats: Double?
+    var loopBeats: Double = 4
     var loopEngaged: Bool = false
+    var loopLegends = LoopEngine.Legends()
     var echoEnabled: Bool = false
     var echoEngaged: Bool = false
     /// HOLD on the echo: the thrown beat sustains through a record swap.
@@ -94,6 +102,8 @@ struct DeckColumnState: Equatable {
     /// Whether the source switch grows its `DUB FX` position — the FX
     /// channel is a Preferences opt-in (F-38).
     var fxAvailable: Bool = false
+    /// The key on KEY LOCK, from the map; `nil` until bound.
+    var keyLockLegend: String?
     /// The key on ECHO OUT, from the map; `nil` until bound.
     var echoLegend: String?
     /// The key on HOLD, from the map; `nil` until bound.
@@ -123,15 +133,6 @@ struct ScratchPadState: Equatable, Identifiable {
 struct DeckColumnHeader: Equatable {
     var trackTitle: String?
     var trackArtist: String?
-    /// The tempo the record is **playing at** — `DeckHeaderState.liveBpm`,
-    /// the grid BPM scaled by the platter's pitch. This used to be the
-    /// raw grid BPM, so pitching a deck moved PITCH and left BPM
-    /// standing (found on the rig, 2026-09-22).
-    var bpm: Double?
-    /// `DeckHeaderState.bpmLabel`: `BPM`, or `BPM · FOLLOW` on a grid
-    /// that follows its band.
-    var bpmLabel: String = "BPM"
-    var key: String?
     /// M14 key lock: what the DJ set, and what the engine is doing with
     /// it (0 off · 1 standby · 2 engaged).
     var keyLockOn: Bool = false
@@ -139,30 +140,13 @@ struct DeckColumnHeader: Equatable {
     /// Steadying, as the engine has it (0 off · 1 on, nothing held for
     /// now · 2 held to its tempo).
     var steadyState: UInt8 = 0
-    /// Rounded to the tenth the readout prints. The raw value moves
-    /// continuously on a timecode deck, and a difference the DJ cannot
-    /// see is not a reason to rebuild the column.
-    var pitchTenths: Double?
-    /// What the live BPM readout multiplies — the grid's tempo and the
-    /// settled pitch it falls back to past the fader's band. Both move
-    /// rarely; the live pitch itself is read by the layer.
-    var baseBpm: Double?
-    var tempoPitchPercent: Double?
-    /// A THRU deck's tempo — the record's, tracked or tapped. Replaces the
-    /// track BPM in the readout.
+    /// A THRU deck's tempo — the record's, tracked or tapped.
     var thruTempo: ThruTempoReadout?
-    /// The loaded track's grid is locked: the BPM takes no taps, and
-    /// shows the padlock the Prep header does.
-    var gridLocked: Bool = false
-    /// The grid follows the band (`DeckHeaderState.followingGrid`): the
-    /// BPM, its label and its padlock wear `DubColor.gridMoving`.
+    /// The grid follows the band: STEADY is offered only then.
     var gridMoves: Bool = false
-    /// `DeckHeaderState.gridFollowWord` / `.followChoiceOffered`.
-    var gridFollowWord: Bool? = nil
-    var followChoiceOffered: Bool = false
-    /// "↝ usually: <track>" — the track most often mixed into from this
-    /// one, `nil` with none or with the hint off in Preferences.
-    var historyHint: String?
+    /// A track that goes with the one playing (`MatchSuggestion`), on the
+    /// playing deck only; `nil` with none or with it off in Preferences.
+    var suggestion: String?
     var sourceControl: SourceControlStatus?
     var sourceControlOverridden: Bool
     var timecodeReadiness: TimecodeReadiness
@@ -173,28 +157,15 @@ struct DeckColumnHeader: Equatable {
     /// one the siren and sampler land on, the one Space-load avoids.
     var isMaster: Bool
 
-    init(_ state: DeckHeaderState, showsHistoryHint: Bool = true, scratch: ScratchBadge? = nil) {
+    init(_ state: DeckHeaderState, suggestion: String? = nil, scratch: ScratchBadge? = nil) {
         trackTitle = state.trackTitle
         trackArtist = state.trackArtist
-        // Rounded to the tenth the readout prints, like `pitchTenths`:
-        // it follows the live pitch now, and a raw value that moves on
-        // every poll would rebuild the column — and re-lay-out the
-        // window — for a difference nobody can see.
-        bpm = state.liveBpm.map { ($0 * 10).rounded() / 10 }
-        key = state.key
         keyLockOn = state.keyLockOn
         keyLockState = state.keyLockState
         steadyState = state.steadyState
-        pitchTenths = state.pitchPercent.map { ($0 * 10).rounded() / 10 }
-        baseBpm = state.bpm
-        tempoPitchPercent = state.tempoPitchPercent
         thruTempo = state.thruTempo
-        gridLocked = state.gridLocked
         gridMoves = state.followingGrid
-        gridFollowWord = state.gridFollowWord
-        followChoiceOffered = state.followChoiceOffered
-        historyHint = showsHistoryHint ? state.historyHint : nil
-        bpmLabel = state.bpmLabel
+        self.suggestion = suggestion
         sourceControl = state.sourceControl
         sourceControlOverridden = state.sourceControlOverridden
         timecodeReadiness = state.timecodeReadiness
@@ -227,6 +198,8 @@ struct DeckColumnCallbacks {
     var onLoop: (_ beats: Double) -> Void = { _ in }
     var onScaleLoop: (_ double: Bool) -> Void = { _ in }
     var onExitLoop: () -> Void = {}
+    /// LOOP: into the marked length, or out of the running loop.
+    var onToggleLoop: () -> Void = {}
     var onEchoToggle: () -> Void = {}
     var onEchoHold: () -> Void = {}
     /// A tap on the BPM — THRU or track, `MainViewModel.tapBpm`.
@@ -238,9 +211,9 @@ struct DeckColumnCallbacks {
     var onResetBpm: () -> Void = {}
     var onToggleGridLocked: () -> Void = {}
     var onSetGridFollow: (Bool?) -> Void = { _ in }
-    /// A click on "↝ usually:" — show that track in the library, so
-    /// Space loads it.
-    var onHistoryHint: () -> Void = {}
+    /// A click on the suggested track: show it in the library, so Space
+    /// loads it.
+    var onSuggestion: () -> Void = {}
     /// The BPM's right-click on a THRU deck: scale the tempo (×2, ÷2 …).
     var onScaleTempo: (_ factor: Double) -> Void = { _ in }
     /// The BPM's right-click: back to the tempo the tracker hears.
@@ -295,26 +268,14 @@ struct DeckColumn<Overview: View>: View {
     /// snapshots leave these nil and get a placeholder.
     var liveEngine: DubEngine?
     var liveDeckIdx: UInt64?
-    /// The open tap session on this deck's track, for the tap count by
-    /// the BPM. Observed by the readouts alone, so a tap does not
-    /// rebuild the column.
-    var tapSession: TapSessionViewModel?
     @ViewBuilder var overview: () -> Overview
 
     var body: some View {
         // **No `ViewThatFits` here.** It was a scroll fallback for short
-        // panes, and it cost a core. `ViewThatFits` builds *every*
-        // candidate to measure it, so wrapping the stack made two
-        // copies of it — and `CueRowBank` inside has a `ViewThatFits`
-        // of its own, so each copy built the eight cue rows twice
-        // again. Four full builds of the bank per layout pass, per
-        // deck, re-run on every pass: the main thread sat at 100 % with
-        // the app idle, and `CueRowBank.grid` was the top frame in the
-        // sample. One `ViewThatFits` is affordable; nesting them is
-        // not.
-        //
-        // A pane too short for the column now clips rather than
-        // scrolls. That is the honest trade at 900 pt — see
+        // panes, and it cost a core: it builds *every* candidate to
+        // measure it, and the cue bank inside had one of its own, so the
+        // eight cues were built four times over on every layout pass. A
+        // pane too short for the column clips — see
         // `PerformanceLayoutTests`.
         stack
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -355,128 +316,110 @@ struct DeckColumn<Overview: View>: View {
     private var blocks: some View {
         VStack(alignment: .leading, spacing: DubSpacing.sm) {
             header
-            // A little more than the stack's own gap above the three
-            // blocks that start a new thought: the times, the marks and
-            // the loop. Eight points between everything read as one
-            // undifferentiated list.
-            overviewAndTimes
-                .padding(.top, DubSpacing.sm)
-            if state.isThru {
-                // A live record has no cues, loops or quick scratch: its
-                // signal and its tempo take their places (2026-11-14).
-                thruInputBlock
-                    .padding(.top, DubSpacing.sm)
-                thruTriggerRow
-                    .padding(.top, DubSpacing.sm)
-            } else {
-                cueBank
-                    .padding(.top, DubSpacing.sm)
-                triggerRow
-                    .padding(.top, DubSpacing.sm)
-            }
+            mapAndPads
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    private var mapAndPads: some View {
+        VStack(alignment: .leading, spacing: DubLayout.deckColumnGroupGap) {
+            VStack(alignment: .leading, spacing: DubSpacing.xs) {
+                times
+                // No `.frame(height:)` here. The overview pins its own
+                // height and the inner frame wins, so a wrapper only
+                // reserves space the view then draws outside of. It takes
+                // the height as a parameter instead — see
+                // `TrackOverviewView.height`.
+                overview()
+            }
+            if state.isThru {
+                // A live record has no cues, loops or quick scratch: its
+                // signal and its tempo take their places (2026-11-14), at
+                // their heights, so the source switch moves nothing.
+                thruInputBlock
+                    .frame(height: Self.cueBlockHeight, alignment: .top)
+                thruTempoBlock
+                    .frame(height: Self.scratchBlockHeight, alignment: .top)
+            } else {
+                cueBank
+                scratchBlock
+            }
+            triggerRow
+        }
+    }
+
+    private static var cueBlockHeight: CGFloat {
+        labelRow + DubLayout.cueRowHeight * 2 + DubSpacing.xs
+    }
+    private static var scratchBlockHeight: CGFloat {
+        labelRow + DubLayout.deckColumnScratchPadHeight
+    }
+    private static var labelRow: CGFloat {
+        DubLayout.deckColumnLabelHeight + DubLayout.deckColumnLabelGap
+    }
+
     /// The signal slide-out's tab sits on the deck's outer edge, over
-    /// the column. Without this it printed straight through the LOOP
-    /// heading.
+    /// the column. Without this it printed straight through the names.
     private var signalTabInset: CGFloat { DubLayout.deckSignalTabWidth + DubSpacing.sm }
 
-    /// The whole-track map, with elapsed under its start and remaining
-    /// under its end — where a DJ reads them off a Serato overview.
-    private var overviewAndTimes: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if state.isThru {
-                // How long the record has played, not where a file is:
-                // there is no end to count down to.
-                HStack(alignment: .lastTextBaseline, spacing: DubSpacing.sm) {
-                    thruClock
-                    Text(state.thruHasRecord ? "SINCE THE NEEDLE WENT DOWN" : "NEEDLE UP")
-                        .font(DubFont.micro)
-                        .tracking(DubFont.capsTracking)
-                        .foregroundStyle(DubColor.textTertiary)
-                    Spacer(minLength: 0)
-                    Text("THE SIDE SO FAR")
-                        .font(DubFont.micro)
-                        .tracking(DubFont.capsTracking)
-                        .foregroundStyle(DubColor.textTertiary)
-                }
-            } else {
-                HStack(alignment: .bottom, spacing: 0) {
-                    time(.elapsed, colour: DubColor.textSecondary)
-                    Spacer(minLength: DubSpacing.md)
-                    historyHint
-                    Spacer(minLength: DubSpacing.md)
-                    time(.remaining, colour: DubColor.textPrimary)
-                }
-            }
-            // No `.frame(height:)` here. The overview pins its own
-            // height and the inner frame wins, so a wrapper only
-            // reserves space the view then draws outside of. It takes
-            // the height as a parameter instead — see
-            // `TrackOverviewView.height`.
-            // Calibration's progress is in the SIGNAL drawer, which opens
-            // for it (`SignalDrawer`, 2026-11-25). It covered this
-            // overview from 2026-09-23, when the drawer stayed shut and
-            // a held deck said nothing anywhere else.
-            overview()
-        }
-    }
+    // MARK: - Times
 
-    /// "↝ usually: <track>" in the time row's empty middle (PRD §9.5 row
-    /// 3; Daniel picked the spot, 2026-11-16): the DJ's own past answer
-    /// to "what next?", the moment a track lands. It gives way first —
-    /// the times never move — and a click shows the track in the
-    /// library, where Space loads it.
+    /// Elapsed over the map's start, remaining over its end — where a DJ
+    /// reads them off a Serato overview. Remaining is the "thirty seconds
+    /// to mix" cue and the larger of the two.
     @ViewBuilder
-    private var historyHint: some View {
-        if let hint = state.header.historyHint, !hint.isEmpty, state.hasTrack {
-            Button(action: callbacks.onHistoryHint) {
-                Text("↝ usually: \(hint)")
+    private var times: some View {
+        if state.isThru {
+            // How long the record has played, not where a file is:
+            // there is no end to count down to.
+            HStack(alignment: .lastTextBaseline, spacing: DubSpacing.sm) {
+                thruClock
+                Text(state.thruHasRecord ? "since the needle went down" : "needle up")
                     .font(DubFont.micro)
-                    .foregroundStyle(DubColor.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .foregroundStyle(DubColor.textSecondary)
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
-            // Sits on the big digits' baseline, not their box bottom.
-            .padding(.bottom, 4)
-            .layoutPriority(-1)
-            .help("Show “\(hint)” in the library — Space loads it.")
+            .frame(height: Self.timesHeight, alignment: .bottom)
+        } else {
+            HStack(alignment: .lastTextBaseline, spacing: DubSpacing.md) {
+                time(.elapsed, size: 20, weight: .medium, colour: DubColor.textSecondary)
+                Spacer(minLength: 0)
+                time(.remaining, size: 24, weight: .semibold, colour: DubColor.textPrimary)
+            }
+            .frame(height: Self.timesHeight, alignment: .bottom)
         }
     }
 
-    /// The large face, the same as BPM: remaining time is the "thirty
-    /// seconds to mix" cue and is read at the same distance, with the
-    /// same urgency. Elapsed matches it so the two ends of the overview
-    /// read as one pair.
+    private static var timesHeight: CGFloat { 24 }
+
     @ViewBuilder
-    private func time(_ slot: LiveDeckTimeText.Slot, colour: Color) -> some View {
+    private func time(
+        _ slot: LiveDeckTimeText.Slot, size: CGFloat, weight: NSFont.Weight, colour: Color
+    ) -> some View {
         if let liveEngine, let liveDeckIdx, state.hasTrack {
             LiveDeckTimeText(
-                engine: liveEngine, deckIdx: liveDeckIdx, slot: slot,
-                size: DubFont.numericLargeSize, color: colour)
+                engine: liveEngine, deckIdx: liveDeckIdx, slot: slot, size: size,
+                weight: weight, color: colour)
         } else {
-            Text(slot == .remaining ? "-00:00" : "00:00")
-                .font(DubFont.numericLarge)
-                .monospacedDigit()
-                .foregroundStyle(DubColor.textPlaceholder)
+            clockPlaceholder(slot == .remaining ? "-00:00" : "00:00", size: size)
         }
+    }
+
+    private func clockPlaceholder(_ text: String, size: CGFloat) -> some View {
+        Text(text)
+            .font(.system(size: size, weight: .medium, design: .monospaced))
+            .foregroundStyle(DubColor.textPlaceholder)
+            .fixedSize()
     }
 
     @ViewBuilder
     private var thruClock: some View {
         if let liveEngine, let liveDeckIdx {
             ThruRecordClock(
-                engine: liveEngine, deckIdx: liveDeckIdx,
-                size: DubFont.numericLargeSize, color: DubColor.textPrimary)
+                engine: liveEngine, deckIdx: liveDeckIdx, size: 24, color: DubColor.textPrimary)
                 .fixedSize()
         } else {
-            Text(state.thruHasRecord ? "00:00" : "--:--")
-                .font(DubFont.numericLarge)
-                .monospacedDigit()
-                .foregroundStyle(DubColor.textPlaceholder)
+            clockPlaceholder(state.thruHasRecord ? "00:00" : "--:--", size: 24)
         }
     }
 
@@ -486,46 +429,43 @@ struct DeckColumn<Overview: View>: View {
     /// one thing on a THRU deck that says a signal is coming in, and the
     /// first place a dead channel shows.
     private var thruInputBlock: some View {
-        VStack(alignment: .leading, spacing: DubSpacing.sm) {
+        VStack(alignment: .leading, spacing: DubLayout.deckColumnLabelGap) {
             SectionHeading(
                 title: "INPUT", accent: DubColor.deckTint(state.side),
                 trailing: state.thruHasRecord ? "● SIGNAL" : "○ NO SIGNAL",
                 trailingAccent: state.thruHasRecord
-                    ? DubColor.deckTint(state.side) : DubColor.textPlaceholder)
+                    ? DubColor.deckTint(state.side) : DubColor.textPlaceholder,
+                height: DubLayout.deckColumnLabelHeight)
             ThruMeterPair(
                 engine: liveEngine, deckIdx: liveDeckIdx ?? 0,
                 tint: DubColor.deckTint(state.side))
-                .frame(height: 30)
+                .frame(height: 40)
                 .accessibilityLabel("Input level, left and right")
         }
     }
 
-    /// TEMPO beside ECHO: the beat lamp and what the tempo is based on,
-    /// then the one-turntable throw.
-    private var thruTriggerRow: some View {
-        HStack(alignment: .top, spacing: DubSpacing.md) {
-            VStack(alignment: .leading, spacing: DubSpacing.sm) {
-                SectionHeading(
-                    title: "TEMPO", accent: DubColor.deckTint(state.side),
-                    trailing: thruTempoStatus,
-                    trailingAccent: state.header.thruTempo?.bpm == nil
-                        ? DubColor.textPlaceholder : DubColor.deckTint(state.side))
-                HStack(spacing: DubSpacing.sm) {
-                    ThruBeatLamp(
-                        engine: liveEngine, deckIdx: liveDeckIdx ?? 0,
-                        bpm: state.header.thruTempo?.tempo,
-                        tint: DubColor.deckTint(state.side))
-                        .frame(width: 14, height: 14)
-                    Text(thruTempoLine)
-                        .font(DubFont.micro)
-                        .foregroundStyle(DubColor.textSecondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(height: DubLayout.deckColumnEchoHeight, alignment: .leading)
+    /// The beat lamp and what the tempo over the strip is based on.
+    private var thruTempoBlock: some View {
+        VStack(alignment: .leading, spacing: DubLayout.deckColumnLabelGap) {
+            SectionHeading(
+                title: "TEMPO", accent: DubColor.deckTint(state.side),
+                trailing: thruTempoStatus,
+                trailingAccent: state.header.thruTempo?.bpm == nil
+                    ? DubColor.textPlaceholder : DubColor.deckTint(state.side),
+                height: DubLayout.deckColumnLabelHeight)
+            HStack(spacing: DubSpacing.sm) {
+                ThruBeatLamp(
+                    engine: liveEngine, deckIdx: liveDeckIdx ?? 0,
+                    bpm: state.header.thruTempo?.tempo,
+                    tint: DubColor.deckTint(state.side))
+                    .frame(width: 14, height: 14)
+                Text(thruTempoLine)
+                    .font(.system(size: 13))
+                    .foregroundStyle(DubColor.textSecondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity)
-            echoSection
+            .frame(height: 40, alignment: .leading)
         }
     }
 
@@ -539,31 +479,31 @@ struct DeckColumn<Overview: View>: View {
     private var thruTempoLine: String {
         guard let t = state.header.thruTempo, t.bpm != nil else {
             return state.thruHasRecord
-                ? "Listening for the beat. Tap BPM to set it now."
+                ? "Listening for the beat. Tap the BPM over the waveform to set it now."
                 : "Drop the needle."
         }
-        if t.tapped { return "Holds until the needle comes up. Right-click BPM to go back." }
-        if t.scale != nil { return "Follows what is heard. Right-click BPM to change it." }
-        return "Heard from the record. Tap BPM to set it; right-click for ×2 · ÷2 · ×1.5."
+        if t.tapped { return "Holds until the needle comes up. Right-click the BPM to go back." }
+        if t.scale != nil { return "Follows what is heard. Right-click the BPM to change it." }
+        return "Heard from the record. Tap the BPM to set it; right-click it for ×2 · ÷2 · ×1.5."
     }
 
-    // MARK: - Identity
+    // MARK: - Source and names
 
-    /// The switch, the names and the readouts: the deck's header, and all
-    /// of it the handle for an instant double — drag it onto the other
-    /// deck, the same thing ⌘⇧← / ⌘⇧→ do (Daniel, 2026-11-26; it was the
-    /// title and artist text alone, a small target).
+    /// The switches and the names: the deck's header, and all of it the
+    /// handle for an instant double — drag it onto the other deck, the same
+    /// thing ⌘⇧← / ⌘⇧→ do (Daniel, 2026-11-26; it was the title and artist
+    /// text alone, a small target).
     ///
     /// **Behind the header, not on it.** A drag source on the block takes
     /// the press before any control inside sees it: on the identity block
     /// it left the key lock inert (2026-09-22). Laid underneath, it gets
-    /// the presses that land on nothing — gaps, names, readouts, which let
-    /// them through (`allowsHitTesting(false)`) — while the switch, BPM's
-    /// tap pad, STEADY and the key lock answer their own.
+    /// the presses that land on nothing — gaps and names, which let them
+    /// through (`allowsHitTesting(false)`) — while the switches answer
+    /// their own.
     private var header: some View {
         VStack(alignment: .leading, spacing: DubSpacing.sm) {
             sourceRow
-            identityAndReadouts
+            names
         }
         .background {
             Color.clear
@@ -575,56 +515,47 @@ struct DeckColumn<Overview: View>: View {
         }
     }
 
-    /// What the drag carries under the pointer: the library's chip,
-    /// ♪ Artist — Title, so a double looks like the load it is. With the
-    /// drag on a clear layer there was nothing to picture, and the
-    /// pointer's + went alone (Daniel, 2026-11-26).
     private var doubleDragChip: some View {
-        Image(nsImage: LibraryDragChip.image(
-            artist: state.header.trackArtist, title: state.header.trackTitle ?? "—"))
+        DeckDoubleDrag.chip(artist: state.header.trackArtist, title: state.header.trackTitle)
     }
 
-    /// The source switch is the only part of the old header band that
-    /// was a *control* rather than a readout, so it heads the column it
-    /// switches. INT is the play control — see `SourceControlView`.
-    /// The switch sits on the column's *inner* edge — toward the
-    /// strip it drives. Deck A's column is left of its waveform so the
-    /// switch is right-aligned; deck B's is right of its waveform so it
-    /// is left-aligned. The readouts under it mirror the same way (see
-    /// `identityAndReadouts`); the marks and the loop do not.
-    /// The source switch on the inner end, and the MASTER chip on the
-    /// outer — the deck's top corner, where it reads from across the
-    /// booth and moves nothing else. The chip is the one the header
-    /// band carried before the column replaced it; it went missing in
-    /// the move, and with the siren and the sampler both landing on the
-    /// master deck it is the thing that says which deck that is.
+    /// Which deck, what drives it, and how: the letter, INT · TC · THRU,
+    /// KEY LOCK, STEADY on a grid that moves, MASTER.
     private var sourceRow: some View {
-        HStack(spacing: 0) {
-            if state.side == .a {
-                masterChip
-                Spacer(minLength: DubSpacing.lg)
-                sourceSwitch
-            } else {
-                sourceSwitch
-                Spacer(minLength: DubSpacing.lg)
-                masterChip
-            }
+        HStack(spacing: 6) {
+            deckTile
+            sourceSwitch
+            keyLockButton
+            steadyButton
+            masterChip
         }
-        .padding(.bottom, DubSpacing.xs)
+        .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
     }
 
-    /// Drawn only on the master deck; the other deck's corner stays
-    /// empty rather than printing a dimmed "not master".
+    private var deckTile: some View {
+        Text(state.side == .a ? "A" : "B")
+            .font(.system(size: 15, weight: .heavy))
+            .foregroundStyle(DubColor.surface0)
+            .frame(width: 24, height: 24)
+            .background(DubColor.deckTint(state.side))
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .allowsHitTesting(false)
+            .accessibilityLabel(state.side.label)
+    }
+
+    /// Drawn only on the master deck; the other deck keeps the space empty
+    /// rather than printing a dimmed "not master".
     @ViewBuilder
     private var masterChip: some View {
         if state.header.isMaster {
             let tint = DubColor.deckTint(state.side)
             Text("MASTER")
                 .font(DubFont.caps)
-                .tracking(0.8)
+                .tracking(DubFont.capsTracking)
                 .foregroundStyle(tint)
+                .fixedSize()
                 .padding(.horizontal, DubSpacing.sm)
-                .padding(.vertical, 2)
+                .frame(height: 20)
                 .overlay(Capsule(style: .continuous).stroke(tint, lineWidth: 1))
                 // Part of the header's drag handle, and it keeps its own
                 // tooltip, so the drag is on it rather than through it.
@@ -633,6 +564,25 @@ struct DeckColumn<Overview: View>: View {
                 } preview: { doubleDragChip }
                 .help("The master deck — the one the siren and samples land on, "
                     + "and the one Space-load avoids.")
+        }
+    }
+
+    /// A track that goes with this one, at the end of the artist's line,
+    /// where the two share the width: neither runs over anything. A click
+    /// shows it in the Matching crate, where Space loads it. A scratch has
+    /// the line for itself, and a live record is not in the library.
+    @ViewBuilder
+    private var suggestion: some View {
+        if let track = state.header.suggestion, state.hasTrack, !state.isThru, state.header.scratch == nil {
+            Button(action: callbacks.onSuggestion) {
+                (Text("matching: ").foregroundColor(DubColor.textTertiary)
+                    + Text(track).foregroundColor(DubColor.textSecondary))
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .buttonStyle(.plain)
+            .help("In key and tempo with this one. Show “\(track)” in the library — Space loads it.")
         }
     }
 
@@ -656,157 +606,165 @@ struct DeckColumn<Overview: View>: View {
             onThru: callbacks.onSetThru,
             showFx: state.fxAvailable,
             onFx: callbacks.onSetFx)
+            .fixedSize()
     }
 
-    /// The artist shares a row with the readouts; the title has the next
-    /// row to itself. The column is wide — that is the point of it
-    /// taking the slack — and the title is the one string here whose
-    /// length is not ours to choose, so it gets the full width to run
-    /// out to the window's edge, while the artist, a step smaller, sits
-    /// beside BPM · KEY · PITCH on the numbers' baseline. The two rows
-    /// were the other way round until 2026-09-14 (title beside the
-    /// readouts, artist under it): a long title wrapped at the numbers
-    /// while the artist line ran under them with room to spare.
+    /// M14 key lock, in words beside the source (Daniel, 2026-12-25): it
+    /// was a note symbol squeezed between the key and the pitch, and a
+    /// switch does not belong between two numbers.
     ///
-    /// The readouts take the column's *inner* edge on both decks —
-    /// right on deck A, left on deck B — so the numbers sit beside the
-    /// strip they describe. Mirrored like the source switch above them;
-    /// the order inside stays BPM · KEY · PITCH on both, one reading
-    /// order to learn.
-    private var identityAndReadouts: some View {
-        let outward = state.side == .a
-        // The names let presses through to the header's drag (`header`).
-        return VStack(alignment: outward ? .leading : .trailing, spacing: 2) {
-            HStack(alignment: .lastTextBaseline, spacing: DubSpacing.lg) {
-                if outward {
-                    subtitleLine
-                        .allowsHitTesting(false)
-                    readouts
-                } else {
-                    readouts
-                    subtitleLine
-                        .allowsHitTesting(false)
-                }
+    /// **Two states, not one.** It lights from `keyLockOn` (the DJ's
+    /// switch, immediate on tap); how strongly reports what the engine is
+    /// doing — outlined while the platter sits at unity or a loop has it
+    /// bypassed, filled once the stretcher is holding a pitch. A single lit
+    /// state would claim work that is not happening at +0.0 %.
+    @ViewBuilder
+    private var keyLockButton: some View {
+        if let toggle = callbacks.onToggleKeyLock, !state.isThru {
+            let on = state.header.keyLockOn
+            wordSwitch(
+                "KEY LOCK", on: on, working: state.header.keyLockState == 2,
+                legend: state.keyLockLegend, action: toggle)
+                .help(on
+                      ? "Key lock on — the pitch holds while the platter moves the tempo"
+                      : "Key lock off — pitch rides the platter, like a record")
+                .accessibilityLabel("Key lock")
+                .accessibilityValue(on ? "on" : "off")
+                .mappable(.keyLock(state.side))
+        }
+    }
+
+    /// Steadying (Alpha): hold a record whose grid follows its band at one
+    /// tempo while a second record is brought in, and let the band play as
+    /// it played otherwise. Only on such a record — one with an even grid
+    /// has one tempo already, and a switch that does nothing is a switch
+    /// too many. Lit as the key lock is.
+    @ViewBuilder
+    private var steadyButton: some View {
+        if let toggle = callbacks.onToggleSteady, !state.isThru,
+           state.header.gridMoves || state.header.steadyState != 0 {
+            let on = state.header.steadyState != 0
+            wordSwitch(
+                "STEADY", on: on, working: state.header.steadyState == 2, legend: nil,
+                action: toggle)
+                .help(on
+                      ? "Steady on — the record is held to its tempo; turn it off to let the band play as it played"
+                      : "Steady off — the band plays as it played. Turn it on to hold one tempo while you mix")
+                .accessibilityLabel("Steady")
+                .accessibilityValue(on ? "on" : "off")
+        }
+    }
+
+    /// The control accent, not the deck's tint: a lit control means "on"
+    /// on either deck (`DubColor.controlAccent`).
+    private func wordSwitch(
+        _ title: String, on: Bool, working: Bool, legend: String?, action: @escaping () -> Void
+    ) -> some View {
+        let tint = DubColor.controlAccent
+        let filled = on && working
+        return HStack(spacing: DubSpacing.xs) {
+            Text(title)
+                .font(DubFont.caps)
+                .tracking(DubFont.controlTracking)
+                .foregroundStyle(filled ? DubColor.surface0 : on ? tint : DubColor.textSecondary)
+            if let legend, mapping == nil {
+                DubKeycap(key: legend, lit: on)
             }
+        }
+        .fixedSize()
+        // Map mode puts its cap at the leading end: the word moves over.
+        .padding(.leading, mapping == nil ? 0 : DubSpacing.lg)
+        .padding(.horizontal, 6)
+        .frame(height: 22)
+        .background(filled ? tint : on ? tint.opacity(0.16) : DubColor.surface2)
+        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(on ? tint : DubColor.divider, lineWidth: 1))
+        .contentShape(Rectangle())
+        .onPressDown(perform: action)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// One line each: the numbers that shared these rows are over the
+    /// strip now. The names let presses through to the header's drag; the
+    /// suggestion takes its own.
+    private var names: some View {
+        VStack(alignment: .leading, spacing: 0) {
             titleLine
+                .frame(height: 25)
                 .allowsHitTesting(false)
+            HStack(spacing: 0) {
+                Text(subtitle)
+                    .font(DubFont.body)
+                    .foregroundStyle(DubColor.textSecondary)
+                    .lineLimit(1)
+                    .allowsHitTesting(false)
+                // Last in line for the width, or it takes what a name needs.
+                Spacer(minLength: DubSpacing.lg)
+                    .layoutPriority(-1)
+                suggestion
+            }
+            .frame(height: 19)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// A step below the title, not level with it. The two ran at
-    /// `textPrimary` and `textSecondary`, which is a small enough gap
-    /// that at a glance the pair read as one block of text rather than
-    /// as a name and its artist. Under a scratch this line is the parked
-    /// tune and where it is, so the DJ can see it is still there.
-    private var subtitleLine: some View {
-        let outward = state.side == .a
-        return Text(subtitle)
-            .font(DubFont.body)
-            .foregroundStyle(DubColor.textTertiary)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: outward ? .leading : .trailing)
-    }
-
-    /// Two title lines are reserved whether the title needs one or two,
-    /// so the block is the same height with "No track loaded", a short
-    /// name and a long one — the times, the overview and every row
-    /// below used to shift by a line on load. The SCRATCH badge sits on
-    /// the title's baseline for the same reason: a third line while a
-    /// scratch is on would move the column under the DJ's hand.
     private var titleLine: some View {
-        let outward = state.side == .a
-        let tint = DubColor.deckTint(state.side)
-        let scratching = state.header.scratch != nil
-        return HStack(alignment: .firstTextBaseline, spacing: DubSpacing.sm) {
-            // A quick scratch in progress is a latched state on stage,
-            // so the identity block says so in the deck's own colour
-            // rather than quietly showing a sample's name as a title.
-            // Outer side on both decks, like the title.
-            if scratching && outward { scratchBadge(tint) }
-            // A THRU deck is not empty: the record on the platter is the
-            // source, it just has no name (rig, 2026-11-14).
+        HStack(spacing: DubSpacing.sm) {
+            // A quick scratch in progress is a latched state on stage, so
+            // the title says so in the deck's own colour rather than
+            // quietly showing a sample's name.
+            if state.header.scratch != nil { scratchBadge }
             Text(state.header.trackTitle ?? emptyTitle)
-                .font(DubFont.title)
+                .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(
-                    state.header.trackTitle == nil
-                        ? (state.isThru && state.thruHasRecord
-                            ? DubColor.textSecondary : DubColor.textPlaceholder)
-                        : scratching ? tint : DubColor.textPrimary)
-                .lineLimit(2, reservesSpace: true)
-                .multilineTextAlignment(outward ? .leading : .trailing)
-            if scratching && !outward { scratchBadge(tint) }
+                    state.header.trackTitle != nil || (state.isThru && state.thruHasRecord)
+                        ? DubColor.textPrimary : DubColor.textTertiary)
+                .lineLimit(1)
         }
-        .frame(maxWidth: .infinity, alignment: outward ? .leading : .trailing)
     }
 
     /// What the title line says with no track: a THRU deck is not empty —
     /// the record on the platter is the source, it just has no name (rig,
     /// 2026-11-14).
     private var emptyTitle: String {
-        guard state.isThru else { return "No track loaded" }
+        guard state.isThru else { return "Drop a track here" }
         return state.thruHasRecord ? "Live record" : "Waiting for the needle"
     }
 
-    private func scratchBadge(_ tint: Color) -> some View {
+    private var scratchBadge: some View {
         Text("SCRATCH")
             .font(DubFont.caps)
             .tracking(DubFont.capsTracking)
-            .foregroundStyle(tint)
-            .padding(.horizontal, DubSpacing.xs)
-            .padding(.vertical, 1)
-            .overlay(
-                RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous)
-                    .stroke(tint.opacity(0.6), lineWidth: 1))
+            .foregroundStyle(DubColor.surface0)
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .frame(height: 18)
+            .background(DubColor.deckTint(state.side))
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 
+    /// Under a scratch this is the parked tune and where it waits, so the
+    /// DJ can see it is still there.
     private var subtitle: String {
         guard let scratch = state.header.scratch else {
             if state.isThru, state.header.trackArtist == nil {
                 return state.thruInput.map { "THRU · \($0)" } ?? "THRU"
             }
-            return state.header.trackArtist ?? "—"
+            return state.header.trackArtist ?? ""
         }
-        guard let parked = scratch.parkedTitle else { return "← empty deck" }
+        guard let parked = scratch.parkedTitle else { return "The deck was empty" }
         let secs = scratch.parkedSecs
         let time = "\(secs / 60):\(String(format: "%02d", secs % 60))"
         if let on = scratch.playingOn {
-            return "← \(parked) · playing on \(on == .a ? "A" : "B") · \(time)"
+            return "\(parked) plays on \(on == .a ? "A" : "B") · \(time)"
         }
-        return "← \(parked) · \(time)"
+        return "\(parked) waits at \(time)"
     }
 
-    private var readouts: some View {
-        DeckReadouts(
-            header: state.header,
-            trailing: state.side == .a,
-            side: state.side,
-            live: liveEngine.flatMap { engine in
-                liveDeckIdx.map { DeckReadouts.Live(engine: engine, deckIdx: $0) }
-            },
-            onToggleKeyLock: state.isThru ? nil : callbacks.onToggleKeyLock,
-            onToggleSteady: state.isThru ? nil : callbacks.onToggleSteady,
-            onTapTempo: state.header.thruTempo == nil ? nil : callbacks.onTapTempo,
-            onScaleTempo: callbacks.onScaleTempo,
-            onResetTempo: callbacks.onResetTempo,
-            track: state.header.thruTempo == nil
-                ? DeckReadouts.TrackTap(
-                    onTap: callbacks.onTapTempo,
-                    onDouble: callbacks.onDoubleBpm,
-                    onHalve: callbacks.onHalveBpm,
-                    onReset: callbacks.onResetBpm,
-                    onToggleLock: callbacks.onToggleGridLocked,
-                    onSetFollow: callbacks.onSetGridFollow)
-                : nil,
-            tapSession: tapSession ?? TapSessionViewModel())
-    }
+    // MARK: - Hot cues
 
-    // MARK: - The two things you play
-
-    /// Named rows, as in Prep — a cue is a *named position*, and it has
-    /// to be the same object on both surfaces. Two columns at every
-    /// width: eight split three ways is a ragged 3/3/2, and a bank that
-    /// measures candidates to choose costs more than it is worth (see
-    /// `CueRowBank.columns`).
     private var cueBank: some View {
         CueRowBank(
             slots: state.cues,
@@ -820,173 +778,116 @@ struct DeckColumn<Overview: View>: View {
             side: state.side,
             columns: 4,
             rowHeight: DubLayout.cueRowHeight,
-            cuesFrom: state.cuesFrom)
+            cuesFrom: state.cuesFrom,
+            hit: state.cueHit,
+            headingHeight: DubLayout.deckColumnLabelHeight,
+            headingGap: DubLayout.deckColumnLabelGap)
     }
 
-    /// One row, three controls at one height: SCRATCH · LOOP · ECHO. All
-    /// three are fired during a transition, so the hand stays on one
-    /// line for the whole move. The scratch pads take every point the
-    /// other two leave — a sample's name is the one string on the row
-    /// whose length is not ours to choose — while the loop and the echo
-    /// sit at their own widths; the three floors together clear the
-    /// column's floor exactly (`test_deckColumn_floorHoldsTheTriggerRow`).
+    // MARK: - Quick Scratch
+
+    /// PRD §7.2: four Quick Scratch pads, on the hot cues' own columns.
+    /// Press one and its sample is on the deck, under the needle; press it
+    /// again and the tune comes back; press another while engaged and the
+    /// sample swaps, the park untouched.
     ///
-    /// The loop had the row to itself with the echo, at 34 pt steppers
-    /// and 40 pt lengths and every point of slack; the DJ asked for it
-    /// smaller again so the scratch pads could join the row, and then
-    /// for the pads to have the slack instead.
-    private var triggerRow: some View {
-        HStack(alignment: .top, spacing: DubSpacing.md) {
-            VStack(alignment: .leading, spacing: DubSpacing.sm) {
-                SectionHeading(
-                    title: "SCRATCH", accent: DubColor.deckTint(state.side),
-                    trailing: scratchEngaged ? "● ON DECK" : "○ OFF",
-                    trailingAccent: scratchEngaged
-                        ? DubColor.deckTint(state.side) : DubColor.textPlaceholder)
-                scratchPads
-            }
-            .frame(maxWidth: .infinity)
-            VStack(alignment: .leading, spacing: DubSpacing.sm) {
-                SectionHeading(
-                    title: "LOOP", accent: DubColor.loop,
-                    trailing: state.loopEngaged ? "● ON" : "○ OFF",
-                    trailingAccent: state.loopEngaged
-                        ? DubColor.loop : DubColor.textPlaceholder)
-                loop
-            }
-            .frame(width: LoopEngine.minWidth)
-            echoSection
-        }
-    }
-
-    /// ECHO OUT, and HOLD with the DUB FX set on. Shared by the track's
-    /// trigger row and the THRU one.
-    @ViewBuilder
-    private var echoSection: some View {
-            if state.echoEnabled {
-                VStack(alignment: .leading, spacing: DubSpacing.sm) {
-                    SectionHeading(
-                        title: "ECHO", accent: DubColor.controlAccent,
-                        trailing: state.echoHeld ? "● HOLD" : state.echoEngaged ? "● ON" : "○ OFF",
-                        trailingAccent: state.echoHeld
-                            ? DubColor.echo
-                            : state.echoEngaged ? DubColor.controlAccent : DubColor.textPlaceholder)
-                    // HOLD belongs to the one-turntable dub set the DUB FX
-                    // channel is for; without that opt-in the echo is the
-                    // one ECHO OUT it always was (Daniel, 2026-10-06).
-                    if state.fxAvailable {
-                        HStack(spacing: DubSpacing.xs) {
-                            echoButton
-                            holdButton
-                        }
-                    } else {
-                        echoButton
-                    }
+    /// A row of their own since 2026-12-25: they shared one with the loop
+    /// and the echo, 42 pt wide with the names at 9 pt.
+    private var scratchBlock: some View {
+        VStack(alignment: .leading, spacing: DubLayout.deckColumnLabelGap) {
+            SectionHeading(
+                title: "QUICK SCRATCH", accent: DubColor.deckTint(state.side),
+                height: DubLayout.deckColumnLabelHeight)
+            HStack(spacing: DubSpacing.sm) {
+                ForEach(state.scratch) { pad in
+                    scratchPad(pad)
                 }
-                .frame(width: DubLayout.deckColumnEchoWidth)
-            }
-    }
-
-    private var scratchEngaged: Bool { state.scratch.contains { $0.engaged } }
-
-    /// Pinned to `LoopEngine.minWidth`: the compact ladder the DJ asked
-    /// for, at every width. The slack on the row is the scratch pads'.
-    private var loop: some View {
-        LoopEngine(
-            activeBeats: state.activeLoopBeats,
-            engaged: state.loopEngaged,
-            hasTrack: state.hasTrack,
-            height: DubLayout.deckColumnLoopHeight,
-            side: state.side,
-            onLoop: callbacks.onLoop,
-            onScale: callbacks.onScaleLoop,
-            onExit: callbacks.onExitLoop)
-    }
-
-    /// PRD §7.2: four Quick Scratch pads. Press one and its sample is on
-    /// the deck, under the needle; press it again and the tune comes
-    /// back; press another while engaged and the sample swaps, the park
-    /// untouched.
-    ///
-    /// Flat pads, in the family of the SAMPLES and DUB SIREN pads
-    /// (canvas *Dub Quick Scratch*, 2026-11-14): each shows its sample's
-    /// own shape — the one its SAMPLES pad draws — so the DJ sees which
-    /// sound they are reaching for, and its name. The one on the deck is
-    /// lit in the deck's tint and draws the needle across that shape:
-    /// played in the tint, still to come in white. They were four
-    /// spinning records, which read as a fourth kind of control on a row
-    /// of pads. Empty pads are a dashed outline with their number.
-    private var scratchPads: some View {
-        HStack(spacing: DubSpacing.xs) {
-            ForEach(state.scratch) { pad in
-                scratchPad(pad)
             }
         }
     }
 
-    @ViewBuilder
+    /// The key and the sample's own shape — the one its SAMPLES pad draws —
+    /// over its name. The one on the deck is lit in the deck's tint and
+    /// draws the needle across that shape: played in the tint, still to come
+    /// in white.
     private func scratchPad(_ pad: ScratchPadState) -> some View {
         let tint = DubColor.deckTint(state.side)
         let bound = pad.name != nil
-        VStack(spacing: 4) {
-            if let name = pad.name {
-                if let fault = pad.fault {
-                    SampleFaultBadge(fault: fault, size: 7)
-                } else if !pad.wave.isEmpty {
-                    scratchShape(pad, tint: tint)
-                        .frame(height: 12)
-                        .padding(.horizontal, 6)
+        return scratchFace(pad, tint: tint)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .frame(height: DubLayout.deckColumnScratchPadHeight)
+            .background(
+                pad.engaged ? tint.opacity(0.26) : bound ? DubColor.surface0 : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous)
+                    .strokeBorder(
+                        pad.engaged ? tint
+                            : pad.fault != nil ? DubColor.stateError.opacity(0.6) : DubColor.plateEdge,
+                        style: StrokeStyle(lineWidth: pad.engaged ? 2 : 1, dash: bound ? [] : [3, 3])))
+            .contentShape(Rectangle())
+            .onPressDown(enabled: bound) { callbacks.onScratch(pad.pad) }
+            // Only while it is off the deck: a right-click mid-scratch is a
+            // hand that slipped, not a request for a dialog.
+            .onSecondaryClick {
+                guard bound, !pad.engaged else { return .handled }
+                return .menu([
+                    SecondaryMenuItem("Rename…") { callbacks.onRenameScratch(pad.pad) }
+                ])
+            }
+            .help(scratchHelp(pad))
+            .mappable(.quickScratch(state.side, pad.pad))
+    }
+
+    private func scratchFace(_ pad: ScratchPadState, tint: Color) -> some View {
+        GeometryReader { geo in
+            let width = geo.size.width - 14
+            let fit = PadNameFit.fit(pad.name ?? "", width: width, oneLine: 13, twoLines: 11)
+            let nameHeight: CGFloat = fit.lines == 2 ? 27 : 17
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 7) {
+                    scratchCap(pad, tint: tint)
+                    if let fault = pad.fault {
+                        SampleFaultBadge(fault: fault)
+                    } else if !pad.wave.isEmpty {
+                        scratchShape(pad, tint: tint)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Text(name)
-                    .font(.system(size: 9, weight: .bold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(
-                        pad.engaged ? DubColor.textPrimary
-                            : pad.fault != nil ? DubColor.textTertiary : DubColor.textSecondary)
-                    .padding(.horizontal, 3)
-            } else {
-                Text("QS\(pad.pad + 1)")
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(DubColor.textPlaceholder)
+                .frame(height: 46 - nameHeight)
+                if let name = pad.name {
+                    Text(name)
+                        .font(.system(size: fit.size, weight: .semibold))
+                        .foregroundStyle(
+                            pad.fault != nil ? DubColor.textTertiary : DubColor.textPrimary)
+                        .lineLimit(fit.lines)
+                        // Its own height, or two lines a fraction taller
+                        // than their slot come out as one, cut.
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(width: width, height: nameHeight, alignment: .bottomLeading)
+                }
             }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
         }
-        .frame(minWidth: DubLayout.deckColumnScratchPadMinWidth, maxWidth: .infinity)
-        .frame(height: DubLayout.deckColumnEchoHeight)
-        .background(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(pad.engaged ? tint.opacity(0.18) : bound ? DubColor.surface3 : Color.clear))
-        .overlay(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .strokeBorder(
-                    pad.engaged ? tint
-                        : pad.fault != nil ? DubColor.stateError.opacity(0.6) : DubColor.divider,
-                    style: StrokeStyle(lineWidth: 1, dash: bound ? [] : [3, 3])))
-        .overlay(alignment: .topTrailing) {
-            if let legend = pad.legend, bound, mapping == nil {
-                DubKeycap(key: legend, lit: pad.engaged)
-            } else if bound, pad.fault == nil {
-                // A faulted pad's badge takes the top line; the number
-                // would crowd it, and the pad's place already says it.
-                Text("QS\(pad.pad + 1)")
-                    .font(.system(size: 7, weight: .bold, design: .monospaced))
-                    .foregroundStyle(pad.engaged ? tint : DubColor.textTertiary)
-                    .padding(.top, 2)
-                    .padding(.trailing, 4)
-            }
+    }
+
+    @ViewBuilder
+    private func scratchCap(_ pad: ScratchPadState, tint: Color) -> some View {
+        if let legend = pad.legend {
+            DubKeycap(
+                key: legend, size: .lead,
+                fill: pad.engaged ? tint : pad.name == nil ? .clear : nil,
+                ink: pad.engaged ? DubColor.surface0
+                    : pad.name == nil ? DubColor.textSecondary : DubColor.textPrimary)
+                .opacity(mapping == nil ? 1 : 0)
+        } else if pad.name == nil {
+            // No key and no sample: the pad's place is all there is to say.
+            Text("\(pad.pad + 1)")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(DubColor.textPlaceholder)
+                .frame(width: DubKeycap.leadSide)
         }
-        .contentShape(Rectangle())
-        .onPressDown(enabled: bound) { callbacks.onScratch(pad.pad) }
-        // Only while it is off the deck: a right-click mid-scratch is a
-        // hand that slipped, not a request for a dialog.
-        .onSecondaryClick {
-            guard bound, !pad.engaged else { return .handled }
-            return .menu([
-                SecondaryMenuItem("Rename…") { callbacks.onRenameScratch(pad.pad) }
-            ])
-        }
-        .help(scratchHelp(pad))
-        .mappable(.quickScratch(state.side, pad.pad))
     }
 
     /// The pad's sample shape. On the deck the needle is drawn across it,
@@ -1014,7 +915,7 @@ struct DeckColumn<Overview: View>: View {
                 + "SAMPLES tile"
         }
         if let fault = pad.fault {
-            return "Quick Scratch \(pad.pad + 1): \(fault.sentence)"
+            return "\(name) — \(fault.sentence)"
         }
         return pad.engaged
             ? "\(name) is on the deck — press to bring the tune back"
@@ -1022,31 +923,57 @@ struct DeckColumn<Overview: View>: View {
                 + "when you press again"
     }
 
-    private var echoButton: some View {
-        Text(state.fxAvailable ? "OUT" : "ECHO OUT")
-            .font(DubFont.caps)
-            .tracking(DubFont.capsTracking)
-            .foregroundStyle(
-                state.echoEngaged ? DubColor.textPrimary : DubColor.textSecondary)
-            .frame(maxWidth: .infinity)
-            .frame(height: DubLayout.deckColumnEchoHeight)
-            .background(
-                state.echoEngaged
-                    ? DubColor.controlAccent.opacity(0.26) : DubColor.surface2)
-            .clipShape(RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous)
-                    .stroke(
-                        state.echoEngaged
-                            ? DubColor.controlAccent : DubColor.divider,
-                        lineWidth: 1))
-            .overlay(alignment: .topTrailing) {
-                if let legend = state.echoLegend, mapping == nil {
-                    DubKeycap(key: legend, lit: state.echoEngaged)
-                        .padding(3)
+    // MARK: - Loop and echo
+
+    /// The loop across the first three pads' columns, ECHO OUT in the
+    /// fourth. The echo is the one-turntable throw, so a THRU deck has it
+    /// in the same place and the loop's stays empty.
+    private var triggerRow: some View {
+        GeometryReader { geo in
+            let pad = (geo.size.width - DubSpacing.sm * 3) / 4
+            let echo = state.echoEnabled ? pad : 0
+            HStack(spacing: DubSpacing.sm) {
+                Group {
+                    if state.isThru {
+                        Color.clear
+                    } else {
+                        loop(compact: geo.size.width < 480)
+                    }
+                }
+                .frame(width: geo.size.width - (echo > 0 ? echo + DubSpacing.sm : 0))
+                if state.echoEnabled {
+                    // HOLD belongs to the one-turntable dub set the DUB FX
+                    // channel is for; without that opt-in the echo is the
+                    // one ECHO OUT it always was (Daniel, 2026-10-06).
+                    HStack(spacing: DubSpacing.xs) {
+                        echoButton
+                        if state.fxAvailable { holdButton }
+                    }
+                    .frame(width: echo)
                 }
             }
-            .contentShape(Rectangle())
+        }
+        .frame(height: DubLayout.deckColumnLoopHeight)
+    }
+
+    private func loop(compact: Bool) -> some View {
+        LoopEngine(
+            marked: state.loopEngaged ? state.activeLoopBeats : state.loopBeats,
+            engaged: state.loopEngaged,
+            hasTrack: state.hasTrack,
+            side: state.side,
+            legends: state.loopLegends,
+            compact: compact,
+            onToggle: callbacks.onToggleLoop,
+            onLoop: callbacks.onLoop,
+            onScale: callbacks.onScaleLoop,
+            onExit: callbacks.onExitLoop)
+    }
+
+    private var echoButton: some View {
+        echoFace(
+            state.fxAvailable ? "OUT" : "ECHO OUT", legend: state.echoLegend,
+            on: state.echoEngaged, live: state.hasTrack || state.isThru, tint: DubColor.controlAccent)
             .onPressDown(enabled: state.hasTrack || state.isThru) { callbacks.onEchoToggle() }
             .help("Echo out — cut the dry signal and hand the deck to the echo")
             .mappable(.echoOut(state.side))
@@ -1059,407 +986,57 @@ struct DeckColumn<Overview: View>: View {
     /// every "on" on the surface wears: a different state of the same
     /// sound, and the one you must not forget is on.
     private var holdButton: some View {
-        let live = state.echoEngaged
-        return Text("HOLD")
-            .font(DubFont.caps)
-            .tracking(DubFont.capsTracking)
-            .foregroundStyle(
-                state.echoHeld ? DubColor.textPrimary
-                    : live ? DubColor.textSecondary : DubColor.textPlaceholder)
-            .frame(maxWidth: .infinity)
-            .frame(height: DubLayout.deckColumnEchoHeight)
-            .background(
-                state.echoHeld ? DubColor.echo.opacity(0.26) : DubColor.surface2)
-            .clipShape(RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous)
-                    .stroke(state.echoHeld ? DubColor.echo : DubColor.divider, lineWidth: 1))
-            .overlay(alignment: .topTrailing) {
-                if let legend = state.echoHoldLegend, mapping == nil {
-                    DubKeycap(key: legend, lit: state.echoHeld)
-                        .padding(3)
-                }
-            }
-            .contentShape(Rectangle())
-            .onPressDown(enabled: live) { callbacks.onEchoHold() }
+        echoFace(
+            "HOLD", legend: state.echoHoldLegend, on: state.echoHeld, live: state.echoEngaged,
+            tint: DubColor.echo)
+            .onPressDown(enabled: state.echoEngaged) { callbacks.onEchoHold() }
             .help("Hold the echo through a record swap — tap again to let it go")
             .mappable(.echoHold(state.side))
     }
-}
 
-/// Tempo, key and pitch. Pitch tracks the platter in Performance, so
-/// it stays — unlike Prep, where it can only ever read `+0.0 %`.
-///
-/// Each value reserves the width of the widest string it can print,
-/// so a neighbour never moves when a digit arrives: pitch going from
-/// `+0.4` to `+10.4` used to shove BPM and KEY sideways, on a row the
-/// DJ reads while beatmatching. BPM is the number that matters and
-/// keeps the large face; key and pitch step down to the inline size,
-/// which is what the type ramp names them for.
-///
-/// Its own view so `PerformanceLayoutTests` can hold the width steady
-/// across values without reaching into the column.
-struct DeckReadouts: View {
-    let header: DeckColumnHeader
-    /// Hang each slot's label and value from its trailing edge rather
-    /// than its leading one. The slots are wider than most values —
-    /// pitch holds six places for a `+0.4` — so the values should hug
-    /// the edge the row sits against: trailing on deck A, where the
-    /// readouts end at the column's inner edge, leading on deck B.
-    var trailing: Bool = false
-    /// Which deck's key lock the LOCK button is, for key mapping.
-    /// Defaults to A so the layout tests, which render the row on its
-    /// own, keep their one-argument call.
-    var side: DeckSide = .a
-    /// The engine, when there is one: BPM and PITCH are then read off
-    /// it on layers (`LayerReadout`) rather than rebuilt as `Text` on
-    /// every tenth the platter moves. Previews and snapshots have none
-    /// and draw the header's values.
-    var live: Live? = nil
-    /// M14 key lock. `nil` leaves the button out entirely.
-    var onToggleKeyLock: (() -> Void)? = nil
-    /// Steadying. Drawn only on a grid that follows its band.
-    var onToggleSteady: (() -> Void)? = nil
-    /// Tap tempo on a THRU deck's BPM. Only with `header.thruTempo`.
-    var onTapTempo: (() -> Void)? = nil
-    /// The THRU BPM's right-click: scale the tempo, or go back to the
-    /// heard one.
-    var onScaleTempo: ((Double) -> Void)? = nil
-    var onResetTempo: (() -> Void)? = nil
-    /// The track BPM as a tap pad, as in Prep's header (Daniel,
-    /// 2026-11-16: hitting the BPM sets the 1 in Performance too). `nil`
-    /// leaves it a plain readout — the layout tests, and THRU.
-    var track: TrackTap? = nil
-    @ObservedObject var tapSession = TapSessionViewModel()
-    /// The live digits' hold against flicker. State, so it outlives the
-    /// closures, which are made anew whenever the header changes.
-    @State private var bpmDigits = SteadyTenths()
-    @State private var pitchDigits = SteadyTenths()
-
-    struct TrackTap {
-        var onTap: () -> Void
-        var onDouble: () -> Void
-        var onHalve: () -> Void
-        var onReset: () -> Void
-        var onToggleLock: () -> Void
-        var onSetFollow: (Bool?) -> Void
-    }
-
-    struct Live {
-        let engine: DubEngine
-        let deckIdx: UInt64
-
-        /// `nil` unless the deck is playing — a paused deck publishes
-        /// rate 0, which is not a pitch.
-        func pitch() -> Double? {
-            guard engine.positionSnapshot(deckIdx: deckIdx).isPlaying else { return nil }
-            return engine.deckTelemetry(deckIdx: deckIdx).pitchPercent
-        }
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: DubSpacing.md) {
-            if let thru = header.thruTempo {
-                // A live record has no key and plays at the speed it is
-                // heard at: the tempo is the only number it has.
-                thruBpm(thru)
-            } else {
-                // Each switch sits against the number it holds, outside
-                // the BPM's tap pad: a press meant for STEADY must not
-                // set the 1.
-                HStack(alignment: .top, spacing: DubSpacing.xs) {
-                    if let track {
-                        trackBpm(track)
-                    } else {
-                        // Not a control: a press here is the header's
-                        // drag for an instant double.
-                        trackBpmReadout
-                            .allowsHitTesting(false)
-                    }
-                    steadyButton
-                }
-            }
-            if header.thruTempo == nil {
-                keyGroup
-                // Six places: the sign, three digits, the point and a tenth.
-                // A scratch drives the smoothed rate well past ±100 %, and
-                // the slot has to hold that too or the row jumps mid-cut.
-                readout(
-                    "PITCH", header.pitchTenths.map { PitchText.signed($0) },
-                    font: DubFont.numericInline, widest: "-888.8",
-                    live: live.map { l in
-                        { [digits = pitchDigits] in
-                            guard let pitch = l.pitch() else {
-                                digits.forget()
-                                return nil
-                            }
-                            return PitchText.signed(digits.tenths(pitch))
-                        }
-                    },
-                    size: DubFont.numericInlineSize)
-                    .allowsHitTesting(false)
-            }
-        }
-        .fixedSize()
-    }
-
-    /// The key with its lock on the far side from the row's edge — after
-    /// the key on deck B, before it on deck A — so the row is one mirror:
-    /// KEY hangs over its key as BPM and PITCH do over theirs, the key's
-    /// slot takes up the slack on the lock's side, and the gap to the lock
-    /// is the same on both decks (Daniel, 2026-11-26). On deck A the lock
-    /// came after the key too, which hugged it and left KEY over the key
-    /// alone at the group's middle.
-    private var keyGroup: some View {
-        HStack(alignment: .top, spacing: DubSpacing.xs) {
-            if trailing { keyLockButton }
-            readout(
-                "KEY", header.key,
-                font: DubFont.numericInline, widest: "12B",
-                tint: DubColor.camelotKey(header.key))
-                .allowsHitTesting(false)
-            if !trailing { keyLockButton }
-        }
-    }
-
-    private var trackBpmReadout: some View {
-        readout(
-            bpmLabelText, header.bpm.map { String(format: "%.1f", $0) },
-            font: DubFont.numericLarge, widest: "888.8",
-            tint: header.gridMoves ? DubColor.gridMoving : nil,
-            live: live.map { l in
-                { [base = header.baseBpm, tempo = header.tempoPitchPercent, digits = bpmDigits] in
-                    let pitch = l.pitch()
-                    if pitch == nil { digits.forget() }
-                    return DeckHeaderState.liveBpm(base: base, pitch: pitch, tempoPitch: tempo)
-                        .map { String(format: "%.1f", digits.tenths($0)) }
-                }
-            },
-            size: DubFont.numericLargeSize,
-            labelTint: tapSession.tapCount > 0
-                ? DubColor.deckTint(side) : (header.gridMoves ? DubColor.gridMoving : nil),
-            labelLock: header.gridLocked,
-            lockTint: header.gridMoves ? DubColor.gridMoving : nil)
-    }
-
-    /// The label counts an open tap run, `BPM (2)` — the signal Prep's
-    /// header gives, on the label because the number is drawn on a layer.
-    private var bpmLabelText: String {
-        tapSession.tapCount > 0 ? header.bpmLabel + " (\(tapSession.tapCount))" : header.bpmLabel
-    }
-
-    /// A loaded track's BPM, tapped like Prep's: 1–2 taps on the beat set
-    /// the 1, 3+ re-take the tempo. Fires on mouse-down — the tap is the
-    /// moment, and a button's mouse-up lands it late. A locked grid takes
-    /// no taps, but its right-click still reaches Unlock grid.
-    private func trackBpm(_ t: TrackTap) -> some View {
-        trackBpmReadout
-            .contentShape(Rectangle())
-            .onPressDown(enabled: header.bpm != nil && !header.gridLocked) { t.onTap() }
-            .contextMenu {
-                if !header.gridLocked, header.bpm != nil {
-                    Button("2×", action: t.onDouble)
-                    Button("½", action: t.onHalve)
-                    Divider()
-                    Button("Reset to auto", action: t.onReset)
-                    Divider()
-                }
-                Button(header.gridLocked ? "Unlock grid" : "Lock grid", action: t.onToggleLock)
-                if header.followChoiceOffered, !header.gridLocked {
-                    GridFollowMenu(word: header.gridFollowWord, onSet: t.onSetFollow)
-                }
-            }
-            .help(header.gridLocked
-                  ? "Grid is locked. Right-click to unlock before tapping."
-                  : "Tap on the 1 to set the downbeat (1–2 taps), or tap the beat to re-take "
-                    + "the tempo (3+). Right-click for 2× / ½ / Reset / Lock.")
-            .mappable(.tapTempo(side))
-    }
-
-    /// A THRU deck's BPM: the record's tempo as the tracker hears it —
-    /// dim while tentative, solid once locked — or as the DJ tapped it,
-    /// marked TAP. The readout is its own tap pad: the number being set
-    /// is the thing under the finger. No pitch scaling: the record is
-    /// measured at the speed it plays.
-    private func thruBpm(_ t: ThruTempoReadout) -> some View {
-        VStack(alignment: trailing ? .trailing : .leading, spacing: 2) {
-            Text(t.label)
-                .font(DubFont.micro)
-                .tracking(DubFont.capsTracking)
-                .foregroundStyle(t.overridden ? DubColor.deckTint(side) : DubColor.textTertiary)
-            staticValue(
-                t.bpm.map { String(format: "%.1f", $0) },
-                font: DubFont.numericLarge, widest: "888.8",
-                tint: t.tapped || t.locked ? nil : DubColor.textSecondary)
-        }
-        .contentShape(Rectangle())
-        .onPressDown(enabled: onTapTempo != nil) { onTapTempo?() }
-        // The tracker's usual mistake is an octave — or, on drum & bass,
-        // two-thirds — so the fix is one right-click, not four taps
-        // (Daniel, 2026-11-14).
-        .contextMenu {
-            Button("Double — ×2") { onScaleTempo?(2) }
-            Button("Half — ÷2") { onScaleTempo?(0.5) }
-            Button("×1.5 — drum & bass read at two-thirds") { onScaleTempo?(1.5) }
-            Button("×⅔") { onScaleTempo?(2.0 / 3) }
-            Divider()
-            Button("Back to the heard tempo") { onResetTempo?() }
-                .disabled(!t.overridden)
-        }
-        .help("The record's tempo, heard live. Tap the beat here to set it, or right-click to "
-            + "double, halve or take ×1.5 — either holds until the needle comes up.")
-        .accessibilityLabel("Tempo")
-        .accessibilityValue(t.bpm.map { String(format: "%.1f BPM", $0) } ?? "listening")
-        .mappable(.tapTempo(side))
-    }
-
-    /// M14 key lock: a note beside the key it holds — an icon, not the
-    /// labelled ON / OFF box it was, which took a readout's column for a
-    /// switch (Daniel, 2026-11-21). A note and not a padlock: the padlock
-    /// in this row is the locked grid's, on the BPM label.
-    ///
-    /// **Two states, not one.** The button lights from `keyLockOn` (the
-    /// DJ's switch, immediate on tap); how strongly reports what the
-    /// engine is actually doing — dim while the platter sits at unity or
-    /// a loop has it bypassed, full once the stretcher is holding a
-    /// pitch. A single lit state would claim work that isn't happening
-    /// at +0.0 %.
-    @ViewBuilder
-    private var keyLockButton: some View {
-        if let toggle = onToggleKeyLock {
-            let on = header.keyLockOn
-            iconSwitch(
-                "music.note", on: on, working: header.keyLockState == 2,
-                beside: DubFont.numericInline, action: toggle)
-            .help(on
-                  ? "Key lock on — the pitch holds while the platter moves the tempo"
-                  : "Key lock off — pitch rides the platter, like a record")
-            .accessibilityLabel("Key lock")
-            .accessibilityValue(on ? "on" : "off")
-            .mappable(.keyLock(side))
-        }
-    }
-
-    /// Steadying (Alpha), a metronome beside the tempo it holds: keep a
-    /// record whose grid follows its band at one tempo while a second
-    /// record is brought in, and let the band play as it played
-    /// otherwise. Only on such a record — one with an even grid has one
-    /// tempo already, and a switch that does nothing is a switch too many.
-    /// The BPM label says the rest: `BPM · FOLLOW`, `BPM · STEADY`.
-    ///
-    /// Lit from the DJ's switch; full while the engine is holding the
-    /// tempo and dim while it is not for now (a scratch, a stretch
-    /// without beats), as the key lock's is.
-    @ViewBuilder
-    private var steadyButton: some View {
-        if let toggle = onToggleSteady, header.gridMoves || header.steadyState != 0 {
-            let on = header.steadyState != 0
-            iconSwitch(
-                "metronome", on: on, working: header.steadyState == 2,
-                beside: DubFont.numericLarge, action: toggle)
-            .help(on
-                  ? "Steady on — the record is held to its tempo; turn it off to let the band play as it played"
-                  : "Steady off — the band plays as it played. Turn it on to hold one tempo while you mix")
-            .accessibilityLabel("Steady")
-            .accessibilityValue(on ? "on" : "off")
-        }
-    }
-
-    /// A switch drawn as its icon, sat on the value row of the readout it
-    /// belongs to: `beside` is that value's font, and the hidden label and
-    /// digit give the button the readout's own two rows to centre on.
-    ///
-    /// The control accent, not the deck's tint: a lit control means "on"
-    /// on either deck (`DubColor.controlAccent`). In the deck's tint the
-    /// right deck's LOCK lit teal beside amber controls (Daniel,
-    /// 2026-11-19).
-    private func iconSwitch(
-        _ symbol: String, on: Bool, working: Bool, beside font: Font, action: @escaping () -> Void
+    /// The key beside the words, or under them when two buttons share the
+    /// place — the way ÷2 and ×2 carry theirs.
+    private func echoFace(
+        _ title: String, legend: String?, on: Bool, live: Bool, tint: Color
     ) -> some View {
-        let tint = DubColor.controlAccent
-        return VStack(spacing: 2) {
-            Text(" ")
-                .font(DubFont.micro)
-                .hidden()
-            Text("8")
-                .font(font)
-                .hidden()
-                .frame(width: 22)
-                .overlay {
-                    Image(systemName: symbol)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(on ? tint.opacity(working ? 1.0 : 0.55) : DubColor.textTertiary)
-                        .frame(width: 22, height: 20)
-                        .background(on ? tint.opacity(0.16) : DubColor.surface2)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .stroke(on ? tint.opacity(0.55) : DubColor.divider, lineWidth: 1))
+        let ink = on ? DubColor.surface0 : live ? DubColor.textPrimary : DubColor.textPlaceholder
+        let split = state.fxAvailable
+        let word = Text(title)
+            .font(.system(size: split ? 12 : 13, weight: .bold))
+            .tracking(0.4)
+            .foregroundStyle(ink)
+            .fixedSize()
+        return Group {
+            if split {
+                VStack(spacing: 0) {
+                    word
+                    if let legend {
+                        Text(legend)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(on ? DubColor.surface0 : DubColor.textSecondary)
+                            .opacity(mapping == nil ? 1 : 0)
+                    }
                 }
+            } else {
+                HStack(spacing: DubSpacing.xs) {
+                    word
+                    if let legend {
+                        DubKeycap(
+                            key: legend, size: .lead, fill: on ? DubColor.surface0 : nil,
+                            ink: on ? tint : live ? DubColor.textPrimary : DubColor.textSecondary)
+                            .opacity(mapping == nil ? 1 : 0)
+                    }
+                }
+            }
         }
-        // The whole two rows take the press, not the drawn 22 × 20.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(on ? tint : DubColor.surface2)
+        .clipShape(RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous)
+                .strokeBorder(on ? tint : DubColor.divider, lineWidth: 1))
         .contentShape(Rectangle())
-        .onPressDown(perform: action)
         .accessibilityAddTraits(.isButton)
-    }
-
-    /// `widest` is drawn hidden underneath the value and sets the
-    /// slot's width — measured, so the reservation follows the font
-    /// rather than a hand-typed point count.
-    private func readout(
-        _ label: String, _ value: String?, font: Font, widest: String, tint: Color? = nil,
-        live: (() -> String?)? = nil, size: CGFloat = 0,
-        labelTint: Color? = nil, labelLock: Bool = false, lockTint: Color? = nil
-    ) -> some View {
-        VStack(alignment: trailing ? .trailing : .leading, spacing: 2) {
-            readoutLabel(label, tint: labelTint, lock: labelLock, lockTint: lockTint)
-            if let live {
-                Text(widest)
-                    .font(font)
-                    .monospacedDigit()
-                    .hidden()
-                    .overlay {
-                        LayerReadout(
-                            read: live, size: size,
-                            color: tint ?? DubColor.textPrimary,
-                            placeholder: DubColor.textPlaceholder,
-                            trailing: trailing)
-                    }
-            } else {
-                staticValue(value, font: font, widest: widest, tint: tint)
-            }
-        }
-    }
-
-    private func readoutLabel(
-        _ label: String, tint: Color? = nil, lock: Bool = false, lockTint: Color? = nil
-    ) -> some View {
-        HStack(spacing: 3) {
-            Text(label)
-                .font(DubFont.micro)
-                .tracking(DubFont.capsTracking)
-                .foregroundStyle(tint ?? DubColor.textTertiary)
-            if lock {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 7))
-                    .foregroundStyle(lockTint ?? DubColor.textTertiary)
-                    .accessibilityLabel(lockTint == nil ? "Grid locked" : "Moving grid, accepted")
-            }
-        }
-    }
-
-    private func staticValue(_ value: String?, font: Font, widest: String, tint: Color?) -> some View {
-        ZStack(alignment: trailing ? .trailing : .leading) {
-            Text(widest)
-                .font(font)
-                .monospacedDigit()
-                .hidden()
-            Text(value ?? "—")
-                .font(font)
-                .monospacedDigit()
-                .foregroundStyle(
-                    value == nil ? DubColor.textPlaceholder : (tint ?? DubColor.textPrimary))
-        }
     }
 }
 

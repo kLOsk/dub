@@ -5,7 +5,7 @@
 > that grows stops being read, and an unread status page is how
 > `docs/html/` drifted ten milestones before anyone noticed.
 >
-> Last updated: 2026-12-24 (alpha.5 + main). Everything shipped up to alpha.2, and
+> Last updated: 2026-12-25 (alpha.5 + main). Everything shipped up to alpha.2, and
 > the rig rounds before it, moved to `SHIPPED.md` on 2026-11-15.
 
 ## Where the branch is
@@ -207,8 +207,8 @@ gate is local-only because GitHub CI has no macOS app job.
     it, so it looked like the same search. Picking a list (click, keyboard,
     favourite slot) now ends the search (`LibraryView.openList`).
   - *"The platter spindle brake still causes the waveform to stretch"* —
-    built 2026-12-22 (Open, item 4). *Not built:* the mirrored deck layout "is actually
-    not good" — rework to come, his words, nothing asked yet.
+    built 2026-12-22 (Open, item 4). The mirrored deck layout "is actually
+    not good" (his words) was reworked 2026-12-25 (Next up, item 3).
   To see on the rig: wind a record back before the 1 and watch the groove
   and grid scroll; let a track run out; set the 1 on one deck and check
   the meter against the lines; the BPM digits against Traktor's.
@@ -1712,10 +1712,35 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
    is PRD §6.3; what is open is F-38; what to listen for is RIG-CHECKLIST §6.
    CHANGE follows how Daniel swaps records (2026-12-25): the record's channel
    opens again when the old one is off, so the next is cued in the headphones
-   while the echo holds. Next on it: a MIDI controller for the knobs.
+   while the echo holds. Same day, on their eye: Seasick's discs were cut
+   straight at the rim and turned in uneven steps; both fixed. And on the same
+   eye: the scuffed wood and the cables are gone, the boxes stand on a black mat
+   that runs out into the app's surface, and the springs no longer show through
+   the HIT IT! plate when it is hit. Next on it: a MIDI controller for the knobs.
 
-Also waiting: the mirrored deck layout rework, and new README, manual and
-website pictures after it (they still show the old siren box).
+3. **The deck layout, reworked. Built 2026-12-25, not on the rig yet.** Daniel
+   approved it drawn (private canvas *Dub deck layout*), doubting only the
+   key-lock icon, which became a worded KEY LOCK button in the deck. No more
+   mirror: both columns read the same way round. Tempo, key and pitch moved
+   over the strips (`DeckTempoHeader`). Pads show key and name, cue pads in the
+   cue's colour, and light on a hit. Quick Scratch has its own row; the loop row
+   shows all eight lengths with a LOOP button. New default keys: `W`/`O` start
+   as well as end a loop, `E R` / `U I` halve and double it. Prep splits evenly
+   between cues and samples. PRD §9.5 has the whole of it. "usually next:" ran
+   over the MASTER chip and is replaced by a track from the Matching crate,
+   beside the artist (`MatchSuggestion`); `DubLibrary.played_into` has no caller
+   in the app any more. The crate looks through the imported libraries too now,
+   not only what Dub has played before (on Daniel's library 2 289 tracks instead
+   of 385); the scan is off the main thread but holds the library for its two
+   reads, 55 ms there, so on a 30 000-track library measure it first. A quick
+   slot now lights and unfolds its playlist in the sidebar. (It did
+   not in Daniel's app at first: Apple Music is read again at launch and every
+   playlist gets a new id, which the slots kept no track of; they do now, and so
+   does the playlist on screen.) KEY LOCK stays in
+   the top row: over the output meters there is no room for it and STEADY.
+
+Also waiting: new README, manual and website pictures (they still show the old
+deck layout and siren box).
 
 ## Next milestone
 

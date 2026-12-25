@@ -1025,11 +1025,16 @@ struct LibraryView: View {
     /// annotation" gate.
     @State private var sessionFromTitles: [String: String] = [:]
 
-    /// M11d-history — reveal staged across an async listing refresh.
-    /// Set when the deck-header hint targets a track that isn't in
-    /// the current listing (crate open, search active); consumed —
+    /// A song to select once the Matching crate is listed; consumed —
     /// and always cleared — by the next `refreshTracks` completion.
     @State private var pendingRevealTrackId: String? = nil
+
+    /// The tree row to bring into view, once.
+    @State private var sidebarScrollTarget: SidebarScroll? = nil
+    private struct SidebarScroll: Equatable {
+        let row: LibrarySource
+        let centred: Bool
+    }
 
     /// M11d-next — id of the crate currently in inline-rename mode
     /// (its sidebar row shows a `TextField` instead of a label), or
@@ -1211,8 +1216,6 @@ struct LibraryView: View {
     /// How many matching tracks a search of the list on screen asks the
     /// library for: every one, in practice.
     private static let searchMatchLimit: UInt32 = 200_000
-    /// How far the Matching crate looks: every track, in practice.
-    private static let matchingScanLimit: UInt32 = 200_000
 
     var body: some View {
         // The sidebar's width is the split's own state, not this
@@ -1259,6 +1262,7 @@ struct LibraryView: View {
             guard visibleColumns.compactMap(\.extraId) != orderedExtraColumnIds else { return }
             applyExtraColumns(preserveSelection: true)
         }
+        .onChange(of: libraryModel.importedCrateMoves, perform: followImportedCrates)
         .onChange(of: selectedSource) { newSource in
             // Each list keeps the sort and filters the DJ left it with,
             // until Dub quits: coming back to a playlist sorted by BPM
@@ -1369,7 +1373,7 @@ struct LibraryView: View {
         }
         .onChange(of: libraryModel.revealTrackRequest) { request in
             guard let request else { return }
-            revealTrack(request.trackId)
+            revealMatch(request.trackId)
         }
         .onChange(of: libraryModel.searchFocusRequest) { _ in
             searchFocused = true
@@ -1514,6 +1518,61 @@ struct LibraryView: View {
     }
 
     private var sidebarTree: some View {
+        ScrollViewReader { proxy in
+            sidebarRows
+                .onChange(of: sidebarScrollTarget) { target in
+                    guard let target else { return }
+                    sidebarScrollTarget = nil
+                    // A folder opened for it has its rows a turn later.
+                    DispatchQueue.main.async {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            proxy.scrollTo(target.row, anchor: target.centred ? .center : nil)
+                        }
+                    }
+                }
+        }
+    }
+
+    /// The row of the tree that stands for the list on screen: its own, or
+    /// for a quick slot the playlist pinned there (Daniel, 2026-12-25).
+    private var sidebarSelection: LibrarySource {
+        guard case .favoriteSlot(let index) = selectedSource,
+              let slot = libraryModel.favoriteSlots.first(where: { $0.slotIndex == index }),
+              let id = slot.resolvedId
+        else { return selectedSource }
+        return slot.kind == "dub_crate" ? .dubCrate(id: id) : .importedCrate(id: id)
+    }
+
+    /// Unfold whatever hides the row of the list on screen, and bring the
+    /// row into view: from outside the tree to its middle, so the folder
+    /// it is in shows too; by the sidebar keys no further than needed.
+    private func showInSidebar(centred: Bool) {
+        let row = sidebarSelection
+        fold { f in
+            if case .importedCrate(let id) = row,
+               let group = libraryModel.importedSources.first(where: { $0.crates.contains { $0.id == id } })
+            {
+                f.open(to: id, in: group.crates, kind: group.kind)
+            } else {
+                f.openSection(row.group)
+            }
+        }
+        sidebarScrollTarget = SidebarScroll(row: row, centred: centred)
+    }
+
+    /// The imported playlist on screen has a new id: the same list under
+    /// it, sorted and filtered as it was.
+    private func followImportedCrates(_ moves: [Int64: Int64]) {
+        for (old, new) in moves {
+            sourceViews[.importedCrate(id: new)] = sourceViews.removeValue(forKey: .importedCrate(id: old))
+        }
+        guard case .importedCrate(let id) = selectedSource, let new = moves[id] else { return }
+        sourceViews[.importedCrate(id: new)] = SourceViewChoice(
+            sortColumn: activeSortColumn, ascending: sortAscending, filter: filterState)
+        selectedSource = .importedCrate(id: new)
+    }
+
+    private var sidebarRows: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 section(
@@ -1545,6 +1604,7 @@ struct LibraryView: View {
             ForEach(entries) { entry in
                 sidebarRow(entry)
                     .contextMenu { if entry == .allTracks { importMenuItems } }
+                    .id(entry)
             }
         }
     }
@@ -1619,14 +1679,14 @@ struct LibraryView: View {
                 .padding(.vertical, DubSpacing.xs)
         } else {
             ForEach(libraryModel.crates, id: \.id) { crate in
-                crateRow(crate)
+                crateRow(crate).id(LibrarySource.dubCrate(id: crate.id))
             }
         }
     }
 
     private func crateRow(_ crate: LibraryCrate) -> some View {
         let source = LibrarySource.dubCrate(id: crate.id)
-        let isSelected = selectedSource == source
+        let isSelected = sidebarSelection == source
         let isDropTarget = crateDropTargetId == crate.id
         let isRenaming = renamingCrateId == crate.id
         return HStack(spacing: DubSpacing.sm) {
@@ -1662,7 +1722,7 @@ struct LibraryView: View {
         .padding(.horizontal, DubSpacing.lg)
         .padding(.vertical, LibraryRowLayout.sidebarRowPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? DubColor.surface2 : Color.clear)
+        .background(isSelected ? DubColor.surface3 : Color.clear)
         .overlay {
             if isDropTarget {
                 RoundedRectangle(cornerRadius: 4)
@@ -1720,12 +1780,13 @@ struct LibraryView: View {
             sectionHeading("Imported Sources")
             if !folding.isSectionFolded("Imported Sources") {
                 ForEach(libraryModel.importedSources) { group in
-                    importedSourceRow(group)
+                    importedSourceRow(group).id(LibrarySource.importedSource(kind: group.kind))
                     if !folding.isSourceFolded(group.kind) {
                         ForEach(
                             folding.visibleNodes(group.crates, kind: group.kind), id: \.crate.id
                         ) { node in
                             importedCrateRow(node, kind: group.kind)
+                                .id(LibrarySource.importedCrate(id: node.crate.id))
                         }
                     }
                 }
@@ -1747,7 +1808,7 @@ struct LibraryView: View {
             arrowHelp: isCollapsed ? "Show playlists" : "Hide playlists",
             foldKey: SidebarFolding.sourceKey(group.kind),
             leading: DubSpacing.lg,
-            isSelected: selectedSource == source,
+            isSelected: sidebarSelection == source,
             textSize: CGFloat(libraryTextSize),
             onPick: { select(source) },
             onFold: { fold { $0.toggleSource(group.kind) } })
@@ -1767,7 +1828,7 @@ struct LibraryView: View {
                 // leaves the sidebar. Preferences ▸ Library brings it back.
                 Button {
                     let showsIt = selectedSource == source
-                        || group.crates.contains { selectedSource == .importedCrate(id: $0.id) }
+                        || group.crates.contains { sidebarSelection == .importedCrate(id: $0.id) }
                     if showsIt { select(.allTracks) }
                     model.setHiddenInSidebar(group.kind, hidden: true)
                 } label: {
@@ -1794,7 +1855,7 @@ struct LibraryView: View {
             arrowHelp: node.isOpen ? "Fold \(crate.name)" : "Show what's in \(crate.name)",
             foldKey: SidebarFolding.folderKey(kind, path: node.path),
             leading: DubSpacing.lg + CGFloat(node.depth + 1) * DubSpacing.md,
-            isSelected: selectedSource == source,
+            isSelected: sidebarSelection == source,
             textSize: CGFloat(libraryTextSize),
             // v8 — drag an imported playlist onto a favourites slot.
             dragPayload: "importedcrate:\(crate.id)",
@@ -1828,7 +1889,7 @@ struct LibraryView: View {
             count: counts ? "\(libraryModel.libraryTrackCount)" : nil,
             countHelp: counts ? "Total tracks in library" : nil,
             leading: DubSpacing.lg,
-            isSelected: entry == selectedSource && entry.isAvailable,
+            isSelected: entry == sidebarSelection && entry.isAvailable,
             isAvailable: entry.isAvailable,
             textSize: CGFloat(libraryTextSize),
             onPick: {
@@ -2007,7 +2068,10 @@ struct LibraryView: View {
         // on the last re-scan) renders dimmed.
         let stale = slot != nil && slot?.resolvedId == nil
         Button {
-            if slot != nil { openList(.favoriteSlot(slot: index)) }
+            if slot != nil {
+                openList(.favoriteSlot(slot: index))
+                showInSidebar(centred: true)
+            }
         } label: {
             HStack(spacing: DubSpacing.xs) {
                 Image(systemName: slot == nil ? "plus" : "star.fill")
@@ -3602,16 +3666,6 @@ struct LibraryView: View {
         return "Source volume is offline — plug it back in or use Relocate."
     }
 
-    /// M11d-history — reveal-in-browser for the deck header's
-    /// "↝ usually" hint. If the track is in the current listing,
-    /// select + scroll directly. Otherwise stage it as a pending
-    /// reveal and fall back to All Tracks with the search cleared —
-    /// unlike `navigateToSibling`, auto-clearing is the *point*
-    /// here: the click is an explicit "take me to this track", not
-    /// an in-list affordance. The source/search mutation triggers
-    /// the normal refresh path, whose completion consumes the
-    /// pending id (and silently drops it when the track no longer
-    /// exists in the library).
     /// Ask, then take the missing tracks out of the library
     /// (`RemoveMissingQuestion`).
     private func confirmRemoveMissing(_ ids: [String]) {
@@ -3642,20 +3696,19 @@ struct LibraryView: View {
         }
     }
 
-    private func revealTrack(_ trackId: String) {
-        if sortedTrackIds.contains(trackId) {
+    /// The song a deck suggests, in the Matching crate it came from: it
+    /// selected, the rest of what fits around it. The crate may still have
+    /// to be listed, so the selection waits for that.
+    private func revealMatch(_ trackId: String) {
+        if selectedSource == .matching, searchText.isEmpty, sortedTrackIds.contains(trackId) {
             completeReveal(trackId)
             return
         }
         pendingRevealTrackId = trackId
-        if !searchText.isEmpty {
-            searchText = ""
-        }
-        if selectedSource != .allTracks {
-            selectedSource = .allTracks
-        } else {
-            refreshTracks()
-        }
+        let listsAnyway = selectedSource != .matching || !searchText.isEmpty
+        openList(.matching)
+        showInSidebar(centred: true)
+        if !listsAnyway { refreshTracks() }
     }
 
     /// Select one revealed track and scroll it into view. The scroll
@@ -3758,7 +3811,7 @@ struct LibraryView: View {
         let stops = sidebarStops
         let ids = stops.map(\.source)
         guard let target = Self.browseTarget(
-            from: ids.contains(selectedSource) ? selectedSource : nil, in: ids, next: next)
+            from: ids.contains(sidebarSelection) ? sidebarSelection : nil, in: ids, next: next)
         else { return }
         selectSidebar(target)
     }
@@ -3767,7 +3820,7 @@ struct LibraryView: View {
     /// source's) playlists; close folds it, and on a playlist or a folder
     /// already closed moves up to the folder that holds it.
     private func foldSidebar(open: Bool) {
-        guard let stop = sidebarStops.first(where: { $0.source == selectedSource }) else { return }
+        guard let stop = sidebarStops.first(where: { $0.source == sidebarSelection }) else { return }
         if let kind = stop.foldsSource {
             if folding.isSourceFolded(kind) == open { fold { $0.toggleSource(kind) } }
             return
@@ -3792,6 +3845,7 @@ struct LibraryView: View {
         searchFocused = false
         NSApp.keyWindow?.makeFirstResponder(nil)
         openList(source)
+        showInSidebar(centred: false)
     }
 
     /// The row a browse lands on — pure, so it is tested without a view.
@@ -4181,6 +4235,7 @@ struct LibraryView: View {
         let reachabilityBefore = libraryModel.volumeReachability
         let matchReference = libraryModel.matchReference
         let matchWindow = libraryModel.matchWindow
+        let matchSources = libraryModel.importedSources.map(\.kind)
 
         isLoading = true
         let clickedAt = ProcessInfo.processInfo.systemUptime
@@ -4240,12 +4295,12 @@ struct LibraryView: View {
                         fetched = try library.favoriteSlotTracks(slot: slot)
                     case .matching:
                         // The whole library, not the browser's page: a
-                        // match can be anywhere in a 30 000-track
-                        // collection. Off the main thread, and only when
-                        // the playing track changes.
+                        // match can be anywhere in 30 000 tracks. Off the
+                        // main thread, and only when the playing track
+                        // changes.
                         if let matchReference {
                             fetched = TrackMatching.matches(
-                                try library.listTracks(limit: Self.matchingScanLimit, offset: 0),
+                                try TrackMatching.pool(in: library, sources: matchSources),
                                 against: matchReference, window: matchWindow)
                         } else {
                             fetched = []
@@ -4691,7 +4746,7 @@ private struct SidebarNodeRow: View, Equatable {
         .padding(.trailing, DubSpacing.lg)
         .padding(.vertical, LibraryRowLayout.sidebarRowPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? DubColor.surface2 : Color.clear)
+        .background(isSelected ? DubColor.surface3 : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture(perform: onPick)
     }

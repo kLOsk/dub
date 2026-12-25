@@ -267,7 +267,7 @@ struct PerformanceView: View {
 
     // MARK: - Deck header derivation
 
-    private func headerState(side: DeckSide) -> DeckHeaderState {
+    func headerState(side: DeckSide) -> DeckHeaderState {
         let enabled: Bool
         switch side {
         case .a: enabled = deckAEnabled
@@ -343,7 +343,7 @@ struct PerformanceView: View {
             side: side,
             header: DeckColumnHeader(
                 headerState(side: side),
-                showsHistoryHint: model.historyHintEnabled,
+                suggestion: model.matchSuggestion(for: side)?.label,
                 scratch: deck.quickScratch.map { scratch in
                     ScratchBadge(
                         parkedTitle: scratch.parkedTitle,
@@ -358,11 +358,19 @@ struct PerformanceView: View {
                         })
                 }),
             cues: (0..<DeckState.hotCueCount).map {
-                CueSlotState(index: $0, mark: deck.hotCues[$0])
+                CueSlotState(
+                    index: $0, mark: deck.hotCues[$0],
+                    legend: DubKeymap.legend(for: .deckCue(side, $0)))
             },
             cuesFrom: deck.hotCuesFrom,
+            cueHit: deck.cueHit,
             activeLoopBeats: deck.activeLoopBeats,
+            loopBeats: deck.loopBeats,
             loopEngaged: deck.loopActive,
+            loopLegends: LoopEngine.Legends(
+                toggle: DubKeymap.legend(for: .loopToggle(side)),
+                half: DubKeymap.legend(for: .loopScale(side, double: false)),
+                double: DubKeymap.legend(for: .loopScale(side, double: true))),
             echoEnabled: model.echoOutEnabled,
             echoEngaged: deck.echoDivision != nil,
             echoHeld: deck.echoHeld,
@@ -382,6 +390,7 @@ struct PerformanceView: View {
                     fault: slot.flatMap { model.sampleFaults[$0] })
             },
             fxAvailable: model.dubFxAvailable,
+            keyLockLegend: DubKeymap.legend(for: .keyLock(side)),
             echoLegend: DubKeymap.legend(for: .echoOut(side)),
             echoHoldLegend: DubKeymap.legend(for: .echoHold(side)))
     }
@@ -423,6 +432,7 @@ struct PerformanceView: View {
             onLoop: { beats in model.handleLoopBeats(side, beats: beats) },
             onScaleLoop: { double in model.scaleLoop(side, double: double) },
             onExitLoop: { model.exitLoop(side) },
+            onToggleLoop: { model.toggleLoop(side) },
             onEchoToggle: { model.toggleEchoOut(side) },
             onEchoHold: { model.toggleEchoHold(side) },
             onTapTempo: { model.tapBpm(side) },
@@ -433,7 +443,7 @@ struct PerformanceView: View {
             onSetGridFollow: { follow in
                 model.setLoadedDeckGridFollow(side: side, follow: follow)
             },
-            onHistoryHint: { model.revealHistoryHint(side: side) },
+            onSuggestion: { model.revealMatchSuggestion() },
             onScaleTempo: { factor in model.scaleThruTempo(side, by: factor) },
             onResetTempo: { model.resetThruTempo(side) },
             onScratch: { pad in model.toggleQuickScratch(side, pad: pad) },
@@ -759,11 +769,12 @@ struct PerformanceView: View {
     private var prepRackState: PrepRackState {
         PrepRackState(
             cues: (0..<DeckState.hotCueCount).map {
-                CueSlotState(index: $0, mark: model.deckA.hotCues[$0])
+                CueSlotState(
+                    index: $0, mark: model.deckA.hotCues[$0],
+                    legend: DubKeymap.legend(for: .deckCue(.a, $0)))
             },
             cuesFrom: model.deckA.hotCuesFrom,
-            activeLoopBeats: model.deckA.activeLoopBeats,
-            loopEngaged: model.deckA.loopActive,
+            cueHit: model.deckA.cueHit,
             samples: sampleShelfState(output: nil),
             hasTrack: model.deckA.hasTrack,
             isPlaying: model.deckA.isPlaying)
@@ -780,9 +791,6 @@ struct PerformanceView: View {
                     .a, index: index,
                     name: model.deckA.hotCues[index]?.name, color: token)
             },
-            onLoop: { beats in model.handleLoopBeats(.a, beats: beats) },
-            onScaleLoop: { double in model.scaleLoop(.a, double: double) },
-            onExitLoop: { model.exitLoop(.a) },
             samples: sampleShelfCallbacks)
     }
 
@@ -1388,6 +1396,14 @@ enum DeckDoubleDrag {
 
     static func provider(for side: DeckSide) -> NSItemProvider {
         NSItemProvider(object: "\(prefix)\(side == .a ? "a" : "b")" as NSString)
+    }
+
+    /// What the drag carries under the pointer: the library's chip,
+    /// ♪ Artist — Title, so a double looks like the load it is. With the
+    /// drag on a clear layer there was nothing to picture, and the
+    /// pointer's + went alone (Daniel, 2026-11-26).
+    static func chip(artist: String?, title: String?) -> Image {
+        Image(nsImage: LibraryDragChip.image(artist: artist, title: title ?? "—"))
     }
 
     /// The dragged deck, if `text` is the sentinel; `nil` for any other

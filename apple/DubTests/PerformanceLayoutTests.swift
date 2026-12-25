@@ -183,72 +183,118 @@ final class PerformanceLayoutTests: XCTestCase {
             "the tab ends at \(tabFoot), the overview starts at \(String(describing: found.top))")
     }
 
-    /// The column's floor has to hold the trigger row — the scratch
-    /// pads, the loop at its narrowest and the echo — because the three
-    /// never wrap. If any floor grows or the column's shrinks, the ×2
-    /// stepper clips — which the pad column did for a whole milestone,
-    /// rendering labels as "UE" and "OOP".
-    func test_deckColumn_floorHoldsTheTriggerRow() {
-        // The column's own padding at its widest: the signal tab's
-        // inset on the outer edge, `md` on the inner.
+    /// The column at its floor holds every row side by side: the loop with
+    /// all eight lengths, and the switches with everything on at once — DUB
+    /// FX, a grid that moves, the master chip and a key on KEY LOCK. None of
+    /// them wraps, so a row too wide runs over its neighbour.
+    func test_deckColumn_floorHoldsItsRows() {
         let padding = DubLayout.deckSignalTabWidth + DubSpacing.sm + DubSpacing.md
+        let inner = DubLayout.performanceDeckColumnMinWidth - padding
+        let pad = (inner - DubSpacing.sm * 3) / 4
         XCTAssertGreaterThanOrEqual(
-            DubLayout.performanceDeckColumnMinWidth - padding,
-            DubLayout.deckColumnScratchRowMinWidth + DubSpacing.md
-                + LoopEngine.minWidth + DubSpacing.md + DubLayout.deckColumnEchoWidth,
-            "the column floor no longer fits scratch · loop · echo on one row")
+            inner - pad - DubSpacing.sm, LoopEngine.minWidth,
+            "the loop row runs into ECHO OUT at the column's floor")
+
+        var state = Self.columnFixture
+        state.fxAvailable = true
+        state.keyLockLegend = "K"
+        state.header.gridMoves = true
+        state.header.keyLockOn = true
+        // A fixed-width frame hides an overflow from `fittingSize`, so ask
+        // the column for the width it would like at least.
+        let host = NSHostingView(
+            rootView: DeckColumn(
+                state: state,
+                callbacks: DeckColumnCallbacks(onToggleKeyLock: {}, onToggleSteady: {})
+            ) { Color.clear.frame(height: DubLayout.deckColumnOverviewHeight) })
+        host.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(
+            host.fittingSize.width, DubLayout.performanceDeckColumnMinWidth + 0.5)
     }
 
-    /// The readouts are read while beatmatching, so a digit arriving
-    /// in one slot must not move its neighbours. Every value the row
-    /// can print — the dashes of an empty deck, a two-digit BPM, a
-    /// pitch that gained a sign and a digit, a scratch's runaway rate
-    /// — has to lay out at exactly the same width.
-    func test_readouts_holdTheirWidth_acrossEveryValue() {
-        func width(bpm: Double?, key: String?, pitch: Double?, trailing: Bool) -> CGFloat {
-            let state = DeckHeaderState(
-                isLive: true, source: .file,
-                trackTitle: nil, trackArtist: nil,
-                bpm: bpm, pitchPercent: pitch,
-                key: key, formatChip: nil, timeRow: nil,
-                isMaster: false, isPlaying: pitch != nil,
-                isPanicPlay: false, useTimecodeToggle: false,
-                gridLocked: false, gridDriftQuality: nil)
-            let host = NSHostingView(
-                rootView: DeckReadouts(header: DeckColumnHeader(state), trailing: trailing))
-            host.layoutSubtreeIfNeeded()
-            return host.fittingSize.width
+    /// Switching a deck to THRU, loading it or emptying it must not move
+    /// the library: the column is one height whatever is on it.
+    func test_deckColumn_isOneHeight() {
+        func height(_ change: (inout DeckColumnState) -> Void) -> CGFloat {
+            var state = Self.columnFixture
+            change(&state)
+            return fittingSize(
+                DeckColumn(state: state) {
+                    Color.clear.frame(height: DubLayout.deckColumnOverviewHeight)
+                },
+                width: columnWidthAt1440).height
         }
-        let cases: [(Double?, String?, Double?)] = [
-            (92.5, "7A", 0.4),
-            (133.0, "12B", -12.3),
-            (176.0, "1A", 8.0),
-            (261.0, "6A", -250.7),
-        ]
-        // Both decks: A hangs the slots from the right, B from the left.
-        for trailing in [false, true] {
-            let empty = width(bpm: nil, key: nil, pitch: nil, trailing: trailing)
-            for (bpm, key, pitch) in cases {
-                XCTAssertEqual(
-                    width(bpm: bpm, key: key, pitch: pitch, trailing: trailing), empty,
-                    accuracy: 0.5,
-                    "\(String(describing: bpm)) · \(String(describing: key)) · "
-                        + "\(String(describing: pitch)) trailing=\(trailing)")
+        let loaded = height { _ in }
+        XCTAssertEqual(loaded, 436, accuracy: 0.5)
+        XCTAssertEqual(height { $0.isThru = true; $0.hasTrack = false }, loaded, accuracy: 0.5)
+        XCTAssertEqual(height { $0.echoEnabled = false }, loaded, accuracy: 0.5)
+        XCTAssertEqual(
+            height {
+                $0.hasTrack = false
+                $0.header.trackTitle = nil
+                $0.header.trackArtist = nil
+                $0.cues = (0..<8).map { CueSlotState(index: $0) }
+            }, loaded, accuracy: 0.5)
+    }
+
+    /// The tempo is read while beatmatching, so no digit arriving may move
+    /// its neighbours, and all of it has to fit the narrowest strip. The
+    /// slots reserve their widest value, so the width asked for is the same
+    /// for every one — and it is measured here against the strip's floor.
+    func test_tempoHeader_fitsTheStrip() {
+        for (size, strip, edge) in [
+            (DeckTempoHeader.bpmSize, DeckTempoHeader.narrow, DubSpacing.sm),
+            (DeckTempoHeader.narrowBpmSize, DubLayout.performanceWaveformMinWidth, DubSpacing.xs),
+        ] {
+            func width(_ text: String, _ size: CGFloat) -> CGFloat {
+                (text as NSString).size(withAttributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: size, weight: .semibold)
+                ]).width
             }
+            XCTAssertLessThanOrEqual(
+                width("888.8", size) + DubSpacing.xs + 14, strip, "BPM and its padlock on \(strip) pt")
+            XCTAssertLessThanOrEqual(
+                width("12B", 13) + width("-888.8", 13) + edge * 2, strip, "key and pitch on \(strip) pt")
         }
     }
 
-    /// A row of loop controls as tall as the echo beside it — the pair
-    /// has to read as one row, which is the point of the shared token.
-    /// `NSHostingView` sizes the row itself, so this holds the drawn
-    /// height and not just the parameter.
-    func test_loopRow_standsAsTallAsTheEcho() {
-        let size = fittingSize(
-            LoopEngine(
-                activeBeats: 2, engaged: true, hasTrack: true,
-                onLoop: { _ in }, onScale: { _ in }, onExit: {}),
-            width: 400)
-        XCTAssertEqual(size.height, DubLayout.deckColumnEchoHeight, accuracy: 0.5)
+    /// The header stands clear of the play line, a quarter down the strip.
+    func test_tempoHeader_coversOnlyWhatHasPlayed() {
+        XCTAssertLessThan(DubLayout.deckTempoHeight, 436 * 0.25 - 40)
+    }
+
+    // MARK: - Names on pads
+
+    /// A name takes the largest size that holds it: one line, then two, and
+    /// a word is never broken.
+    func test_padNames_fitTheirPad() {
+        func fit(_ text: String, _ width: CGFloat) -> (size: CGFloat, lines: Int) {
+            PadNameFit.fit(text, width: width, oneLine: 14, twoLines: 13)
+        }
+        XCTAssertTrue(fit("Drop", 100) == (14, 1))
+        XCTAssertTrue(fit("Second drop", 60) == (13, 2), "\(fit("Second drop", 60))")
+        let word = fit("Breakdown", 64)
+        XCTAssertEqual(word.lines, 1, "one word stays on one line")
+        XCTAssertLessThan(word.size, 14)
+        XCTAssertTrue(
+            fit("A name nobody can print on a pad", 50) == (PadNameFit.smallest, 2),
+            "cut, at the smallest size")
+        XCTAssertTrue(
+            fit("Reload", 30) == (PadNameFit.smallest, 1), "a word too wide is cut, not broken")
+        XCTAssertTrue(fit("Drop", 0) == (PadNameFit.smallest, 1), "no room at all is not a crash")
+    }
+
+    // MARK: - The loop
+
+    /// ÷2 and ×2 walk the eight lengths and stop at both ends.
+    func test_loopLengths_stepAndStop() {
+        XCTAssertEqual(LoopEngine.step(4, double: true), 8)
+        XCTAssertEqual(LoopEngine.step(4, double: false), 2)
+        XCTAssertEqual(LoopEngine.step(1, double: false), 0.5)
+        XCTAssertNil(LoopEngine.step(16, double: true))
+        XCTAssertNil(LoopEngine.step(0.125, double: false))
+        XCTAssertEqual(LoopEngine.sizes, LoopEngine.sizes.sorted())
+        XCTAssertTrue(LoopEngine.sizes.contains(DeckState().loopBeats), "LOOP starts a length the row shows")
     }
 
     // MARK: - The global rack bar
@@ -384,16 +430,14 @@ final class PerformanceLayoutTests: XCTestCase {
             "the floor is over-reserved — give the height back to the strip")
     }
 
-    /// The three sections have to fit side by side at the narrowest
+    /// The two halves have to fit side by side at the narrowest
     /// supported window, or the surface starts scrolling sideways.
     func test_prepRackFitsTheNarrowestWindow() {
         let size = fittingSize(
             PrepRack(state: PrepRackState(hasTrack: true)),
             width: DubLayout.mainWindowMinWidth - DubSpacing.lg * 2)
-        // Two sections, one gap: Prep dropped the reserved loop
-        // gutter and the cue bank took the width.
         XCTAssertLessThanOrEqual(
-            DubLayout.prepCueColumn + DubLayout.prepSampleShelfMin + DubSpacing.xl,
+            DubLayout.prepRackHalfMin * 2 + DubSpacing.xl,
             DubLayout.mainWindowMinWidth - DubSpacing.lg * 2,
             "cue + shelf no longer fit at 960")
         XCTAssertGreaterThan(size.width, 0)
@@ -504,22 +548,5 @@ final class PerformanceLayoutTests: XCTestCase {
             fixed + DubLayout.performanceWaveformMinWidth, pane + 0.5,
             "deck pane cannot fit its fixed columns plus a minimum "
                 + "waveform at the smallest supported window")
-    }
-
-    /// The loop row never slides under a press (Daniel, 2026-11-16): idle
-    /// it shows 1 · 2 · 4 · 8 (start 3), and engaging any of those keeps
-    /// it there. A resize past an end moves it the least that shows the
-    /// loop, and never past the ladder's ends.
-    func testTheLoopRowStaysPutUnderAPress() {
-        let sizes = LoopEngine.sizes
-        for beats in [1.0, 2, 4, 8] {
-            let idx = try! XCTUnwrap(sizes.firstIndex(of: beats))
-            XCTAssertEqual(LoopEngine.window(base: 3, showing: idx), 3, "pressing \(beats)")
-        }
-        // ×2 from 8 → 16: one step right. ÷2 from 1 → 1/2: one step left.
-        XCTAssertEqual(LoopEngine.window(base: 3, showing: sizes.firstIndex(of: 16)!), 4)
-        XCTAssertEqual(LoopEngine.window(base: 3, showing: sizes.firstIndex(of: 0.5)!), 2)
-        XCTAssertEqual(LoopEngine.window(base: 0, showing: 0), 0)
-        XCTAssertEqual(LoopEngine.window(base: 9, showing: 7), sizes.count - LoopEngine.windowSize)
     }
 }

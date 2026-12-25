@@ -1,14 +1,17 @@
 ---
 title: "The deck"
-description: "Everything on a deck column in Performance: the readouts, the strip, the beat grid, hot cues, loops, echo out and what to do when the needle skips."
+description: "Everything on a deck in Performance: the tempo over the strip, the strip, the beat grid, hot cues, loops, echo out and what to do when the needle skips."
 icon: "compact-disc"
 ---
 
 ![The Performance surface: two deck columns either side of the playing strips](/images/performance.png)
 
-Each deck has a column beside its waveform strip. Top to bottom: the source
-switch, the title and readouts, the track overview, the hot cues, then one row
-of **SCRATCH**, **LOOP** and **ECHO**.
+Each deck has a column beside its waveform strip, and both are laid out the
+same way round. Top to bottom: the source switch, the title and artist, the
+track overview, the **HOT CUES**, **QUICK SCRATCH**, then one row with **LOOP**
+and **ECHO OUT**. The track's tempo, key and pitch stand over its strip.
+
+Every pad prints the key that fires it. An empty pad has a dashed outline.
 
 The source switch (**INT · TC · THRU**), calibration and the **SIGNAL** panel
 are covered in [Your first set](/first-set#the-source-switch-int-tc-thru).
@@ -19,18 +22,23 @@ hand deck B. See [Dub's own keys](/map-mode#dubs-own-keys). To move one, click
 **MAP** in the status strip, click a control, then press the key you want.
 </Note>
 
-## The readouts
+## Tempo, key and pitch
 
-- **MASTER** sits in the deck's top corner. It marks the deck the siren and
-  samples land on, and the one Space-load avoids.
-- **BPM** is the tempo the record is playing at right now: the track's tempo
-  scaled by your pitch. Ride the pitch until the two BPMs agree.
-- **KEY** is the track's key in Camelot.
-- **PITCH** follows the platter, in percent.
-- The **note** beside the key is key lock. Lit, the key holds while the
-  platter moves the tempo; unlit, pitch rides the platter like a record. It
-  is dim while there's nothing to hold (at +0.0 % or inside a loop) and
-  bright once it's working.
+The numbers over the two strips sit side by side, so you can compare them
+without looking away from the waveforms.
+
+- The big number is the **BPM** the record is playing at right now: the
+  track's tempo scaled by your pitch. Ride the pitch until the two agree.
+- Under it on the left is the track's **key** in Camelot.
+- Under it on the right is the **pitch**. It follows the platter, in percent.
+
+## The switches
+
+- **KEY LOCK**, on, holds the key while the platter moves the tempo. Off,
+  pitch rides the platter like a record. The button is outlined while there's
+  nothing to hold (at +0.0 % or inside a loop) and filled once it's working.
+- **MASTER** marks the deck the siren and samples land on, and the one
+  Space-load avoids.
 
 Elapsed and remaining time sit above the overview. What has played is dark and
 what is left is lit, so you see how far the track has run. Click the overview
@@ -61,7 +69,7 @@ band, the marker is read against the band's own beats.
 
 ## Beat grid and set the 1
 
-The **BPM** readout is a tap pad, in Performance as in [Prep](/prep):
+The **BPM** is a tap pad, in Performance as in [Prep](/prep):
 
 - **1–2 taps** on the downbeat set the 1; the tempo stays.
   - **While the track plays**, tap along on the 1. Your tap says which beat
@@ -71,15 +79,15 @@ The **BPM** readout is a tap pad, in Performance as in [Prep](/prep):
   - **On a stopped deck**, park the playhead on the kick you want and tap.
     The line goes exactly there, on that kick's leading edge.
 - **3 or more taps** on the beat re-take the tempo, with the first tap as
-  the 1. While you tap, the label counts them: **BPM (3)**. Use it when a
-  track reads at the wrong tempo. Your taps are a hint: they tell Dub
+  the 1. While you tap, a small number beside the BPM counts them. Use it when
+  a track reads at the wrong tempo. Your taps are a hint: they tell Dub
   roughly how fast the track is and roughly where the beats fall, and Dub
   finds the track's own tempo near that and puts the lines on its beats.
   You don't have to tap accurately. A track with no steady tempo of its
   own, such as a live band, keeps the tempo you tapped.
 
 Right-click it for **2×**, **½**, **Reset to auto** and **Lock grid**. A locked
-grid shows a padlock by **BPM** and takes no taps until you unlock it. Every
+grid shows a padlock by the BPM and takes no taps until you unlock it. Every
 fix is saved with the track.
 
 A track that reads at half or double its tempo is counted in the wrong
@@ -90,13 +98,13 @@ To tap from the keyboard, map a key to the BPM in [map mode](/map-mode).
 
 <Note>
 **Alpha.** With **Following beat grid** on in **Preferences ▸ Alpha**, a
-track played by a band gets its lines where the band keeps the beat. The
-readout then says **BPM · FOLLOW** and moves as the track plays.
+track played by a band gets its lines where the band keeps the beat. Its BPM
+is then blue and moves as the track plays.
 
 Such a track is hard to mix: a record matched to it is matched for a few
-bars. Its deck has a **metronome** switch beside the BPM. Turn it on and the
+bars. Its deck has a **STEADY** button beside **KEY LOCK**. Turn it on and the
 track holds one tempo, the one the band plays around, for as long as it is
-on; the readout says **BPM · STEADY**. Bring the next record in against
+on. Bring the next record in against
 it, then turn it off and the band plays as it played. The pitch does not
 change. A new track starts with it off.
 </Note>
@@ -115,14 +123,20 @@ A THRU deck has no track, so its BPM is the record's tempo, heard live. The
   **×1.5 — drum & bass read at two-thirds** and **×⅔**.
   **Back to the heard tempo** undoes it.
 
+Under the BPM it says where the number is from: **BPM** as heard, **TAP** for
+yours, or the factor you picked, such as **×1.5**.
+
 Either holds until the needle comes up.
 
 ## Hot cues
 
-Eight per deck, saved with the track. The **HOTCUE** heading counts them:
-**3 OF 8**. A track you haven't touched in Dub shows the hot cues it has in
-Serato, rekordbox or Traktor, and the heading says whose: **FROM TRAKTOR · 3
-OF 8**. Change any of them and the set becomes yours (see
+Eight per deck, saved with the track. A pad shows its key in the cue's colour
+and the cue's name, or its time if you haven't named it. A cue you hit lights
+its pad.
+
+A track you haven't touched in Dub shows the hot cues it has in
+Serato, rekordbox or Traktor, and the **HOT CUES** heading says whose: **FROM
+TRAKTOR**. Change any of them and the set becomes yours (see
 [A track in more than one app](/library/import#a-track-in-more-than-one-app)).
 
 | Do this | On |
@@ -147,12 +161,14 @@ Mapped hot-cue keys fire on the master deck. Hold **⇧** with the key to clear.
 Loops grab the beats you just heard: press **4** and the last four beats
 repeat, the playhead jumping back into them. They need the track's beat grid.
 
-- Lengths run from **1/8** to **16** beats, four on screen at a time. At rest
-  you see **1 · 2 · 4 · 8**; **‹** and **›** show shorter or longer lengths.
-- While a loop runs, those buttons become **÷2** and **×2**. They halve or
-  double the running loop and keep its start.
-- Press the lit length again to leave the loop. Playback carries on from
-  there.
+- **LOOP** starts a loop of the outlined length and, pressed again, leaves it.
+  Playback carries on from there.
+- The eight lengths run from **1/8** to **16** beats. Press one to loop that
+  many beats at once; press the lit one to leave.
+- **÷2** and **×2** halve or double the running loop and keep its start. With
+  no loop running they move the outline, so you can pick the length first.
+- From the keyboard: **W** loops deck A, **E** halves, **R** doubles. On deck B
+  that is **O**, **U** and **I**.
 - A hot cue outside the loop takes you there and ends the loop. One inside it
   keeps the loop running.
 

@@ -52,9 +52,10 @@
   const base = oc.getImageData(0, 0, OW, OH).data;
   if (q.get('only')) { window.manifest = {}; window.done = true; return; }
   // A cut-out: `keep(x, y)` in table points says how much of it to use.
-  const cut = async (name, rect, keep, whole) => { const [X, Y, a, b] = px(rect), im = oc.getImageData(X, Y, a, b), d = im.data; let x0 = a, y0 = b, x1 = -1, y1 = -1;
+  const cut = async (name, rect, keep, whole, solid) => { const [X, Y, a, b] = px(rect), im = oc.getImageData(X, Y, a, b), d = im.data; let x0 = a, y0 = b, x1 = -1, y1 = -1;
     for (let y = 0; y < b; y++) for (let x = 0; x < a; x++) { const i = 4 * (y * a + x), j = 4 * ((y + Y) * OW + x + X), k = keep ? keep((x + X + .5) / OS + X0, (y + Y + .5) / OS + Y0) : 1; let al = whole ? 255 : 0;
       if (!whole) for (let c = 0; c < 3; c++) { const df = d[i + c] - base[j + c]; al = Math.max(al, df > 0 ? 255 * df / Math.max(1, 255 - base[j + c]) : -255 * df / Math.max(1, base[j + c])); }
+      if (solid && solid((x + X + .5) / OS + X0, (y + Y + .5) / OS + Y0)) al = 255;
       if (al * k < 2.5) { d[i + 3] = 0; continue; } al = Math.min(255, Math.ceil(al));
       if (!whole) for (let c = 0; c < 3; c++) d[i + c] = Math.max(0, Math.min(255, Math.round(base[j + c] + (d[i + c] - base[j + c]) * 255 / al)));
       d[i + 3] = Math.round(al * k); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
@@ -72,7 +73,10 @@
   // Things that move.
   for (let i = 1; i < 3; i++) { render({ SEL: i }, box('inp')); await cut('selector' + i, box('inp')); }
   for (const n of ['binBat', 'seaBat', 'tripBat']) { const [b, x, y] = KEYS[n], r = about(onTable(b, x, y), 42, 42); render({ FLIP: 1 }, r); await cut(n, r); }
-  { const [b, x, y] = KEYS.tankPaper, r = about(onTable(b, x, y), 60, 70); render({ PAPER: 1 }, r, true); await cut('paper', r); }
+  { const [b, x, y] = KEYS.tankPaper, r = about(onTable(b, x, y), 60, 70); render({ PAPER: 1 }, r, true);
+    // The springs shake behind it, so the paper itself is all there; only its shadow is a difference.
+    const at = onTable(b, x, y), t = D[b][4] * Math.PI / 180 - .05, c = Math.cos(t), s = Math.sin(t);
+    await cut('paper', r, null, false, (X, Y) => Math.abs((X - at[0]) * c + (Y - at[1]) * s) < 32.4 && Math.abs(-(X - at[0]) * s + (Y - at[1]) * c) < 45.4); }
   { render({}, box('samp', 4), false, true); for (let i = 0; i < 8; i++) await cut('label' + i, about(onTable(...SPOTS['label' + i]), 44, 11)); }
   for (const k of ['trip', 'siren', 'swap', 'samp']) { render({ DOWN: 1 }, box(k)); for (const [n, [b, x, y, a, h]] of Object.entries(KEYS)) if (b === k && !/Lamp|Bat/.test(n)) await cut(n + '.down', about(onTable(b, x, y), a + 12, h + 12)); }
   // Things that light, and how far their light is kept.

@@ -174,6 +174,9 @@ struct RigControls: Equatable {
         return r.lowerBound * pow(r.upperBound / r.lowerBound, seaSpeed)
     }
 
+    /// The second wheel's speed against the first's, as the phaser turns it.
+    static let secondDisc = -0.618
+
     /// The samples' linear level.
     var loudLevel: Double { pow(loud / Self.loudUnity, 2) }
 

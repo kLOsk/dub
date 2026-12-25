@@ -143,6 +143,25 @@ final class RigTests: XCTestCase {
         }
     }
 
+    /// The springs shake behind the HIT IT! plate, so nothing of them may
+    /// come through it (Daniel, 2026-12-25): cut out as a difference from
+    /// the picture under it, it was half see-through.
+    func testTheHitPlateHidesTheSpringsBehindIt() throws {
+        let art = try art()
+        let paper = try XCTUnwrap(art.cuts["paper"])
+        let plate = try XCTUnwrap(art.keys.first { $0.name == "tankPaper" }).spot.at
+        let rep = NSBitmapImageRep(cgImage: paper.image)
+        let scale = CGFloat(rep.pixelsWide) / paper.rect.width
+        for dx in stride(from: CGFloat(-29), through: 29, by: 2) {
+            for dy in stride(from: CGFloat(-42), through: 42, by: 2) {
+                let x = Int((plate.x + dx - paper.rect.minX) * scale)
+                let y = Int((plate.y + dy - paper.rect.minY) * scale)
+                let alpha = try XCTUnwrap(rep.colorAt(x: x, y: y)).alphaComponent
+                XCTAssertEqual(alpha, 1, accuracy: 0.001, "at \(dx), \(dy)")
+            }
+        }
+    }
+
     /// The five tones, the snare and the laser are painted on the box in the
     /// order of the engine's bank.
     func testTheSirenBoxIsPaintedInTheBanksOrder() {
@@ -158,7 +177,7 @@ final class RigTests: XCTestCase {
         for (knob, spot) in art.knobs {
             XCTAssertEqual(art.target(at: spot.at), .knob(knob), "\(knob)")
         }
-        XCTAssertNil(art.target(at: CGPoint(x: 300, y: 20)), "bare wood")
+        XCTAssertNil(art.target(at: CGPoint(x: 300, y: 20)), "the bare mat")
     }
 
     func testTheTapeRunsRoundItsLoop() throws {
@@ -171,6 +190,79 @@ final class RigTests: XCTestCase {
             let a = way.point(at: d), b = way.point(at: d + 4)
             XCTAssertLessThan(hypot(b.x - a.x, b.y - a.y), 6.5, "no jump at \(d)")
         }
+    }
+
+    // MARK: Seasick's discs
+
+    /// Just inside the rim the two arms cover what they cover anywhere: a
+    /// straight cut across their ends turned with the disc and made it look
+    /// out of round.
+    @MainActor
+    func testTheSpiralsArmsRunOutOnTheRim() {
+        for way in [CGFloat(1), -1] {
+            let arms = RigBoard.spiral(turning: way)
+            let painted = (0..<720).map { i -> Bool in
+                let a = CGFloat(i) / 720 * 2 * .pi
+                return arms.contains(CGPoint(x: 43.2 * cos(a), y: 43.2 * sin(a)))
+            }
+            let arcs = painted.indices.filter { painted[$0] && !painted[($0 + 719) % 720] }.count
+            XCTAssertEqual(arcs, 2, "one arc an arm")
+            XCTAssertEqual(Double(painted.filter { $0 }.count) / 720, 2.8 / (2 * .pi), accuracy: 0.02)
+        }
+    }
+
+    /// The sound hands over an angle once a block; 512 frames is most of a
+    /// picture's time.
+    private func sweep(_ time: Double, speed: Double) -> Double {
+        let block = 512.0 / 48_000
+        let turns = (time / block).rounded(.down) * block * speed
+        return Double(Float(turns - turns.rounded(.down)))
+    }
+
+    func testADiscTurnsEvenlyBetweenBlocksOfSound() {
+        for speed in [0.05, 1, -0.618, 8] {
+            var disc = RigDisc()
+            var steps: [Double] = []
+            for i in 0..<240 {
+                let before = disc.at, time = Double(i) / 60
+                disc.follow(sweep(time, speed: speed), speed: speed, dt: 1.0 / 60)
+                guard i > 120 else { continue }
+                steps.append((disc.at - before) * 60 / speed)
+                let off = disc.at - time * speed
+                XCTAssertEqual(off - off.rounded(), 0, accuracy: 0.015 * abs(speed) + 1e-3, "with the sweep")
+            }
+            XCTAssertGreaterThan(steps.min() ?? 0, 0.94, "\(speed)")
+            XCTAssertLessThan(steps.max() ?? 9, 1.06, "\(speed)")
+        }
+    }
+
+    func testADiscRunsDownAndNeverTurnsBack() {
+        var disc = RigDisc()
+        var at = 0.0
+        func run(_ seconds: Double, _ turns: (Double) -> Double) {
+            for i in 0..<Int(seconds * 60) {
+                disc.follow(turns(Double(i) / 60), speed: 0.5, dt: 1.0 / 60)
+                XCTAssertGreaterThanOrEqual(disc.at, at)
+                at = disc.at
+            }
+        }
+        run(2) { self.sweep($0, speed: 0.5) }
+        let off = at
+        run(2) { _ in 0.99 }
+        XCTAssertGreaterThan(at - off, 0.05, "a motor runs down")
+        let rest = at
+        run(1) { _ in 0.99 }
+        XCTAssertEqual(at, rest, accuracy: 1e-3, "and stands")
+        // Back on, from anywhere in the sweep.
+        run(4) { self.sweep($0 + 0.7, speed: 0.5) }
+        let behind = at - (4 + 0.7) * 0.5
+        XCTAssertEqual(behind - behind.rounded(), 0, accuracy: 0.03, "with the sweep again")
+    }
+
+    func testADiscStandsWhereThePictureSays() {
+        var disc = RigDisc()
+        for _ in 0..<40 { disc.follow(0.3, speed: 2, dt: 0.05) }
+        XCTAssertEqual(disc.at, 0.3)
     }
 
     func testAFlutedKnobComesRoundToTheSameDrawing() {

@@ -1,6 +1,6 @@
 # rig-art
 
-The pictures of the DUB FX table: the wood, the seven boxes, their knobs,
+The pictures of the DUB FX table: the mat, the seven boxes, their knobs,
 switches, lamps and buttons in every state.
 
 They are drawn, not photographed and not downloaded. `scene.js` describes each

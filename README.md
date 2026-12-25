@@ -108,7 +108,7 @@ itself never needs the network.
 With no interface plugged in, Dub opens in **Prep**: one deck on your Mac's own
 output for grids, cues and samples. The library has crates, smart crates,
 ratings, colours and filters. It finds duplicates and missing files, and it
-remembers which tune you usually play next.
+names a tune that goes with the one playing, by key and tempo.
 
 ### One-turntable dub
 

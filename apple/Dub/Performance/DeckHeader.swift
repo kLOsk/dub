@@ -48,11 +48,10 @@ struct ThruTempoReadout: Equatable {
     /// The DJ set it, by tap or by scaling: the readout says so.
     var overridden: Bool { tapped || scale != nil }
 
-    /// The readout's label: what the number is.
-    var label: String {
-        if tapped { return "BPM · TAP" }
-        if let scale { return "BPM · " + Self.scaleText(scale) }
-        return "BPM"
+    /// Where the tempo is from, under the number over the strip.
+    var mark: String {
+        if tapped { return "TAP" }
+        return scale.map(Self.scaleText) ?? "BPM"
     }
 
     /// A scale as the DJ chose it: `×2`, `÷2`, `×1.5`, `×⅔` — or, stacked
@@ -254,15 +253,6 @@ struct DeckHeaderState: Equatable {
     /// M11d.7 — library grid lock + drift indicator plumbed at load.
     let gridLocked: Bool
     let gridDriftQuality: Float?
-
-    /// M11d-history — display title of the track the DJ has most
-    /// often mixed into from the loaded one (top `played_into`
-    /// row, stamped at load). Carried here for the Performance deck
-    /// column, which draws it as "↝ usually: <track>" between elapsed
-    /// and remaining (`DeckColumn.historyHint`); this header — Prep —
-    /// does not show it (Daniel, 2026-11-16: nobody mixes in Prep).
-    /// `nil` when Preferences ▸ Decks has the hint off.
-    var historyHint: String? = nil
 
     /// Set on a THRU deck: the record's tempo, for the BPM readout. `var`
     /// with a default so the `from(...)` call sites keep compiling.
@@ -1336,6 +1326,7 @@ struct LiveDeckTimeText: View {
     /// or `numericLargeSize`. Explicit because the text is drawn on a
     /// layer, which cannot take a SwiftUI `.font(...)`.
     let size: CGFloat
+    var weight: NSFont.Weight = .medium
     let color: Color
 
     var body: some View {
@@ -1346,7 +1337,7 @@ struct LiveDeckTimeText: View {
         // true of SwiftUI's graph and not of AppKit's window layout,
         // which is where the time went. See `LayerTickers.swift`.
         LayerClockText(
-            engine: engine, deckIdx: deckIdx, slot: slot, size: size, color: color)
+            engine: engine, deckIdx: deckIdx, slot: slot, size: size, weight: weight, color: color)
             .fixedSize()
     }
 
@@ -1496,8 +1487,7 @@ extension DeckHeaderState {
                 // `useTimecodeToggle` doc comment for rationale.
                 useTimecodeToggle: false,
                 gridLocked: deckState.gridLocked,
-                gridDriftQuality: deckState.gridDriftQuality,
-                historyHint: deckState.historyHint)
+                gridDriftQuality: deckState.gridDriftQuality)
             header.followingGrid = deckState.localBpm != nil
             header.gridFollowWord = deckState.gridFollow
             header.steadyState = deckState.steadyState

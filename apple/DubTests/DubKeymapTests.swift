@@ -90,13 +90,17 @@ final class DubKeymapTests: XCTestCase {
             "only a cue key falls back from ⌘⇧")
     }
 
-    /// The letters: tap and loop off on the outer row keys, echo in the
+    /// The letters: tap and the loop on the outer row keys, echo in the
     /// middle, Quick Scratch on the home row, the sampler on the bottom.
     func testTheLetters() {
         XCTAssertEqual(fire(12), .tapTempo(.a))
         XCTAssertEqual(fire(35), .tapTempo(.b))
-        XCTAssertEqual(fire(13), .loopOff(.a))
-        XCTAssertEqual(fire(31), .loopOff(.b))
+        XCTAssertEqual(fire(13), .loopToggle(.a))
+        XCTAssertEqual(fire(14), .loopScale(.a, double: false))
+        XCTAssertEqual(fire(15), .loopScale(.a, double: true))
+        XCTAssertEqual(fire(31), .loopToggle(.b))
+        XCTAssertEqual(fire(32), .loopScale(.b, double: false))
+        XCTAssertEqual(fire(34), .loopScale(.b, double: true))
         XCTAssertEqual(fire(17), .echoOut(.a))
         XCTAssertEqual(fire(16), .echoOut(.b))
         let scratch: [UInt16] = [0, 1, 2, 3, 4, 38, 40, 37]
@@ -110,7 +114,7 @@ final class DubKeymapTests: XCTestCase {
         XCTAssertEqual(fire(3, "f", cmd: true), .focusSearch, "⌘F and F are two keys")
         XCTAssertEqual(fire(43, ",", cmd: true), .openPreferences, "⌘, is not the eighth sample")
         XCTAssertNil(fire(12, "q", cmd: true), "⌘Q must fall through to Quit")
-        XCTAssertNil(fire(14), "E is left free")
+        XCTAssertNil(fire(5), "G is left free")
     }
 
     /// Space loads into the empty deck: A if both are, the other one if
@@ -179,7 +183,7 @@ final class DubKeymapTests: XCTestCase {
         XCTAssertEqual(DubAction.fxHold.id, "fx.hold")
         XCTAssertEqual(DubAction.tapTempo(.b).id, "tempo.tap.b")
         XCTAssertEqual(DubAction.loadInto(.a).id, "transport.load.a")
-        XCTAssertEqual(DubAction.loopOff(.a).id, "loop.off.a")
+        XCTAssertEqual(DubAction.loopToggle(.a).id, "loop.off.a", "a key mapped as Loop off keeps its place")
         XCTAssertEqual(DubAction.focusSearch.id, "library.search")
         XCTAssertEqual(DubAction.browse(next: false).id, "library.previous")
         XCTAssertEqual(DubAction.deckCue(.b, 4).id, "cue.b.4")
@@ -198,8 +202,8 @@ final class DubKeymapTests: XCTestCase {
             DubKeymap.action(forKeyCode: 121, character: nil, command: false), .browse(next: true))
         XCTAssertNil(
             DubKeymap.action(forKeyCode: 125, character: nil, command: false), "↓ moved off")
-        DubKeymapStore.shared.bind(.loopOff(.a), to: chord(5, "⇧G", shift: true))
-        XCTAssertEqual(fire(5, "G", shift: true), .loopOff(.a), "⇧G is its own key once bound")
+        DubKeymapStore.shared.bind(.focusSearch, to: chord(5, "⇧G", shift: true))
+        XCTAssertEqual(fire(5, "G", shift: true), .focusSearch, "⇧G is its own key once bound")
         XCTAssertNil(fire(5, "g"), "and plain G stays free")
     }
 
@@ -269,7 +273,7 @@ final class DubKeymapTests: XCTestCase {
             .quickScratch(.a, 0), .quickScratch(.b, 3), .fxToggle(3), .fxKick, .echoOut(.b),
             .echoHold(.a), .echoHold(.b), .fxHold, .fxTap, .keyLock(.a),
             .tapTempo(.a), .tapTempo(.b),
-            .loadInto(.a), .loadInto(.b), .loopOff(.a), .loopOff(.b),
+            .loadInto(.a), .loadInto(.b), .loopToggle(.a), .loopToggle(.b), .loopScale(.a, double: false), .loopSize(.b, 7),
             .focusSearch, .browse(next: true), .browse(next: false),
             .sidebar(next: true), .sidebar(next: false), .folder(open: true), .folder(open: false),
             .deckCue(.a, 0), .deckCue(.b, 4),
@@ -378,5 +382,20 @@ final class DubKeymapTests: XCTestCase {
     /// that renders and never fires.
     func testEverythingShippingIsOnTheKeyTransport() {
         XCTAssertTrue(DubKeymap.bindings.allSatisfy { $0.transport == .key })
+    }
+
+    /// A key held a moment too long is one press: macOS repeats it, and a
+    /// loop, an echo or a scratch would flip on and off under the finger.
+    /// Only moving through the library runs on.
+    func testAHeldKeyIsOnePress() {
+        for action in DubKeymap.bindings.map(\.action) {
+            switch action {
+            case .browse, .sidebar: XCTAssertTrue(action.repeatsWhileHeld, action.id)
+            default: XCTAssertFalse(action.repeatsWhileHeld, action.id)
+            }
+        }
+        XCTAssertFalse(DubAction.loopToggle(.a).repeatsWhileHeld)
+        XCTAssertFalse(DubAction.echoOut(.b).repeatsWhileHeld)
+        XCTAssertFalse(DubAction.tapTempo(.a).repeatsWhileHeld)
     }
 }

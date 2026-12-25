@@ -40,42 +40,74 @@ struct DubKeycap: View {
     /// so a firing pad's binding stays legible against the tint wash.
     var lit: Bool = false
 
-    /// Where the cap sits. On a pad it is a corner mark and stays small;
-    /// in a list (the Preferences Keys tab) it is the row's value and
-    /// gets a real cap's proportions — `SPACE` with air around it.
+    /// Where the cap sits. On a pad's corner it is a mark and stays small;
+    /// at the head of a pad it is read first, before the name, from a
+    /// standing distance (`lead`, 2026-12-25); in a list (the Preferences
+    /// Keys tab) it is the row's value and gets a real cap's proportions —
+    /// `SPACE` with air around it.
     enum Size {
         case pad
+        case lead
         case list
     }
     var size: Size = .pad
 
+    /// The cap in a colour of its own — a hot cue's — with `ink` on it.
+    var fill: Color?
+    var ink: Color?
+
     private var glyphColor: Color {
         guard bound else { return DubColor.textPlaceholder }
+        if let ink { return ink }
         return lit ? DubColor.textPrimary : DubColor.textSecondary
     }
 
-    private var pointSize: CGFloat { size == .pad ? 9 : 11 }
+    private var pointSize: CGFloat {
+        switch size {
+        case .pad: return 9
+        case .lead: return 12
+        case .list: return 11
+        }
+    }
     private var minWidth: CGFloat {
         switch size {
         case .pad: return key.count > 1 ? 22 : 16
+        case .lead: return Self.leadSide
         case .list: return 26
         }
     }
-    private var minHeight: CGFloat { size == .pad ? 14 : 22 }
-    private var inset: CGFloat { size == .pad ? 0 : 8 }
+    private var minHeight: CGFloat {
+        switch size {
+        case .pad: return 14
+        case .lead: return Self.leadSide
+        case .list: return 22
+        }
+    }
+    private var inset: CGFloat {
+        switch size {
+        case .pad: return 0
+        case .lead: return key.count > 1 ? 4 : 0
+        case .list: return 8
+        }
+    }
+    /// A leading cap's side, and so the room a pad keeps for one.
+    static let leadSide: CGFloat = 20
 
     var body: some View {
         Text(bound ? key : "—")
             .font(.system(size: pointSize, weight: .bold, design: .monospaced))
             .foregroundStyle(glyphColor)
             .padding(.horizontal, inset)
+            .lineLimit(1)
+            .fixedSize()
             .frame(minWidth: minWidth, minHeight: minHeight)
-            .background(DubColor.surface0)
+            .background(fill ?? DubColor.surface0)
             .clipShape(RoundedRectangle(cornerRadius: size == .pad ? 3 : 4, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: size == .pad ? 3 : 4, style: .continuous)
                     .stroke(
-                        bound ? DubColor.divider : DubColor.divider.opacity(0.5),
+                        size == .lead ? DubColor.plateEdge.opacity(fill == nil ? 1 : 0)
+                            : bound ? DubColor.divider : DubColor.divider.opacity(0.5),
                         lineWidth: 1))
             .accessibilityLabel(bound ? "Key \(key)" : "No key bound")
     }

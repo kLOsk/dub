@@ -266,6 +266,13 @@ Clear these first; they are the open items in `history/CURRENT.md`.
 - [ ] `hands` Lift the needle mid-loop, drop it → loop and lock behave.
 - [ ] `robot` Set, fire and clear hot cues on both decks; reload the track → cues
       survive.
+- [ ] `hands` Mid-mix, from the decks: read both tempos over the strips, then
+      hit a cue, a scratch and a loop on each deck by the key printed on the
+      pad → nothing has to be searched for, and the numbers do not cover
+      anything you want to see.
+- [ ] `hands` Press W, then E twice, then R, then W, on a playing record (O, U, I
+      on deck B) → it loops, halves twice, doubles, and carries on from there.
+      Press R with no loop running → only the outlined length moves.
 
 ## 5. Echo Out, siren, sampler
 
@@ -303,11 +310,14 @@ record swap, clicks and bounds on every build; the ear still judges the sound.
       B's channel is silent.
 - [ ] `hands` BASS BIN in, all eleven clicks up and down while a tune plays, then
       the same with TOP OUT → the tune itself loses its bass / its top, no zipper.
+- [ ] `hands` SEASICK in, SPEED from one end to the other → the discs turn
+      evenly, in time with the sweep you hear, and run down when it goes out.
 - [ ] `hands` Round Trip in, ½ · ¾ · 1 → the repeats land on the tune's beat,
       with the pitch fader moved too. The echo is on deck B's fader alone.
 - [ ] `hands` AGAIN into TOO MUCH → it howls, stays bounded, and comes back when
       turned down.
-- [ ] `hands` HIT IT! → thunder, every time.
+- [ ] `hands` HIT IT! → thunder, every time, and the springs shake behind the
+      plate, not through it.
 - [ ] `hands` **The record swap**: CHANGE near the end of a tune → the last beat
       holds, the record goes quiet. Fader down, needle up → a second later the
       strip says HOLDING · CUE. Drop the next record → it is in the headphones
@@ -371,11 +381,11 @@ and its import all stay inside the scratch folder.
       2026-11-14).
       **Known:** dnb reads two-thirds of its tempo (~116 for ~175) — note it.
 - [ ] `loop` Tap override: tap the deck's BPM four times on the beat → it reads
-      `BPM · TAP` with your tempo; the Space Echo's SYNC follows it. Lift the
+      your tempo with `TAP` under it; the Space Echo's SYNC follows it. Lift the
       needle, put the next record down → the tap is gone and the deck listens
       again.
-- [ ] `loop` Right-click the BPM → ×2, ÷2, ×1.5 and ×⅔: the label reads
-      `BPM · ×2` etc., the number follows the tracker scaled, the beat lines
+- [ ] `loop` Right-click the BPM → ×2, ÷2, ×1.5 and ×⅔: the line under
+      it reads `×2` etc., the number follows the tracker scaled, the beat lines
       re-space. On the dnb record ×1.5 → ~175. *Back to the heard tempo*
       clears it; the next record clears it too.
 

@@ -39,9 +39,6 @@ void bat(vec2 q,vec2 c,float z,float ang,float lean){ vec2 v=q-c; float r=length
   if(r<5.){h=z+2.;A=vec3(.05);} vec2 dn=dirA(ang)*lean; float t=clamp(dot(v,dn)/dot(dn,dn),0.,1.); float rad=mix(2.6,5.0,t*t); float d=length(v-dn*t)-rad; if(d<0.){ float y=d+rad; put(z+4.+t*17.+sqrt(max(0.,rad*rad-y*y)),vec3(.92,.91,.89),.22,1.); } INKABLE=0.; }
 void key(vec2 q,vec2 c,vec2 b,float z,float ht,vec3 col,float on,vec3 glow){ float d0=rb(q-c,b+2.2,3.5); if(d0<0.){ h-=1.6*smoothstep(0.,1.2,-d0); A*=.35; } float d=rb(q-c,b,2.6); if(d<0.){ put(z+ht-bevel(d,2.4)-.7*smoothstep(1.4,0.,length((q-c)/b)),col,.35,0.); CC=.35; E=glow*on*(.42+.45*exp(-dot((q-c)/b,(q-c)/b)*1.4)); } }
 void dome(vec2 q,vec2 c,float rr,float z,float ht,vec3 col,float on,vec3 glow){ vec2 v=q-c; float r=length(v); if(r>rr*1.3) return; if(r<rr*1.28){ put(z+2.6-bevel(r-rr*1.28,1.3),vec3(.68,.66,.62),.28,1.); TA=atan(v.y,v.x); if(r<rr*1.06){h=z+.6;A=vec3(.03);M=0.;TA=-9.;} } if(r<rr){ float t=clamp((rr-r)/(rr*.28),0.,1.); put(z+ht*(.45+.55*sqrt(1.-(1.-t)*(1.-t)))-ht*.12*smoothstep(rr*.72,0.,r),col,.22,0.); CC=.8; E=glow*on*(.30+.6*exp(-r*r/(rr*rr)*1.6)); } INKABLE=0.; }
-float bez(vec2 pos,vec2 A0,vec2 B,vec2 C){ vec2 a=B-A0,b=A0-2.*B+C,c=a*2.,d=A0-pos; float kk=1./dot(b,b),kx=kk*dot(a,b),ky=kk*(2.*dot(a,a)+dot(d,b))/3.,kz=kk*dot(d,a); float res; float p=ky-kx*kx,p3=p*p*p,q=kx*(2.*kx*kx-3.*ky)+kz,hh=q*q+4.*p3; if(hh>=0.){ hh=sqrt(hh); vec2 x=(vec2(hh,-hh)-q)/2.; vec2 uv=sign(x)*pow(abs(x),vec2(1./3.)); float t=clamp(uv.x+uv.y-kx,0.,1.); vec2 e=d+(c+b*t)*t; res=dot(e,e);} else { float z=sqrt(-p),v=acos(q/(p*z*2.))/3.,m=cos(v),n=sin(v)*1.732050808; vec3 t=clamp(vec3(m+m,-n-m,n-m)*z-kx,0.,1.); vec2 e1=d+(c+b*t.x)*t.x,e2=d+(c+b*t.y)*t.y; res=min(dot(e1,e1),dot(e2,e2)); } return sqrt(res); }
-void cable(vec2 p,vec2 a,vec2 b,vec2 c,float r,vec3 col){ float d=bez(p,a,b,c); if(d<r) put(1.+r+sqrt(r*r-d*d),col,.42,0.); }
-void plug(vec2 p,vec2 a,vec2 dr,vec3 col){ vec2 v=p-a; float al=dot(v,dr),ac=abs(dot(v,vec2(-dr.y,dr.x))); float w=al<12.?6.:mix(5.4,3.4,clamp((al-12.)/8.,0.,1.)); if(al>-2.&&al<20.&&ac<w){ put(3.+sqrt(max(0.,w*w-ac*ac))*1.2,al<12.?vec3(.75,.73,.70):vec3(.06),.25,al<12.?1.:0.); } }
 void wear(float d,float amt,vec2 q,vec3 under,float me){ float n=fbm(q*.55)*.6+fbm(q*2.3)*.4; float patchy=smoothstep(.40,.66,fbm(q*.021+7.)); float e=smoothstep(-(1.2+6.5*patchy)*amt,-.2,d); float w=smoothstep(.90,.97,n*.62+e*(.50+.28*patchy)); A=mix(A,under*.75,w); M=mix(M,me,w); R=mix(R,.42,w); CC*=1.-w; h-=w*.22;
   for(int i=0;i<3;i++){ float a=.5+float(i)*.9; vec2 u=vec2(q.x*cos(a)+q.y*sin(a),-q.x*sin(a)+q.y*cos(a))+float(i)*31.; float row=floor(u.y/23.); float yy=u.y-(row+.5)*23.-(h1(vec2(row,3.+amt))-.5)*15.-sin(u.x*.05)*1.2; float seg=smoothstep(.62,.72,vn(vec2(u.x*.028+row*9.7,row))); float sc=smoothstep(.34,.0,abs(yy))*seg*.5; A=mix(A,A*1.9+.03,sc); h-=sc*.06; } }
 bool dev(vec2 p,vec4 d,float rot,out vec2 q){ vec2 c=d.xy+d.zw*.5; float a=radians(rot); vec2 v=p-c; q=vec2(cos(a)*v.x+sin(a)*v.y,-sin(a)*v.x+cos(a)*v.y)+d.zw*.5; return q.x>-3.&&q.y>-3.&&q.x<d.z+3.&&q.y<d.w+3.; }
@@ -49,16 +46,9 @@ void main(){
   vec2 p=gl_FragCoord.xy/uS; p.y=uH-p.y; p+=uOff.xy;
   vec2 uv=vec2((p.x-uOff.x)/uOff.z,(p.y-uOff.y)/uOff.w); vec4 ink=texture(uInk,uv); vec4 rel=texture(uRel,uv);
   h=0.; E=vec3(0); TA=-9.; INKABLE=0.; CC=0.; M=0.;
-  // table: black-painted ply, scuffed back to the wood
-  { float g=fbm(vec2(p.x*.018,p.y*.35)+fbm(p*.02)*2.); float g2=vn(vec2(p.x*.05,p.y*1.9)); vec3 wood=mix(vec3(.20,.12,.065),vec3(.36,.23,.13),g); float worn=smoothstep(.60,.74,fbm(p*.016+3.)*.75+.35*fbm(vec2(p.x*.11,p.y*.7)));
-    A=mix(vec3(.030,.031,.034),wood*.75,worn*.55); R=mix(.55,.7,worn); h=(g2-.5)*.10+(g-.5)*.25-worn*.12; }
-  // leads
-  cable(p,vec2(250,140),vec2(247,30),vec2(300,22),3.1,vec3(.50,.05,.04)); cable(p,vec2(250,140),vec2(252,240),vec2(247,376),3.1,vec3(.50,.05,.04)); cable(p,vec2(300,22),vec2(380,10),vec2(604,30),3.1,vec3(.50,.05,.04)); cable(p,vec2(604,30),vec2(660,35),vec2(760,40),3.1,vec3(.50,.05,.04));
-  cable(p,vec2(245,250),vec2(252,206),vec2(420,206),3.1,vec3(.80,.55,.05)); cable(p,vec2(420,206),vec2(600,206),vec2(600,300),3.1,vec3(.80,.55,.05));
-  cable(p,vec2(-160,326),vec2(-20,352),vec2(140,348),3.1,vec3(.05,.24,.08)); cable(p,vec2(140,348),vec2(420,344),vec2(600,350),3.1,vec3(.05,.24,.08)); cable(p,vec2(600,350),vec2(680,353),vec2(760,360),3.1,vec3(.05,.24,.08));
-  cable(p,vec2(156,585),vec2(158,660),vec2(156,730),3.1,vec3(.035)); cable(p,vec2(156,730),vec2(155,800),vec2(160,872),3.1,vec3(.035)); cable(p,vec2(160,872),vec2(164,920),vec2(150,980),3.1,vec3(.035));
-  cable(p,vec2(-160,570),vec2(20,592),vec2(156,585),3.,vec3(.80,.55,.05)); cable(p,vec2(156,585),vec2(320,579),vec2(760,592),3.,vec3(.80,.55,.05));
-  cable(p,vec2(-160,732),vec2(150,723),vec2(760,730),3.,vec3(.05,.24,.08));
+  // the ground: a black rubber mat, so the boxes carry the colour
+  { float wv=sin(p.x*3.23)*sin(p.y*3.23); float n=fbm(p*.03); A=vec3(.0055,.0068,.0105)*(.85+.4*n); R=.72; h=wv*.10+(vn(p*3.1)-.5)*.10; }
+  float ground=h;
   vec2 q; float d;
   if(dev(p,BIN,BINr,q)){ // hammertone steel cut from a desk
     vec3 w=wor(q*.42); d=plate(q,vec2(116,143),vec2(116,143),6.,16.,2.4,vec3(.125,.155,.145),.34,.25); if(d<0.){ h+=.55*smoothstep(0.,.75,w.x)-.2; A*=.80+.35*w.x; CC=.45; wear(d,1.,q+7.,vec3(.55,.53,.5),1.); }
@@ -110,7 +100,7 @@ void main(){
   // masking tape and what is printed, painted or written
   if(rel.g>.5){ float t=smoothstep(.02,.12,rel.r); h+=.7*t; A=mix(A,vec3(.60,.50,.30)*(.85+.25*vn(p*vec2(.3,2.2))),t); R=.7; M=0.; CC=0.; E=vec3(0); TA=-9.; INKABLE=1.; }
   if(INKABLE>.5&&ink.a>.02){ float wearI=smoothstep(.30,.36,fbm(p*.9+30.))*.85+.15; float al=ink.a*mix(1.,wearI,rel.g>.5?0.:.8); A=mix(A,pow(ink.rgb,vec3(2.2)),al); M*=1.-al; R=mix(R,.5,al); h+=.10*al; E*=1.-.88*al; }
-  o0=vec4(h,R,M,TA); o1=vec4(A,CC); o2=vec4(E,1.);
+  o0=vec4(h,R,M,TA); o1=vec4(A,CC); o2=vec4(E,h==ground?1.:0.);
 }
 </script>
 <script id="lit" type="x">#version 300 es
@@ -145,6 +135,10 @@ void main(){ vec2 px=gl_FragCoord.xy; ivec2 I=ivec2(px); vec4 g=texelFetch(t0,I,
   vec3 P=vec3(px/uS,h); for(int i=0;i<NL;i++){ vec3 lp=LP[i].xyz; lp.xy-=uOff.xy; lp.y=uH-lp.y; vec3 v=lp-P; float d2=dot(v,v); vec3 l=v/sqrt(d2); float gl=u[LG[i]]; float f=LP[i].w*gl/(d2+90.); float w=clamp((dot(n,l)+.35)/1.35,0.,1.); col+=LC[i]*f*(dif*w+F0*pow(max(0.,dot(reflect(-l,n),V)),mix(60.,6.,ro))*1.2+A*me*w*.35)*mix(.35,1.,ao); }
   col+=e.rgb;
   vec2 uv=clamp(vec2((px.x/uS+uOff.x)/605.,1.-(uH-px.y/uS+uOff.y)/872.),0.,1.); float vg=1.-.33*dot((uv-.5)*vec2(1.,1.05),(uv-.5)*vec2(1.,1.05))*2.; col*=vg; col*=mix(1.12,.86,smoothstep(0.,1.,uv.x*.45+(1.-uv.y)*.55));
-  col=pow(aces((col-e.rgb)*.74+e.rgb*1.05),vec3(1./2.2)); col+=(h1(px+7.)-.5)/255.*2.2; o=vec4(col,1.); }
+  col=pow(aces((col-e.rgb)*.74+e.rgb*1.05),vec3(1./2.2)); col+=(h1(px+7.)-.5)/255.*2.2;
+  if(e.a>.5){ // the mat runs out into the app's own surface (`surface0`) before the picture ends, shadows and all
+    vec2 t=vec2(px.x/uS+uOff.x,uH-px.y/uS+uOff.y); float gone=max(max(smoothstep(13.,1.,t.x),smoothstep(592.,604.,t.x)),max(smoothstep(46.,8.,t.y),smoothstep(864.,872.,t.y)));
+    col=mix(col,vec3(11.,12.,15.)/255.*mix(.30,1.,sh)*mix(.45,1.,ao),gone); }
+  o=vec4(col,1.); }
 </script>
 <script src="bake.js"></script></body>

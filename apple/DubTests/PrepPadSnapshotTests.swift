@@ -48,8 +48,8 @@ final class PrepPadSnapshotTests: XCTestCase {
             file: file, testName: testName, line: line)
     }
 
-    /// Roughly the pad bar's real width at the minimum window.
-    private static let surfaceWidth: CGFloat = 900
+    /// The rack at the narrowest window.
+    private static let surfaceWidth: CGFloat = DubLayout.mainWindowMinWidth
 
     private func mark(_ secs: Double, _ name: String?, _ color: String? = nil) -> CueMark {
         CueMark(positionSecs: secs, name: name, color: color)
@@ -65,20 +65,18 @@ final class PrepPadSnapshotTests: XCTestCase {
             width: Self.surfaceWidth, height: 230, named: "rack-no-track")
     }
 
-    /// A track loaded, two cues named and coloured, a 2-bar loop running,
-    /// samples in the bank. The state the surface is designed around.
+    /// A track loaded, three cues named and coloured, samples in the
+    /// bank. The state the surface is designed around.
     func test_prepRack_working() {
         let state = PrepRackState(
             cues: (0..<8).map { i in
                 switch i {
-                case 0: return CueSlotState(index: 0, mark: mark(0, "INTRO", "aqua"))
-                case 1: return CueSlotState(index: 1, mark: mark(102.3, "FIRST VERSE", "orange"))
-                case 4: return CueSlotState(index: 4, mark: mark(190.0, "BREAK", "green"))
-                default: return CueSlotState(index: i)
+                case 0: return CueSlotState(index: 0, mark: mark(0, "INTRO", "aqua"), legend: "1")
+                case 1: return CueSlotState(index: 1, mark: mark(102.3, "FIRST VERSE", "orange"), legend: "2")
+                case 4: return CueSlotState(index: 4, mark: mark(190.0, "BREAK", "green"), legend: "5")
+                default: return CueSlotState(index: i, legend: i < 5 ? "\(i + 1)" : nil)
                 }
             },
-            activeLoopBeats: 4,
-            loopEngaged: true,
             samples: SampleShelfState(
                 names: ["Air Horn", "Reload", nil, "Siren Up", nil, nil, nil, nil]),
             hasTrack: true)
@@ -87,10 +85,8 @@ final class PrepPadSnapshotTests: XCTestCase {
             width: Self.surfaceWidth, height: 230, named: "rack-working")
     }
 
-    /// The three silhouettes with nothing set: an unboxed list of dashed
-    /// rows, a boxed instrument, a dashed drop zone. This is the image to
-    /// look at if anyone asks whether the sections still read as different
-    /// objects.
+    /// A track loaded and nothing set yet: every pad says which key sets or
+    /// plays it, or its place where it has none.
     func test_prepRack_loadedButEmpty() {
         snap(
             PrepRack(state: PrepRackState(hasTrack: true)),
@@ -110,16 +106,6 @@ final class PrepPadSnapshotTests: XCTestCase {
         snap(
             PrepRack(state: state),
             width: Self.surfaceWidth, height: 230, named: "rack-unnamed-cues")
-    }
-
-    /// A sub-beat loop. These were unreachable before FFI 68 — the bars
-    /// wrapper rounded them to a whole beat — so the window has scrolled
-    /// to show 1/4 lit.
-    func test_prepRack_subBeatLoop() {
-        snap(
-            PrepRack(state: PrepRackState(activeLoopBeats: 0.25, loopEngaged: true,
-                                          hasTrack: true)),
-            width: Self.surfaceWidth, height: 230, named: "rack-sub-beat-loop")
     }
 
     /// A long sample name has to truncate inside the shelf rather than

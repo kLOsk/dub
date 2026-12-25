@@ -109,15 +109,15 @@ struct SirenRackGroup: View {
         .frame(width: Self.width, alignment: .leading)
     }
 
-    /// The same heading the shelf and the deck sections use — title,
-    /// rule, state — so the bar's two blocks read as one family. The
-    /// trailing names the key while it sounds rather than saying ON.
+    /// The same heading the shelf and the deck sections use, so the bar's
+    /// two blocks read as one family. While it sounds, the right end names
+    /// the key.
     private var header: some View {
         HStack(spacing: DubSpacing.sm) {
             SectionHeading(
                 title: "DUB SIREN", accent: DubColor.siren,
-                trailing: state.sounding ? "● \((lastShotName ?? "ON").uppercased())" : "○ OFF",
-                trailingAccent: state.sounding ? DubColor.siren : DubColor.textPlaceholder)
+                trailing: state.sounding ? "● \((lastShotName ?? "ON").uppercased())" : nil,
+                trailingAccent: DubColor.siren)
             DubDeckPill(state: state.output, onSelect: onOutput)
                 .help("Where the siren fires — the master deck by default. "
                     + "Right-click to pin it to A, B or both.")

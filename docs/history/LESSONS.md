@@ -656,6 +656,12 @@
   moving its neighbour. Check a new pane with `fittingSize` in
   `PerformanceLayoutTests`: a snapshot forces its frame and looks fine.
 
+- **Something that turns is not drawn at the angle the engine last said.** The
+  engine publishes once a block, and Dub takes the interface's own block size,
+  often 512 frames: 10.7 ms against a picture every 16.7. Seasick's discs drawn
+  straight from it moved 0.64–1.28 of an even step (2026-12-25). `RigDisc` runs
+  at the speed set and is only drawn *towards* the engine's angle: within 6 %.
+
 - **A number that moves while a record plays must never be `@Published`.**
   `deckA` / `deckB` publish on any change, and a live pitch or input level
   changes on every poll — so every view observing the model (overview,
@@ -1378,6 +1384,11 @@
 
 ## Process
 
+- **A held key repeats, and a switch flips with it.** macOS sends the key again
+  every 30–90 ms once it has been down for a moment. Nothing filtered that until
+  2026-12-25, so a finger resting on ECHO OUT switched it on and off, and one on
+  the tap key counted beats. `DubAction.repeatsWhileHeld` decides, false unless
+  the action walks a list; a new action needs no thought to be safe.
 - **One regression test per pathology**, not one per feature. The lift state
   machine, the MK2 mis-routing, the octave cases, the SR-drift — each is a named
   test that would catch the specific class again.

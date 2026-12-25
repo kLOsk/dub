@@ -58,13 +58,17 @@ enum DubAction: Hashable {
     /// The selection onto one deck, whichever is playing.
     case loadInto(DeckSide)
     case openPreferences
-    /// A deck's loop off — the loop row's ✕, without finding it.
-    case loopOff(DeckSide)
+    /// A deck's LOOP button: starts a loop of the length the row has
+    /// marked, or ends the running one. It only ended one until
+    /// 2026-12-25; the id is still `loop.off.*`, so a key mapped then
+    /// stays where it is.
+    case loopToggle(DeckSide)
     /// One length on a deck's loop row, by its place on the ladder
     /// (`LoopEngine.sizes`, 0 = 1/8 … 7 = 16): loops the last that many
     /// beats; on the running length it exits, as the button does.
     case loopSize(DeckSide, Int)
-    /// The loop row's ×2 (`true`) / ÷2 on the running loop.
+    /// The loop row's ×2 (`true`) / ÷2: the running loop, or with none
+    /// running the length LOOP will start.
     case loopScale(DeckSide, double: Bool)
     /// Put the cursor in the library's search field.
     case focusSearch
@@ -122,12 +126,23 @@ enum DubAction: Hashable {
     /// stays `tempo.tap.*` so keys mapped before keep working.
     case tapTempo(DeckSide)
 
+    /// Whether the key fires again while it is held down, as macOS repeats
+    /// it: moving through a list does. Nothing else — a finger resting on
+    /// a switch would flip it on and off, and on the tap key count beats
+    /// nobody tapped.
+    var repeatsWhileHeld: Bool {
+        switch self {
+        case .browse, .sidebar: return true
+        default: return false
+        }
+    }
+
     var id: String {
         switch self {
         case .loadSelection: return "transport.loadSelection"
         case .loadInto(let side): return "transport.load.\(side == .a ? "a" : "b")"
         case .openPreferences: return "app.preferences"
-        case .loopOff(let side): return "loop.off.\(side == .a ? "a" : "b")"
+        case .loopToggle(let side): return "loop.off.\(side == .a ? "a" : "b")"
         case .loopSize(let side, let i): return "loop.size.\(side == .a ? "a" : "b").\(i)"
         case .loopScale(let side, let double):
             return "loop.\(double ? "double" : "halve").\(side == .a ? "a" : "b")"
@@ -173,7 +188,7 @@ enum DubAction: Hashable {
         // they did, ⇧ / ⌥ included. They parse to nothing.
         case (3, "loop") where parts[1] == "off":
             guard let d = side(parts[2]) else { return nil }
-            self = .loopOff(d)
+            self = .loopToggle(d)
         case (3, "loop") where parts[1] == "double" || parts[1] == "halve":
             guard let d = side(parts[2]) else { return nil }
             self = .loopScale(d, double: parts[1] == "double")
@@ -393,7 +408,9 @@ enum DubKeymap {
     /// The layout splits the keyboard down the middle, left hand for deck
     /// A, right hand for deck B: hot cues on the number row, the BPM tap
     /// on the outer keys of the row below (Q / P), echo out on its middle
-    /// (T / Y), loop off next to the tap (W / O), Quick Scratch on the
+    /// (T / Y), the loop between them — W · E · R for LOOP, ÷2, ×2 on A
+    /// and O · U · I on B, LOOP next to the tap on both (2026-12-25; W and
+    /// O alone ended a loop before) — Quick Scratch on the
     /// home row (A S D F / H J K L), the sampler on the bottom row. Loads
     /// and doubles ride the arrows: `⇧` loads, `⌘⇧` doubles onto that
     /// side's deck — Serato's keys on a Mac, where its "control" is `⌘`
@@ -419,8 +436,12 @@ enum DubKeymap {
             .key(.instantDouble(toDeckB: true), 124, "→", command: true, shift: true),
             .key(.tapTempo(.a), 12, "Q"),
             .key(.tapTempo(.b), 35, "P"),
-            .key(.loopOff(.a), 13, "W"),
-            .key(.loopOff(.b), 31, "O"),
+            .key(.loopToggle(.a), 13, "W"),
+            .key(.loopScale(.a, double: false), 14, "E"),
+            .key(.loopScale(.a, double: true), 15, "R"),
+            .key(.loopToggle(.b), 31, "O"),
+            .key(.loopScale(.b, double: false), 32, "U"),
+            .key(.loopScale(.b, double: true), 34, "I"),
             .key(.echoOut(.a), 17, "T"),
             .key(.echoOut(.b), 16, "Y"),
         ]
@@ -454,7 +475,6 @@ enum DubKeymap {
     static let buttonless: [DubAction] = [
         .loadSelection, .loadInto(.a), .loadInto(.b),
         .instantDouble(toDeckB: false), .instantDouble(toDeckB: true),
-        .loopOff(.a), .loopOff(.b),
         .focusSearch, .browse(next: true), .browse(next: false),
         .sidebar(next: true), .sidebar(next: false), .folder(open: true), .folder(open: false),
     ]

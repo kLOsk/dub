@@ -7,6 +7,7 @@
 //  playing track that Preferences ▸ Library sets.
 //
 
+import DubCore
 @testable import Dub
 import XCTest
 
@@ -96,6 +97,52 @@ final class MatchingCrateTests: XCTestCase {
         XCTAssertNotNil(TrackMatching.rank(bpm: 44, key: "8A", id: "x", against: dub, window: both), "88 at double")
         XCTAssertNil(TrackMatching.rank(bpm: 120, key: "8A", id: "x", against: dub, window: both))
         XCTAssertFalse(MatchWindow().followPitch, "the track's own BPM by default")
+    }
+
+    private func track(
+        _ id: String, bpm: Double? = 124, key: String? = "8A", genre: String? = nil
+    ) -> LibraryTrack {
+        LibraryTrack.fixture(id: id, title: id, artist: "Artist", genre: genre, bpm: bpm, key: key)
+    }
+
+    private func suggested(
+        _ tracks: [LibraryTrack], played: Set<String> = [], gone: Set<String> = []
+    ) -> String? {
+        MatchSuggestion.best(
+            of: tracks, for: ref, window: MatchWindow(), played: played,
+            usable: { !gone.contains($0.id) })?.trackId
+    }
+
+    /// The deck suggests one song out of the crate: the playing track's own
+    /// genre first, then the crate's order; never one played tonight, one
+    /// on a deck or one whose file has gone (Daniel, 2026-12-25).
+    func testTheSuggestionIsTheOneToTryFirst() {
+        let playing = track("playing", genre: "Dub ")
+        let house = track("house", genre: "House")
+        let dub = track("dub", bpm: 126, key: "9A", genre: "dub")
+        let far = track("far", bpm: 140, genre: "Dub")
+        XCTAssertEqual(suggested([playing, house, dub, far]), "dub", "its own genre, though house is nearer")
+        XCTAssertEqual(suggested([playing, house, dub, far], played: ["dub"]), "house")
+        XCTAssertEqual(suggested([playing, house, dub, far], gone: ["dub"]), "house")
+        XCTAssertNil(suggested([playing, house, dub, far], played: ["dub", "house"]))
+        XCTAssertNil(suggested([playing, track("other-deck")]), "it is on the other deck already")
+        XCTAssertEqual(
+            suggested([track("playing"), dub, house]), "house", "no genre on the playing track: the crate's order")
+
+        // Several genres in one field, the main one first.
+        XCTAssertEqual(MatchSuggestion.genres("Hip-Hop - Mid Age"), ["hip-hop", "mid age"])
+        XCTAssertEqual(MatchSuggestion.genres("R&B/Soul"), ["r&b", "soul"])
+        XCTAssertEqual(MatchSuggestion.genres(nil), [])
+        let roots = track("playing", genre: "Reggae - Roots")
+        XCTAssertEqual(
+            suggested([roots, track("none", genre: "House"), track("some", genre: "Funk - Roots"),
+                       track("main", bpm: 126, genre: "Reggae - Modern")]), "main")
+        XCTAssertEqual(
+            suggested([roots, track("none", genre: "House"), track("some", bpm: 126, genre: "Funk - Roots")]), "some")
+
+        let best = MatchSuggestion.best(
+            of: [playing, dub], for: ref, window: MatchWindow(), played: [], usable: { _ in true })
+        XCTAssertEqual(best, MatchSuggestion(playingId: "playing", trackId: "dub", label: "dub · Artist"))
     }
 
     /// The loop row is mappable: each length on the ladder and both

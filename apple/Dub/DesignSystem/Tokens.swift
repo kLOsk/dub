@@ -198,9 +198,6 @@ enum DubColor {
     /// siren's own thing while it's wailing.
     static let siren = Color(hex: 0xFF5247)
 
-    /// The DUB FX table's wood, until its picture is in.
-    static let rigTable = Color(hex: 0x1B1816)
-
     // ----- Overview strip (M10.5c) ---------------------------------
 
     /// Deck A's amplitude colour in the Track Overview strip.
@@ -590,12 +587,13 @@ enum DubLayout {
     /// pane — but it may not shrink past what one column of cue rows and
     /// the loop control need side by side.
     ///
-    /// The cue bank is four cells wide and does not reflow, so it is
-    /// the binding constraint: four `cueCellMinWidth` plus the three
-    /// gaps between them, plus the column's own padding and the signal
-    /// tab. The loop sits under it on its own line and is narrower.
+    /// The pads are four to a row and do not reflow: four
+    /// `cueCellMinWidth` plus the three gaps between them, plus the
+    /// column's own padding and the signal tab. The loop row and the
+    /// deck's top row have to fit the same width
+    /// (`test_deckColumn_floorHoldsItsRows`).
     static let performanceDeckColumnMinWidth: CGFloat =
-        cueCellMinWidth * 4 + DubSpacing.sm * 3 + DubSpacing.md * 2 + deckSignalTabWidth
+        cueCellMinWidth * 4 + DubSpacing.sm * 4 + DubSpacing.md + deckSignalTabWidth
 
     /// The playing waveform absorbs the width the pad column leaves,
     /// up to this cap; past it the remainder stays as the §9.6.1
@@ -616,8 +614,15 @@ enum DubLayout {
     /// 2026-11-14), when the deck region was cut to the columns' height:
     /// a shorter strip read better narrower too (the DJ's ask). The
     /// width goes back to the deck columns.
+    ///
+    /// The floor went back up to 84 on 2026-12-25, when the tempo moved
+    /// over the strip: that is the width `173.9` and its padlock need.
     static let performanceWaveformWidthCap: CGFloat = 120
-    static let performanceWaveformMinWidth: CGFloat = 56
+    static let performanceWaveformMinWidth: CGFloat = 84
+
+    /// The tempo, key and pitch over each strip (`DeckTempoHeader`). It
+    /// covers the strip's top, which is what has already played.
+    static let deckTempoHeight: CGFloat = 48
 
     /// The shortest the Prep playing strip is allowed to get before the
     /// pad bar starts giving up height instead.
@@ -673,28 +678,10 @@ enum DubLayout {
     /// end on one baseline and the library starts there.
     static let prepSectionContent: CGFloat = 88
 
-    /// The narrowest a hot-cue row may be laid out at. A row carries a
-    /// colour spine, an index, a name and a timecode; below this the
-    /// name has nothing left to truncate to. `CueRowBank` uses it as
-    /// each column's minimum, which is what lets Performance's deck
-    /// column choose its own column count from the width it is given.
-    ///
-    /// 164 rather than a rounder 186 for a measured reason. A 1440 pt
-    /// window leaves each deck column 349 pt of inner width, and two
-    /// columns need `2 × this + DubSpacing.sm`. At 186 the commonest
-    /// laptop screen got one tall column of eight and overflowed its
-    /// pane; 164 fits two with room to spare, and the row still holds
-    /// `FIRST VERSE` before it truncates.
-    /// `PerformanceLayoutTests.test_deckColumn_laptopWidthAffordsTwoCueColumns`
-    /// is what holds this number to that claim.
-    /// Floor for one cue cell in the four-wide bank. Number (10) +
-    /// colour bar (3) + timecode (~36) + the gaps between them come to
-    /// about 90; the rest is the name, which truncates. Below this the
-    /// name has no room at all and the cell stops being worth its
-    /// width.
-    static let cueCellMinWidth: CGFloat = 118
-
-    static let cueRowMinWidth: CGFloat = 164
+    /// The narrowest a hot-cue pad may be laid out at: its key cap (20)
+    /// and the space around it leave a name about 60 pt, which holds
+    /// `Breakdown` at the smallest size `PadNameFit` uses.
+    static let cueCellMinWidth: CGFloat = 104
 
     /// Height of a hot-cue row where the bank is not pinned to a
     /// height. A row sized by its own text lands around 18 pt, which
@@ -707,25 +694,10 @@ enum DubLayout {
     /// `test_deckColumn_fitsThePane_onALaptopScreen` is the ceiling.
     static let cueRowHeight: CGFloat = 38
 
-    /// Everything the rack has left after the sample shelf's floor,
-    /// derived from the window budget rather than typed.
-    ///
-    /// `test_prepRackFitsTheNarrowestWindow` holds the rack inside a
-    /// 960 pt window. With the loop gutter gone Prep is two sections,
-    /// so the sum is cue + shelf + one `xl` gap; the shelf is the
-    /// flexible one and this takes the rest. That works out to about
-    /// 170 pt per cue cell — enough for "set at playhead" and a short
-    /// name beside the timecode, where the old 380 (two cells at 186,
-    /// from when the bank ran four rows deep) gave four cells 95 and
-    /// truncated them to "set at p...".
-    static let prepCueColumn: CGFloat =
-        mainWindowMinWidth - DubSpacing.lg * 2 - prepSampleShelfMin - DubSpacing.xl
-    /// The shelf has no maximum — it takes whatever the other two
-    /// sections leave. There is no fourth Prep section planned (the
-    /// beatgrid editor was ruled out: setting the 1 plus Analyze is
-    /// enough), so reserving trailing width would only recreate the dead
-    /// space this redesign removed.
-    static let prepSampleShelfMin: CGFloat = 200
+    /// The narrowest either half of the Prep rack may get: four cue pads or
+    /// four sample pads. The halves share the window evenly
+    /// (`test_prepRackFitsTheNarrowestWindow`).
+    static let prepRackHalfMin: CGFloat = cueCellMinWidth * 4 + DubSpacing.sm * 3
 
     /// Narrowest width at which the Prep grid renders three columns
     /// without clipping. `PerformanceLayoutTests` asserts this stays
@@ -775,41 +747,29 @@ enum DubLayout {
     /// which here is the full column width rather than 26 pt of it.
     static let deckColumnOverviewHeight: CGFloat = 56
 
-    /// The echo-out block beside the loop. 96 clipped its own heading
-    /// to `E…`; there is room to spare beside the loop, so it takes it.
-    /// Was 150 when the echo shared its row with the loop alone; the
-    /// SCRATCH pads joined the row (PRD §7.2) and the three have to
-    /// clear the column's floor together. "ECHO OUT" at the caps size
-    /// is ~72 pt; 96 leaves it air on both sides.
-    static let deckColumnEchoWidth: CGFloat = 96
-    /// Floor for one Quick Scratch pad in the deck column's trigger
-    /// row; the four pads share the row's slack above it, while the
-    /// loop and the echo keep their widths. A name at the floor is five
-    /// or six characters before it scales down; the tooltip has the
-    /// rest.
-    static let deckColumnScratchPadMinWidth: CGFloat = 42
-    /// The SCRATCH block's floor: four pads and three `xs` gaps.
-    static let deckColumnScratchRowMinWidth: CGFloat =
-        deckColumnScratchPadMinWidth * 4 + DubSpacing.xs * 3
+    /// A Quick Scratch pad: its key and its sample's shape over the name.
+    static let deckColumnScratchPadHeight: CGFloat = 56
 
-    /// The loop row inside Performance's column — the same height as
-    /// the echo button beside it, so the pair reads as one row of
-    /// controls rather than two sizes of thing. The buttons themselves
-    /// stand this tall; there is no box around them to inset from.
-    static let deckColumnLoopHeight: CGFloat = deckColumnEchoHeight
+    /// The deck column's last row: the loop, and ECHO OUT at its end.
+    static let deckColumnLoopHeight: CGFloat = 40
 
-    /// Echo out, and with it the loop box beside it.
-    static let deckColumnEchoHeight: CGFloat = 44
+    /// Between the deck column's groups — the map, the marks, the
+    /// scratches, the loop.
+    static let deckColumnGroupGap: CGFloat = 12
+    /// A group's label and the gap under it.
+    static let deckColumnLabelHeight: CGFloat = 12
+    static let deckColumnLabelGap: CGFloat = 4
 
     /// The signal slide-out's tab, which sits on each deck's outer edge
     /// *over* the column. The column insets its outer padding by this
     /// much, or the tab prints straight through the section headings.
     static let deckSignalTabWidth: CGFloat = 18
     static let deckSignalTabHeight: CGFloat = 96
-    /// Down from the pane's top: beside the artist and title, clear of the
-    /// overview under them. Centred, the tab stood right against the
-    /// jump-to-start button, one press from the other (Daniel, 2026-12-23).
-    static let deckSignalTabTop: CGFloat = 56
+    /// Down from the pane's top: beside the source switch and the names,
+    /// clear of the overview under them. Centred, the tab stood right
+    /// against the jump-to-start button, one press from the other (Daniel,
+    /// 2026-12-23).
+    static let deckSignalTabTop: CGFloat = 20
 
     /// The signal panel's open width. A token because the drawer
     /// animates *to* it — the panel's frame and the tab's position are
