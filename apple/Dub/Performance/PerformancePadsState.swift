@@ -45,12 +45,6 @@ struct PerformancePadsState: Equatable {
     // firing the focused deck, so it lives once in `GlobalRackBar`
     // rather than twice in the deck columns. Its ~134 pt per column is
     // most of what used to overflow this pane.
-
-    /// Preferences gate, default off (the per-deck rack is dormant
-    /// pending the FX-channel rebuild — UI-BACKLOG F-38).
-    var rackEnabled: Bool = false
-    var rackActive: [Bool] = [false, false, false, false]
-    var rackMacro: [Double] = [0.5, 0.5, 0.5, 0.5]
 }
 
 /// What the pads fire. Separate from the state so the state stays
@@ -73,6 +67,4 @@ struct PerformancePadsCallbacks {
     var onLoopOut: () -> Void = {}
     var onExit: () -> Void = {}
     var onEchoToggle: () -> Void = {}
-    var onRackToggle: (_ index: Int) -> Void = { _ in }
-    var onRackMacro: (_ index: Int, _ value: Double) -> Void = { _, _ in }
 }

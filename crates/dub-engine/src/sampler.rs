@@ -197,12 +197,19 @@ impl SamplerVoice {
     }
 
     /// Sum this voice's block into `out`'s stereo pair starting at `first`.
-    /// The same block again for a second deck.
+    /// The same block again for a second deck. `level` is the rack's own
+    /// ([`crate::Command::SamplerLevel`]), at the block's start and its end.
     ///
     /// Adds; never writes. RT-safe: no allocation, no locks, and the
     /// source read goes through [`Track::frame`], which returns silence
     /// past the decode watermark rather than blocking.
-    pub fn render_add(&mut self, out: &mut [f32], num_channels: usize, first: usize) {
+    pub fn render_add(
+        &mut self,
+        out: &mut [f32],
+        num_channels: usize,
+        first: usize,
+        level: [f32; 2],
+    ) {
         let mut take = self.block;
         if !take.playing && take.tail_frame.is_none() {
             return;
@@ -212,6 +219,9 @@ impl SamplerVoice {
         };
         let frames = out.len() / num_channels;
         let total = source.frames();
+        let mut gain = self.gain * level[0];
+        #[allow(clippy::cast_precision_loss)]
+        let gain_step = self.gain * (level[1] - level[0]) / frames.max(1) as f32;
 
         for f in 0..frames {
             let mut left = 0.0f32;
@@ -255,8 +265,9 @@ impl SamplerVoice {
             }
 
             let o = f * num_channels + first;
-            out[o] += left * self.gain;
-            out[o + 1] += right * self.gain;
+            out[o] += left * gain;
+            out[o + 1] += right * gain;
+            gain += gain_step;
         }
         self.take = take;
     }
@@ -362,7 +373,7 @@ mod tests {
     fn render(voice: &mut SamplerVoice, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; frames * 2];
         voice.begin_block();
-        voice.render_add(&mut out, 2, 0);
+        voice.render_add(&mut out, 2, 0, [1.0; 2]);
         out
     }
 
@@ -401,7 +412,7 @@ mod tests {
 
         let mut out = vec![0.4f32; 64 * 2];
         voice.begin_block();
-        voice.render_add(&mut out, 2, 0);
+        voice.render_add(&mut out, 2, 0, [1.0; 2]);
         assert!(
             out.iter().all(|s| *s >= 0.4),
             "the deck's audio must survive underneath"
@@ -579,7 +590,7 @@ mod tests {
         // Four channels, deck B's pair at offset 2.
         let mut out = vec![0.0f32; 64 * 4];
         voice.begin_block();
-        voice.render_add(&mut out, 4, 2);
+        voice.render_add(&mut out, 4, 2, [1.0; 2]);
         assert!(
             out.chunks_exact(4).all(|f| f[0] == 0.0 && f[1] == 0.0),
             "deck A's pair must stay untouched"

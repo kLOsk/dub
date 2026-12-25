@@ -1,9 +1,9 @@
 //! A control value that glides to where it is set.
 //!
-//! The DUB FX channel's knobs arrive as steps — a drag sends about sixty
+//! The DUB FX knobs arrive as steps — a drag sends about sixty
 //! values a second — and a gain or a loop coefficient taken in steps is a
 //! zipper: nine of the rack's knobs read 4–134× sharper on a drag than held
-//! still (`dub-engine/tests/fx_by_ear.rs`). A [`Glide`] moves a fraction of
+//! still (2026-11-28; `dub-engine/tests/dub_rig.rs` checks it now). A [`Glide`] moves a fraction of
 //! the way to its target each sample, a few milliseconds in all, which a
 //! hand on the knob cannot tell from instant.
 
@@ -64,9 +64,86 @@ impl Glide {
     }
 }
 
+/// How long a box takes to come in or go out on its switch. Switched in
+/// one sample a filter clicks; 5 ms is under anything a hand on the switch
+/// can tell apart from instant.
+const SWITCH_SECS: f32 = 0.005;
+
+/// A switch that fades: 0 is out, 1 is in, with a smooth start and end.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Switch {
+    on: bool,
+    at: f32,
+    step: f32,
+}
+
+impl Switch {
+    pub(crate) fn new(on: bool, sample_rate: f32) -> Self {
+        Self::over(SWITCH_SECS, on, sample_rate)
+    }
+
+    /// A switch that takes `secs` from one side to the other.
+    pub(crate) fn over(secs: f32, on: bool, sample_rate: f32) -> Self {
+        Self {
+            on,
+            at: f32::from(u8::from(on)),
+            step: 1.0 / (secs * sample_rate).max(1.0),
+        }
+    }
+
+    pub(crate) fn set(&mut self, on: bool) {
+        self.on = on;
+    }
+
+    pub(crate) fn is_on(self) -> bool {
+        self.on
+    }
+
+    /// Out, with nothing left to fade: the box can be skipped.
+    pub(crate) fn is_silent(self) -> bool {
+        !self.on && self.at <= 0.0
+    }
+
+    pub(crate) fn snap(&mut self) {
+        self.at = f32::from(u8::from(self.on));
+    }
+
+    /// One sample of the fade; the gain now.
+    #[inline]
+    pub(crate) fn next(&mut self) -> f32 {
+        self.at = if self.on {
+            (self.at + self.step).min(1.0)
+        } else {
+            (self.at - self.step).max(0.0)
+        };
+        self.at * self.at * (3.0 - 2.0 * self.at)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_fades_all_the_way_and_no_step_shows() {
+        let mut s = Switch::new(false, 48_000.0);
+        assert!(s.is_silent());
+        s.set(true);
+        let (mut last, mut biggest) = (0.0_f32, 0.0_f32);
+        for _ in 0..241 {
+            let v = s.next();
+            biggest = biggest.max(v - last);
+            last = v;
+        }
+        assert!((last - 1.0).abs() < 1e-6, "ended at {last}");
+        assert!(biggest < 0.01, "a step of {biggest}");
+        s.set(false);
+        assert!(!s.is_silent(), "still fading");
+        for _ in 0..241 {
+            s.next();
+        }
+        assert!(s.is_silent());
+    }
 
     #[test]
     fn a_glide_lands_within_milliseconds_and_never_steps() {

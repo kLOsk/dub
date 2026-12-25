@@ -5,7 +5,7 @@
 > that grows stops being read, and an unread status page is how
 > `docs/html/` drifted ten milestones before anyone noticed.
 >
-> Last updated: 2026-11-19 (alpha.5 + main). Everything shipped up to alpha.2, and
+> Last updated: 2026-12-24 (alpha.5 + main). Everything shipped up to alpha.2, and
 > the rig rounds before it, moved to `SHIPPED.md` on 2026-11-15.
 
 ## Where the branch is
@@ -1702,16 +1702,17 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
    set behind the stretcher, a proper reader between samples, tracks given
    back, cues out of a loop, A+B samples, Quick Scratch clicks and THRU. Daniel's
    three decisions are open.
-2. **Redo the whole DUB FX section, sound and visuals.** Daniel: the old DSP is
-   not good, "we'll redo the whole dub fx section including visuals". Space Echo
-   (`re201.rs`), Big Knob (`bigknob.rs`) and phaser (`phaser.rs`) are still the
-   old code and nothing but the parked rack uses them; the spring is already
-   rebuilt (its DECAY figure on the panel is still worked out for the old one,
-   `FxRackUnits.swift`). Way of working that got the siren right: read how the real unit is
-   modelled, measure ours against it, a listening page to pick from, then the
-   app. The panel (`FxChannelPane`, `FxRackUnits`, `FxHardware`) is drawn again
-   too: ask for photos of the gear Daniel has in mind first. What it is *for*
-   stands (one-turntable dub, a deck's channel on the mixer's send; F-38).
+2. **Redo the whole DUB FX section, sound and visuals. Built 2026-12-24, not
+   heard on the rig yet** (FFI 102). Daniel approved the drawn rig, then asked
+   for it built and the old section removed. One turntable plays, the other deck
+   is a table of gear, and the effects work on the record inside Dub; no
+   mixer send needed. New sound (`bass_bin.rs`, `seasick.rs`,
+   `round_trip.rs`, the wiring and the record swap in `dub_rig.rs`), new
+   surface (`apple/Dub/Rig/`), pictures drawn by `tools/rig-art`. What it does
+   is PRD §6.3; what is open is F-38; what to listen for is RIG-CHECKLIST §6.
+   CHANGE follows how Daniel swaps records (2026-12-25): the record's channel
+   opens again when the old one is off, so the next is cued in the headphones
+   while the echo holds. Next on it: a MIDI controller for the knobs.
 
 Also waiting: the mirrored deck layout rework, and new README, manual and
 website pictures after it (they still show the old siren box).

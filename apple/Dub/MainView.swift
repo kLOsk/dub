@@ -386,36 +386,14 @@ struct DeckState: Equatable {
     var sirenRate: Double = 0.0
     var sirenContinuous: Bool = false
 
-    /// Vintage-FX rack engaged flags, in `RackFx` order
-    /// (`[Spring, SpaceEcho, BigKnob, Phaser]`). UI-local toggle state (the
-    /// rack effects never self-terminate, so there's no engine telemetry to
-    /// poll — the toggle is the truth). Lights each slot's button.
-    var rackActive: [Bool] = [false, false, false, false]
-    /// The DUB FX channel's Expert controls — each unit's own knobs (F-38).
-    /// UI-local like `rackActive`: the rack publishes no state, so what the
-    /// knob was set to is what the engine has.
-    var fxRack: FxRackControls = FxRackControls()
-    /// Where the synced Space Echo's tempo is coming from right now, as
-    /// the unit prints it; `nil` when SYNC is off or there is no tempo.
-    var fxEchoTempo: FxEchoTempo?
-    /// The channel's INPUT rocker — what is patched into the pair: the mixer's
-    /// send, or a mic straight in. A label the engine does not yet read
-    /// (F-38 stage 3 is the routing); the VU and the path line print it.
-    var fxInput: FxInputKind = .send
-    /// The channel's TRIM, in dB — the deck gain while the deck is the FX
-    /// channel. A track load sets the gain back to the track's own.
-    var fxTrimDb: Double = 0
-    /// Vintage-FX rack macro (super-knob) positions 0..1, same order.
-    var rackMacro: [Double] = [0.5, 0.5, 0.5, 0.5]
-
     /// Source-control state from `engine.deckTelemetry`, for the row-3
     /// Internal/Timecode switch. `hasTimecodeInput` gates whether the
     /// switch is shown at all.
     var hasTimecodeInput: Bool = false
 
     var controlMode: UInt8 = 0   // 0 internal · 1 timecode · 2 thru · 3 dub fx
-    /// The deck is the DUB FX channel — the rack on the mixer's send, not a
-    /// turntable (F-38). The pane, the bar and the pills all key off this.
+    /// The deck is the DUB FX rig, not a turntable (F-38). The table, the
+    /// bar and the pills all key off this.
     var isDubFx: Bool { controlMode == 3 }
     /// A live record through the engine — no track, but sound to throw.
     var isThru: Bool { controlMode == 2 }
@@ -1034,12 +1012,12 @@ final class WaveformAppModel: ObservableObject {
 
     /// The sampler's output rule resolved against the current master.
     var samplerOutputState: RackOutputState {
-        RackOutputState(samplerOutput, focused: focusedDeckForGridNudge, fxDeck: dubFxDeck)
+        rigOutput ?? RackOutputState(samplerOutput, focused: focusedDeckForGridNudge)
     }
 
     /// The siren's output rule resolved against the current master.
     var sirenOutputState: RackOutputState {
-        RackOutputState(sirenOutput, focused: focusedDeckForGridNudge, fxDeck: dubFxDeck)
+        rigOutput ?? RackOutputState(sirenOutput, focused: focusedDeckForGridNudge)
     }
 
     /// What every sampler slot is doing — sounding, and how far through.
@@ -1149,20 +1127,6 @@ final class WaveformAppModel: ObservableObject {
     private static let kSirenSnare = "dub.sirenSnare"
     static let sirenSnareDefault = "Fat"
 
-    /// Vintage-FX rack feature toggle (Preferences ▸ FX). When on, each deck's
-    /// pads carry the FX RACK panel (spring reverb · RE-201 space echo · Big
-    /// Knob HPF · phaser, each a toggle + one macro super-knob, PRD §6.3). Off
-    /// hides it and bypasses any engaged rack effect. Default on. Persisted
-    /// under `dub.rackFxEnabled`.
-    @Published var rackFxEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(rackFxEnabled, forKey: Self.kRackFxEnabled)
-            if !rackFxEnabled { disengageAllRackFx() }
-        }
-    }
-
-    private static let kRackFxEnabled = "dub.rackFxEnabled"
-
     /// Preferences ▸ Alpha: the master switch for features that work but
     /// are not finished. Off by default, and off it hides every one of them
     /// whatever its own switch says, so a DJ who turned one on before it was
@@ -1178,10 +1142,10 @@ final class WaveformAppModel: ObservableObject {
 
     private static let kAlphaFeatures = "dub.alphaFeatures"
 
-    /// The DUB FX channel's own switch (Preferences ▸ Alpha, F-38). When on,
-    /// each deck's source switch grows a fourth position, `DUB FX`: the deck
-    /// stops being a turntable and becomes the outboard rack on the mixer's
-    /// send. Default off — it is the dub DJ's feature, and a fourth segment
+    /// DUB FX's own switch (Preferences ▸ Alpha, F-38). When on, each deck's
+    /// source switch grows a fourth position, `DUB FX`: the deck stops being
+    /// a turntable and becomes a table of effects working on the other
+    /// deck's record. Default off — it is the dub DJ's feature, and a fourth segment
     /// on the switch is chrome a scratch set never uses. Turning it off puts
     /// any FX deck back on its internal clock. Persisted under
     /// `dub.dubFxEnabled`. Read `dubFxAvailable`, not this.
@@ -1236,12 +1200,21 @@ final class WaveformAppModel: ObservableObject {
 
     private static let kPhaseCounting = "dub.phaseCounting"
 
-    /// The deck that is the DUB FX channel right now, if one is.
+    /// The deck that is the DUB FX rig right now, if one is.
     var dubFxDeck: DeckSide? {
         if deckA.isDubFx { return .a }
         if deckB.isDubFx { return .b }
         return nil
     }
+
+    /// With the rig up, the siren and the samples are boxes on its table and
+    /// come out with it, whatever they are pinned to without one.
+    private var rigOutput: RackOutputState? {
+        dubFxDeck.map { RackOutputState($0 == .a ? .a : .b, focused: $0) }
+    }
+
+    /// The DUB FX table: what it is set to, and its way to the engine.
+    private(set) lazy var rig = RigStore(engine: engine)
 
     // MARK: Map mode (M18)
 
@@ -1298,25 +1271,22 @@ final class WaveformAppModel: ObservableObject {
         mapArmed = nil
     }
 
-    /// The FX rack's key bindings fire on whichever deck is the channel.
-    func fxToggleFromKey(_ unitIndex: Int) {
-        guard let side = dubFxDeck, let unit = FxRackUnit(rawValue: unitIndex) else { return }
-        toggleFxRackSlot(side, unit.slot)
-    }
-
-    func fxKickFromKey() {
-        guard let side = dubFxDeck else { return }
-        kickFxSpring(side)
-    }
-
-    func fxHoldFromKey() {
-        guard let side = dubFxDeck else { return }
-        toggleFxSpaceEchoHold(side)
-    }
-
-    func fxTapFromKey() {
-        guard let side = dubFxDeck else { return }
-        tapFxEcho(side)
+    /// The DUB FX table's keys, wherever they are pressed. Nothing when no
+    /// deck is the rig.
+    func rigKey(_ action: DubAction) {
+        guard rig.side != nil else { return }
+        switch action {
+        case .fxToggle(let i) where RigBox.table.indices.contains(i): rig.toggle(RigBox.table[i])
+        case .fxKick: rig.hitTank()
+        case .fxChange: rig.changeRecord()
+        case .fxBin(let up): rig.stepBin(up: up)
+        case .fxTopsOut: rig.toggleTopsOut()
+        case .fxHead(let i): rig.toggleHead(i)
+        case .fxSource: rig.nextSource()
+        case .fxHold: rig.toggleHold()
+        case .fxTap: rig.tap()
+        default: break
+        }
     }
 
     /// Per-source library-import enables (Preferences ▸ Libraries). When a
@@ -1909,12 +1879,6 @@ final class WaveformAppModel: ObservableObject {
             UserDefaults.standard.object(forKey: Self.kSirenDelaySync) as? Bool ?? true
         self.sirenSnare =
             UserDefaults.standard.string(forKey: Self.kSirenSnare) ?? Self.sirenSnareDefault
-        // Deferred to post-release (the rack is being reworked into a deck-role
-        // FX channel — see memory). Default OFF and no Preferences toggle, so
-        // the deprecated per-deck rack UI stays hidden; the view + DSP + engine
-        // code remain in-tree, dormant, for the post-release rebuild.
-        self.rackFxEnabled =
-            UserDefaults.standard.object(forKey: Self.kRackFxEnabled) as? Bool ?? false
         self.alphaFeaturesEnabled = UserDefaults.standard.bool(forKey: Self.kAlphaFeatures)
         self.dubFxEnabled =
             UserDefaults.standard.object(forKey: Self.kDubFxEnabled) as? Bool ?? false
@@ -2826,7 +2790,7 @@ final class WaveformAppModel: ObservableObject {
         tallyPlayed()
         watchInterface()
         watchInterfaceRate()
-        syncFxEcho()
+        followRig()
         recomputeMaster()
         pollSampler()
         logSignalDiagnostics()
@@ -3068,7 +3032,7 @@ final class WaveformAppModel: ObservableObject {
         guard isRunning, deck.isThru else { return }
         let now = ProcessInfo.processInfo.systemUptime
         var taps = thruTaps[side] ?? []
-        let startsRun = taps.last.map { now - $0 > FxRackControls.tapRunGapSecs } ?? true
+        let startsRun = taps.last.map { now - $0 > TapTempo.runGapSecs } ?? true
         taps.append(now)
         taps.removeAll { now - $0 > 8 }
         thruTaps[side] = taps
@@ -3086,7 +3050,7 @@ final class WaveformAppModel: ObservableObject {
         }
         // A tempo takes three taps, as on a track: two would turn a
         // double-tap on the 1 into a tempo.
-        guard let bpm = FxRackControls.tappedBpm(taps, minTaps: 3) else { return }
+        guard let bpm = TapTempo.bpm(taps, minTaps: 3) else { return }
         let record = deck.thruNeedleUp ? deck.thruRecordSeq &+ 1 : deck.thruRecordSeq
         if !deck.thruNeedleUp, let heard = deck.thruBpm,
            let factor = Self.thruScale(forTap: bpm, heard: heard)
@@ -3098,7 +3062,6 @@ final class WaveformAppModel: ObservableObject {
             deck.thruTap = DeckState.ThruTap(bpm: (bpm * 10).rounded() / 10, recordSeq: record)
         }
         setState(deck, for: side)
-        syncFxEcho(exact: true)
     }
 
     /// The multiples of a measured tempo a tap can pick: the ways a
@@ -3164,7 +3127,6 @@ final class WaveformAppModel: ObservableObject {
                 ? nil : DeckState.ThruScale(factor: next, recordSeq: record)
         }
         setState(deck, for: side)
-        syncFxEcho(exact: true)
     }
 
     /// Drop the tap and the scale: the readout goes back to what the
@@ -3176,7 +3138,6 @@ final class WaveformAppModel: ObservableObject {
         deck.thruScale = nil
         thruTaps[side] = nil
         setState(deck, for: side)
-        syncFxEcho(exact: true)
     }
 
     /// The tempos a THRU override may land on.
@@ -3302,9 +3263,9 @@ final class WaveformAppModel: ObservableObject {
         next.controlMode = tele.controlMode
         // The input level is not stored: it never sits still, and carried
         // here it republished the deck every poll — on a turntable deck
-        // for a meter nobody was looking at, on the DUB FX channel for
-        // one that rebuilt the whole rack 30×/s (rig, 2026-09-26). The FX
-        // pane's meter reads the engine on its own layers.
+        // for a meter nobody was looking at, on a DUB FX deck for one that
+        // rebuilt everything around it 30×/s (rig, 2026-09-26). The rig's
+        // table reads the engine on its own layers.
         next.sourceClass = tele.sourceClass
         next.calibrated = tele.calibrated
         next.calibrating = tele.calibrating
@@ -5894,37 +5855,32 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    /// Select DUB FX — the deck becomes the outboard rack on the mixer's
-    /// send (the deck-header switch, F-38). Like Thru, the live input is the
-    /// source, so the loaded file is unloaded and the model forgets it. The
-    /// rack's Expert controls and the trim are pushed so the engine has
-    /// what the faces show, and the channel starts with every unit bypassed
-    /// (a send with four effects already in it is not a starting point).
+    /// Select DUB FX — the deck becomes the table of dub gear (`Dub/Rig`),
+    /// working on the record the other deck plays. The deck plays nothing of
+    /// its own then, so a loaded file is unloaded and the model forgets it.
+    /// One table: with the other deck on DUB FX already, that one goes back
+    /// to its own clock. `followRig` sets the table up once the engine says
+    /// the deck has switched.
     func setDeckDubFx(side: DeckSide) {
         guard dubFxAvailable else { return }
+        let other: DeckSide = side == .a ? .b : .a
+        if state(for: other).isDubFx { setDeckInternal(side: other) }
         try? engine.setDeckControlMode(deckIdx: side.ffiDeckIdx, mode: .fx)
         disengageEchoIfEngaged(side)
         var s = state(for: side)
         let hadLibraryTrack = s.loadedLibraryTrackId != nil
         s.clearLoadedTrack()
-        s.rackActive = [false, false, false, false]
-        // A hold left on from the last time would sustain whatever reaches
-        // the tape first.
-        s.fxRack.spaceEchoHold = false
         setState(s, for: side)
         if hadLibraryTrack {
             let deck: UInt32 = (side == .a) ? 0 : 1
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             try? library.historyDeckUnloaded(deck: deck, timestampMs: nowMs)
         }
-        pushFxRack(side)
-        try? engine.setFxInputTrim(deckIdx: side.ffiDeckIdx, db: Float(s.fxTrimDb))
-        try? engine.setFxInputMono(deckIdx: side.ffiDeckIdx, mono: s.fxInput == .mic)
     }
 
     /// The feature was switched off: any FX deck goes back to its internal
-    /// clock, the rack bypassed, so nothing keeps processing a send the
-    /// switch can no longer show.
+    /// clock, so nothing keeps working on a record behind a switch that can
+    /// no longer show it.
     private func leaveDubFxEverywhere() {
         // HOLD is part of the DUB FX set; with the feature off its button
         // is gone, so nothing may be left held behind it.
@@ -5935,15 +5891,7 @@ final class WaveformAppModel: ObservableObject {
             try? engine.setEchoHold(deckIdx: side.ffiDeckIdx, on: false)
         }
         for side in [DeckSide.a, DeckSide.b] where state(for: side).isDubFx {
-            var s = state(for: side)
-            s.rackActive = [false, false, false, false]
-            setState(s, for: side)
             guard isRunning else { continue }
-            for index in 0..<4 {
-                if let fx = rackFx(index) {
-                    try? engine.setRackFxActive(deckIdx: side.ffiDeckIdx, fx: fx, active: false)
-                }
-            }
             try? engine.setDeckControlMode(deckIdx: side.ffiDeckIdx, mode: .internalPlay)
         }
     }
@@ -6950,7 +6898,7 @@ final class WaveformAppModel: ObservableObject {
         // in absolute time rather than beat-locked) — better than a silent
         // no-op on an un-analysed track. A THRU record's tempo is the
         // deck's live one — tracked, or tapped on the deck — and failing
-        // that the Space Echo's TAP; both are at the platter's real speed
+        // that the DUB FX rig's TAP; both are at the platter's real speed
         // already.
         //
         // With the other deck the master and playing, the echo keeps
@@ -6981,7 +6929,7 @@ final class WaveformAppModel: ObservableObject {
         let bpm = Self.echoOutTempo(
             own: tempoAsHeard(side),
             master: otherLeads ? tempoAsHeard(other) : nil,
-            tapped: dubFxDeck.flatMap { state(for: $0).fxRack.spaceEchoTapBpm })
+            tapped: rig.side == nil ? nil : rig.tappedBpm)
         return (bpm, otherLeads ? other : side)
     }
 
@@ -6998,7 +6946,7 @@ final class WaveformAppModel: ObservableObject {
 
     /// The tempo an echo-out keeps: the master deck's when that is the
     /// other deck (`master`), else the deck's own, else the tempo tapped
-    /// on the Space Echo, else 120.
+    /// on the DUB FX table, else 120.
     nonisolated static func echoOutTempo(own: Double?, master: Double?, tapped: Double?) -> Double {
         for tempo in [master, own, tapped] {
             if let tempo, tempo > 0 { return tempo }
@@ -7071,10 +7019,12 @@ final class WaveformAppModel: ObservableObject {
     /// box's own keys both come through here so the pill is never a lie
     /// about where a key lands. A tone sounds until `letGoSiren`.
     func pressSiren(index: Int) {
-        guard isRunning, sirenEnabled, sirenPresetLabels.indices.contains(index) else { return }
+        guard isRunning, sirenEnabled || dubFxDeck != nil, sirenPresetLabels.indices.contains(index)
+        else { return }
         lastSirenShot = index
         let decks = sirenOutputState.decks
         sirenKeysDown[index] = decks
+        rig.sirenDown.insert(index)
         for side in decks {
             fireSirenPreset(side, index: index)
         }
@@ -7083,7 +7033,9 @@ final class WaveformAppModel: ObservableObject {
     /// Siren key `index` came up: its tone stops and the echo carries it, the
     /// laser stops firing. A snare plays through.
     func letGoSiren(index: Int) {
-        guard let decks = sirenKeysDown.removeValue(forKey: index), isRunning else { return }
+        guard let decks = sirenKeysDown.removeValue(forKey: index) else { return }
+        rig.sirenDown.remove(index)
+        guard isRunning else { return }
         for side in decks {
             try? engine.letGoSiren(deckIdx: side.ffiDeckIdx, presetId: UInt32(index))
         }
@@ -7246,211 +7198,22 @@ final class WaveformAppModel: ObservableObject {
         pushSirenVoice(side)
     }
 
-    /// Map a rack slot index (0..3) to the generated FFI `RackFx`. Order is
-    /// load-bearing — it must match the engine's `FxSlot` / `RackFx`.
-    private func rackFx(_ index: Int) -> RackFx? {
-        switch index {
-        case 0: return .spring
-        case 1: return .spaceEcho
-        case 2: return .bigKnob
-        case 3: return .phaser
-        default: return nil
+    // MARK: DUB FX — the rig (PRD §6.3)
+
+    /// The record's tempo for the echo: the playing deck's, as the room hears
+    /// it. `nil` keeps what the echo has, or what was tapped.
+    private var rigRecordBpm: Double? {
+        guard let fx = dubFxDeck else { return nil }
+        return tempoAsHeard(fx == .a ? .b : .a)
+    }
+
+    /// On every poll: the table stands on the deck whose source switch says
+    /// DUB FX, and the echo keeps the record's time.
+    private func followRig() {
+        if rig.side != dubFxDeck {
+            if let side = dubFxDeck { rig.enter(on: side) } else { rig.leave() }
         }
-    }
-
-    /// Toggle vintage-FX rack slot `index` on `side` (engage / bypass). Applies
-    /// the slot's current macro so engaging picks up where the knob sits.
-    func toggleRackFx(_ side: DeckSide, _ index: Int) {
-        guard isRunning, rackFxEnabled, let fx = rackFx(index) else { return }
-        var deck = state(for: side)
-        guard index < deck.rackActive.count else { return }
-        let newActive = !deck.rackActive[index]
-        deck.rackActive[index] = newActive
-        setState(deck, for: side)
-        try? engine.setRackFx(
-            deckIdx: side.ffiDeckIdx,
-            fx: fx,
-            active: newActive,
-            macroValue: Float(deck.rackMacro[index]))
-    }
-
-    /// Set rack slot `index`'s macro (super-knob, 0..1) on `side`. The engine
-    /// applies the macro whether or not the slot is engaged, so the knob is
-    /// "armed" before you toggle it on.
-    func setRackMacro(_ side: DeckSide, _ index: Int, _ value: Double) {
-        guard isRunning, let fx = rackFx(index) else { return }
-        var deck = state(for: side)
-        guard index < deck.rackMacro.count else { return }
-        deck.rackMacro[index] = value
-        setState(deck, for: side)
-        try? engine.setRackFx(
-            deckIdx: side.ffiDeckIdx,
-            fx: fx,
-            active: deck.rackActive[index],
-            macroValue: Float(value))
-    }
-
-    // MARK: DUB FX channel — the Expert rack (F-38)
-
-    /// The IN/OUT toggle on a unit's face: engage or bypass slot `index`
-    /// without touching its controls (`set_rack_fx` would re-apply the macro).
-    func toggleFxRackSlot(_ side: DeckSide, _ index: Int) {
-        guard isRunning, let fx = rackFx(index) else { return }
-        var deck = state(for: side)
-        guard index < deck.rackActive.count else { return }
-        deck.rackActive[index].toggle()
-        let active = deck.rackActive[index]
-        setState(deck, for: side)
-        try? engine.setRackFxActive(deckIdx: side.ffiDeckIdx, fx: fx, active: active)
-    }
-
-    /// Set the channel's Expert controls in one go — the faces hand back a
-    /// whole `FxRackControls` with the one knob changed.
-    func setFxRack(_ side: DeckSide, _ controls: FxRackControls) {
-        var deck = state(for: side)
-        deck.fxRack = controls
-        setState(deck, for: side)
-        pushFxRack(side)
-    }
-
-    /// HOLD on the Space Echo — a toggle: the tape keeps what it has and
-    /// sustains through a record swap.
-    func toggleFxSpaceEchoHold(_ side: DeckSide) {
-        var c = state(for: side).fxRack
-        c.spaceEchoHold.toggle()
-        setFxRack(side, c)
-    }
-
-    /// TAP on the Space Echo: the music's tempo for SYNC when the deck
-    /// playing it has none — a real record in THRU. Tapping turns SYNC on.
-    func tapFxEcho(_ side: DeckSide) {
-        let now = ProcessInfo.processInfo.systemUptime
-        fxEchoTaps.append(now)
-        fxEchoTaps.removeAll { now - $0 > 8 }
-        var c = state(for: side).fxRack
-        c.spaceEchoSync = true
-        if let bpm = FxRackControls.tappedBpm(fxEchoTaps) {
-            c.spaceEchoTapBpm = bpm
-        }
-        setFxRack(side, c)
-        syncFxEcho(exact: true)
-    }
-
-    /// TAP's presses, seconds of uptime. Not state anything draws.
-    private var fxEchoTaps: [TimeInterval] = []
-
-    /// The tempo SYNC follows: the music deck's — a THRU record's live
-    /// tempo (tracked, or tapped on the deck), or a track's analysed tempo
-    /// at the platter's pitch — else the tempo tapped on the unit.
-    private func fxEchoTempo(fxSide: DeckSide) -> FxEchoTempo? {
-        let music: DeckSide = fxSide == .a ? .b : .a
-        let deck = state(for: music)
-        if let thru = deck.thruReadout?.tempo {
-            return FxEchoTempo(source: .deck(music), bpm: thru)
-        }
-        if deck.hasTrack, !deck.isThru, let base = deck.playingBpm, base > 0 {
-            let live = base * (1 + (livePitchPercent(music) ?? 0) / 100)
-            return FxEchoTempo(source: .deck(music), bpm: live)
-        }
-        return state(for: fxSide).fxRack.spaceEchoTapBpm.map { FxEchoTempo(source: .tap, bpm: $0) }
-    }
-
-    /// SYNC, on every poll. The repeat follows the platter's pitch, so it
-    /// moves while the DJ rides the fader — but the state, which rebuilds
-    /// the rack, only changes past `FxRackControls.syncMovesRepeat`'s
-    /// threshold. `exact` for the DJ's own act, which lands as tapped.
-    private func syncFxEcho(exact: Bool = false) {
-        guard let side = dubFxDeck else { return }
-        var deck = state(for: side)
-        guard deck.fxRack.spaceEchoSync, let tempo = fxEchoTempo(fxSide: side),
-              let ms = FxRackControls.syncedRepeatMs(
-                bpm: tempo.bpm, division: deck.fxRack.spaceEchoDivision)
-        else {
-            if deck.fxEchoTempo != nil {
-                deck.fxEchoTempo = nil
-                setState(deck, for: side)
-            }
-            return
-        }
-        guard FxRackControls.syncMovesRepeat(
-            fromMs: deck.fxRack.spaceEchoRepeatMs, toMs: ms,
-            sourceChanged: deck.fxEchoTempo?.source != tempo.source, exact: exact)
-        else { return }
-        deck.fxRack.spaceEchoRepeatMs = ms
-        deck.fxEchoTempo = tempo
-        setState(deck, for: side)
-        pushSpaceEcho(side)
-    }
-
-    /// KICK — Tubby's thunder into the spring tank. Momentary.
-    func kickFxSpring(_ side: DeckSide) {
-        guard isRunning else { return }
-        try? engine.kickRackSpring(deckIdx: side.ffiDeckIdx)
-    }
-
-    /// The channel's TRIM knob, in dB.
-    func setFxInputTrim(_ side: DeckSide, db: Double) {
-        var deck = state(for: side)
-        deck.fxTrimDb = db
-        setState(deck, for: side)
-        guard isRunning else { return }
-        try? engine.setFxInputTrim(deckIdx: side.ffiDeckIdx, db: Float(db))
-    }
-
-    /// The INPUT rocker: SEND passes the pair as it comes; MIC sums it to
-    /// both channels so a mic on one side of the pair is not hard left
-    /// (F-38 stage 3).
-    func setFxInput(_ side: DeckSide, _ kind: FxInputKind) {
-        var deck = state(for: side)
-        deck.fxInput = kind
-        setState(deck, for: side)
-        guard isRunning else { return }
-        try? engine.setFxInputMono(deckIdx: side.ffiDeckIdx, mono: kind == .mic)
-    }
-
-    /// Push every unit's Expert controls to the engine.
-    private func pushFxRack(_ side: DeckSide) {
-        guard isRunning else { return }
-        let c = state(for: side).fxRack
-        let idx = side.ffiDeckIdx
-        try? engine.setRackBigKnob(deckIdx: idx, step: UInt8(c.bigKnobStep), q: Float(c.bigKnobQ))
-        try? engine.setRackPhaser(
-            deckIdx: idx, rateHz: Float(c.phaserRateHz), depth: Float(c.phaserDepth),
-            feedback: Float(c.phaserFeedback), mix: Float(c.phaserMix))
-        pushSpaceEcho(side)
-        try? engine.setRackSpring(
-            deckIdx: idx, decay: Float(c.springDecay), tone: Float(c.springTone),
-            wet: Float(c.springWet))
-        try? engine.setSpaceEchoHold(deckIdx: idx, on: c.spaceEchoHold)
-    }
-
-    private func pushSpaceEcho(_ side: DeckSide) {
-        guard isRunning else { return }
-        let c = state(for: side).fxRack
-        try? engine.setRackSpaceEcho(
-            deckIdx: side.ffiDeckIdx, mode: c.spaceEchoMode, repeatMs: Float(c.spaceEchoRepeatMs),
-            intensity: Float(c.spaceEchoIntensity), echoVolume: Float(c.spaceEchoVolume),
-            reverb: Float(c.spaceEchoReverb), wowFlutter: Float(c.spaceEchoWowFlutter))
-    }
-
-    /// Bypass every rack slot on both decks and clear the UI flags (called when
-    /// the feature is switched off in Preferences).
-    private func disengageAllRackFx() {
-        for side in [DeckSide.a, DeckSide.b] {
-            var deck = state(for: side)
-            deck.rackActive = [false, false, false, false]
-            setState(deck, for: side)
-        }
-        guard isRunning else { return }
-        for side in [DeckSide.a, DeckSide.b] {
-            for index in 0..<4 where rackFx(index) != nil {
-                try? engine.setRackFx(
-                    deckIdx: side.ffiDeckIdx,
-                    fx: rackFx(index)!,
-                    active: false,
-                    macroValue: 0.5)
-            }
-        }
+        rig.poll(recordBpm: rigRecordBpm)
     }
 
     /// M11d.6 — manual phase nudge for the focused deck's beat
@@ -8256,15 +8019,9 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 }
                 return true
             },
-            onFxToggle: { unit in
+            onRig: { action in
                 Task { @MainActor in
-                    model.fxToggleFromKey(unit)
-                }
-                return true
-            },
-            onFxKick: {
-                Task { @MainActor in
-                    model.fxKickFromKey()
+                    model.rigKey(action)
                 }
                 return true
             },
@@ -8277,18 +8034,6 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
             onEchoHold: { side in
                 Task { @MainActor in
                     model.toggleEchoHold(side)
-                }
-                return true
-            },
-            onFxHold: {
-                Task { @MainActor in
-                    model.fxHoldFromKey()
-                }
-                return true
-            },
-            onFxTap: {
-                Task { @MainActor in
-                    model.fxTapFromKey()
                 }
                 return true
             },
@@ -8358,12 +8103,9 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
             onInstantDouble: @escaping (_ toDeckB: Bool) -> Bool,
             onSampler: @escaping (_ slot: Int) -> Bool,
             onQuickScratch: @escaping (_ side: DeckSide, _ pad: Int) -> Bool,
-            onFxToggle: @escaping (_ unit: Int) -> Bool,
-            onFxKick: @escaping () -> Bool,
+            onRig: @escaping (_ action: DubAction) -> Bool,
             onEchoOut: @escaping (_ side: DeckSide) -> Bool,
             onEchoHold: @escaping (_ side: DeckSide) -> Bool,
-            onFxHold: @escaping () -> Bool,
-            onFxTap: @escaping () -> Bool,
             onKeyLock: @escaping (_ side: DeckSide) -> Bool,
             onTapTempo: @escaping (_ side: DeckSide, _ halve: Bool, _ double: Bool) -> Bool,
             mapCapture: @escaping (
@@ -8484,18 +8226,12 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                     if onSampler(slot) { return nil }
                 case .quickScratch(let side, let pad):
                     if onQuickScratch(side, pad) { return nil }
-                case .fxToggle(let unit):
-                    if onFxToggle(unit) { return nil }
-                case .fxKick:
-                    if onFxKick() { return nil }
+                case .fxToggle, .fxKick, .fxChange, .fxBin, .fxTopsOut, .fxHead, .fxSource, .fxHold, .fxTap:
+                    if onRig(action) { return nil }
                 case .echoOut(let side):
                     if onEchoOut(side) { return nil }
                 case .echoHold(let side):
                     if onEchoHold(side) { return nil }
-                case .fxHold:
-                    if onFxHold() { return nil }
-                case .fxTap:
-                    if onFxTap() { return nil }
                 case .keyLock(let side):
                     if onKeyLock(side) { return nil }
                 case .tapTempo(let side):

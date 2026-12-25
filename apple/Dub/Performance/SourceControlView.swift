@@ -34,7 +34,7 @@ enum SourceControlStatus: Equatable {
     case calibrating  // Timecode selected, capturing the whitening
     case timecode     // driven by the control vinyl
     case thru         // live record passthrough
-    case fx           // the DUB FX channel: the rack on the mixer's send
+    case fx           // the DUB FX rig, working on the other deck
 }
 
 /// While INT plays over a timecode input: can the record take the deck
@@ -76,8 +76,8 @@ struct SourceControlView: View {
     var onPause: () -> Void = {}
     var onTimecode: () -> Void = {}
     var onThru: () -> Void = {}
-    /// Whether the fourth position is drawn at all — the DUB FX channel is
-    /// a Preferences opt-in, and a scratch set never wants the segment.
+    /// Whether the fourth position is drawn at all — DUB FX is a
+    /// Preferences opt-in, and a scratch set never wants the segment.
     var showFx: Bool = false
     var onFx: () -> Void = {}
 

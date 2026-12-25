@@ -54,8 +54,9 @@ crates/
   dub-audio/         CoreAudio HAL input + output, ringbuf-buffered handoff.
   dub-dsp/           The reader between samples every deck plays through (`sinc.rs`), filters, and the shipped FX: EchoOut (M15), the PT2399 dub echo,
                      the dub siren (`box_siren.rs`, the held sound-system box;
-                     `dub_snare.rs` and `laser.rs` beside it) and the vintage chain
-                     (spring / RE-201 / BigKnob / phaser) parked behind the deferred FX-deck role (M16).
+                     `dub_snare.rs` and `laser.rs` beside it) and the DUB FX boxes: BASS BIN (`bass_bin.rs`),
+                     SEASICK (`seasick.rs`), Round Trip (`round_trip.rs`) and the spring tank (`spring.rs`).
+                     `dub-engine/src/dub_rig.rs` wires the four together and runs the record swap.
   dub-stretch/       M14 — pure-Rust time-stretch / key-lock engine. No unsafe, no C deps
                      (Rubber Band was benched and dropped; see the M14 row in PRD §12.0).
                      The deck runs `SpliceStretcher` (2026-11-19): the record copied untouched,
@@ -110,6 +111,7 @@ crates/
 
 apple/               SwiftUI + AppKit shell (M0.5+).
 tools/rt-audit/      RT-thread allocation auditor (binary tool).
+tools/rig-art/       Draws the DUB FX table's pictures into apple/Dub/Resources/Rig (its README says how).
 docs/                README.md (routing guide — which doc to load for a task) + UI-BACKLOG.md.
   spec/              PRD.md (forward-looking spec), PRD-BEATS.md, ARCHITECTURE.md,
                      LIBRARY-SCHEMA.md, LIBRARY-FORMATS.md, LICENSE-DEPENDENCIES.md.

@@ -479,24 +479,11 @@ pub use rip::{
 ///       Also [`DubEngine::peaks_overview`]: the whole-track overview
 ///       decimated in Rust, so the shell stops pulling the entire track
 ///       across the FFI on every load and double.
-///   75. **The DUB FX channel's Expert rack (F-38 stage 2).** Each unit's
-///       own controls, beside the one-macro `set_rack_fx`:
-///       [`DubEngine::set_rack_fx_active`] (the IN/OUT switch alone),
-///       [`DubEngine::set_rack_big_knob`] (detent + Q),
-///       [`DubEngine::set_rack_phaser`], [`DubEngine::set_rack_space_echo`]
-///       (with the [`SpaceEchoMode`] selector), [`DubEngine::set_rack_spring`]
-///       and [`DubEngine::kick_rack_spring`] — Tubby's thunder.
-///       [`DubEngine::set_fx_input_trim`] is the channel's TRIM (the deck
-///       gain, in dB). [`big_knob_step_hz`] / [`spring_tone_hz`] give the
-///       faces their numbers. On an `Fx` deck the siren and the sampler now
-///       render *before* the rack, so `→ B` on a DUB FX deck B is the
-///       siren through the Space Echo.
-///   76. **F-38 stage 3 — the FX channel's input.**
-///       [`DubEngine::set_fx_input_mono`] (MIC sums the pair to both
-///       channels; SEND passes it), and `DeckTelemetry.input_rms` /
-///       `input_peak` — a measured, VU-ballistic level on any Thru / FX
-///       deck, post-trim, so the channel's meter reads the send rather than
-///       the timecode decoder's idea of it.
+///   75. The DUB FX rack's own controls, and [`DubEngine::set_fx_input_trim`],
+///       its TRIM (the deck gain, in dB). The rack went in 102.
+///   76. `DeckTelemetry.input_rms` / `input_peak`: a measured, VU-ballistic
+///       level on any Thru / FX deck, post-trim, so the channel's meter reads
+///       what goes in rather than the timecode decoder's idea of it.
 ///   77. **The rip capture meter gets ballistics.** `RipSessionStatus`
 ///       grows `level_rms` (300 ms VU) and `clipped_secs_ago`, and
 ///       `level_peak` is now a peak *hold* falling at 20 dB/s rather than
@@ -665,7 +652,18 @@ pub use rip::{
 ///       corrected while it calibrates and says what it corrected.
 ///       **What a rip missed.** [`RipSessionStatus::dropout_secs`]: where
 ///       sound went missing because the Mac did not keep up.
-pub const FFI_VERSION: u32 = 101;
+///  102. **The DUB FX rig.** The rack and its calls are gone
+///       (`set_rack_*`, `kick_rack_spring`, `set_fx_input_mono`,
+///       `set_space_echo_hold`, `RackFx`, `SpaceEchoMode`,
+///       `big_knob_step_hz`, `spring_tone_hz`). In their place
+///       [`DubEngine::rig_move`] is everything a hand does to it
+///       ([`RigMove`]), [`DubEngine::rig_change_record`] the record swap and
+///       [`DubEngine::rig_state`] what it is doing. A deck on DUB FX works on
+///       the record the other deck plays and draws its own sound as a live
+///       waveform. [`DubEngine::sampler_set_level`] is the sampler's level
+///       while it stands on the rig. [`bass_bin_step_hz`] and [`round_trip_again_edge`] are
+///       what its faces print.
+pub const FFI_VERSION: u32 = 102;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -895,10 +893,21 @@ enum PeakSource {
     Live {
         stream: PeakStream,
         sample_rate: u32,
+        of: LiveOf,
     },
     /// Pre-computed File-mode peaks. The whole track's broadband +
     /// band peaks were decimated once during `load_track`.
     File(FilePeaks),
+}
+
+/// Whose sound a live waveform draws, and so whose tap its audio goes back
+/// to when it stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveOf {
+    /// The record on a THRU deck.
+    Record,
+    /// What the DUB FX rig plays.
+    Rig,
 }
 
 /// The FFI-side half of a Quick Scratch park (PRD §7.2): the deck's
@@ -1206,6 +1215,9 @@ struct RunningState {
 struct LiveDeckTaps {
     bpm_rx: Option<ringbuf::HeapCons<f32>>,
     peaks_rx: Option<ringbuf::HeapCons<f32>>,
+    /// What the deck's DUB FX rig plays, while nothing draws it. Taken from
+    /// the engine the first time the deck is one.
+    rig_rx: Option<ringbuf::HeapCons<f32>>,
     bpm: Option<BpmStream>,
 }
 
@@ -1214,8 +1226,25 @@ impl LiveDeckTaps {
         Self {
             bpm_rx: Some(c.bpm),
             peaks_rx: Some(c.peaks),
+            rig_rx: None,
             bpm: None,
         }
+    }
+}
+
+/// The beat of deck `idx`'s track at or before `at` seconds and the length
+/// of a beat there, in its frames: a following grid's beats vary. NaN with
+/// no track or no grid.
+fn beat_line_at(running: &RunningState, idx: usize, at: f64) -> (f64, f64) {
+    match running.peaks[idx].as_ref() {
+        Some(PeakSource::File(file)) if file.beat_grid.beats.len() >= 2 => {
+            let beats = &file.beat_grid.beats;
+            let i = beats.partition_point(|&b| b <= at).saturating_sub(1);
+            let i = i.min(beats.len() - 2);
+            let sr = f64::from(file.sample_rate);
+            (beats[i] * sr, (beats[i + 1] - beats[i]) * sr)
+        }
+        _ => (f64::NAN, f64::NAN),
     }
 }
 
@@ -1227,6 +1256,19 @@ fn drain_stale(rx: &mut ringbuf::HeapCons<f32>) {
     rx.skip(stale);
 }
 
+/// A live waveform off `rx`, from now on. `None` only at a zero sample rate,
+/// which a running engine cannot have.
+fn live_peaks(mut rx: ringbuf::HeapCons<f32>, sample_rate: u32, of: LiveOf) -> Option<PeakSource> {
+    drain_stale(&mut rx);
+    PeakStream::spawn(rx, PeakStreamConfig::at(sample_rate))
+        .ok()
+        .map(|stream| PeakSource::Live {
+            stream,
+            sample_rate,
+            of,
+        })
+}
+
 /// Empty a deck's waveform slot. A live waveform's stream owns the deck's
 /// end of the audio tap, and that end cannot be made again while the
 /// engine runs: dropping the stream with it left every later THRU on the
@@ -1236,9 +1278,12 @@ fn drain_stale(rx: &mut ringbuf::HeapCons<f32>) {
 /// anything.
 fn clear_peaks(slot: &mut Option<PeakSource>, taps: &mut LiveDeckTaps) -> bool {
     match slot.take() {
-        Some(PeakSource::Live { stream, .. }) => {
+        Some(PeakSource::Live { stream, of, .. }) => {
             if let Some(rx) = stream.into_audio_rx() {
-                taps.peaks_rx = Some(rx);
+                match of {
+                    LiveOf::Record => taps.peaks_rx = Some(rx),
+                    LiveOf::Rig => taps.rig_rx = Some(rx),
+                }
             }
             true
         }
@@ -1268,16 +1313,22 @@ impl RunningState {
             }
         }
         if !matches!(self.peaks[idx], Some(PeakSource::Live { .. })) {
-            if let Some(mut rx) = taps.peaks_rx.take() {
-                drain_stale(&mut rx);
-                self.peaks[idx] =
-                    PeakStream::spawn(rx, PeakStreamConfig::at(sr))
-                        .ok()
-                        .map(|stream| PeakSource::Live {
-                            stream,
-                            sample_rate: sr,
-                        });
+            if let Some(rx) = taps.peaks_rx.take() {
+                self.peaks[idx] = live_peaks(rx, sr, LiveOf::Record);
             }
+        }
+    }
+
+    /// A deck became the DUB FX rig: draw what it plays. The strip stops the
+    /// way a THRU deck's does ([`Self::stop_live_analysis`]).
+    fn start_rig_strip(&mut self, idx: usize) {
+        let taps = &mut self.live_taps[idx];
+        let rx = taps
+            .rig_rx
+            .take()
+            .or_else(|| self.handle.take_rig_strip(idx));
+        if let Some(rx) = rx {
+            self.peaks[idx] = live_peaks(rx, self.sample_rate, LiveOf::Rig);
         }
     }
 
@@ -2834,16 +2885,7 @@ impl DubEngine {
         // A beat line of the master's grid at or before its playhead, and
         // the beat's length there — a following grid's beats vary.
         let (beat, period) = match (master, master_secs) {
-            (Some(m), Some(at)) => match running.peaks[m].as_ref() {
-                Some(PeakSource::File(file)) if file.beat_grid.beats.len() >= 2 => {
-                    let beats = &file.beat_grid.beats;
-                    let i = beats.partition_point(|&b| b <= at).saturating_sub(1);
-                    let i = i.min(beats.len() - 2);
-                    let sr = f64::from(file.sample_rate);
-                    (beats[i] * sr, (beats[i + 1] - beats[i]) * sr)
-                }
-                _ => (f64::NAN, f64::NAN),
-            },
+            (Some(m), Some(at)) => beat_line_at(running, m, at),
             _ => (f64::NAN, f64::NAN),
         };
         let room_period_secs = if room_bpm.is_finite() && room_bpm > 0.0 {
@@ -2895,26 +2937,6 @@ impl DubEngine {
             .handle
             .deck(idx)
             .set_echo_hold(on)
-            .map_err(map_command_error)
-    }
-
-    /// Space Echo HOLD on `deck_idx`'s DUB FX rack (FFI 80), a toggle:
-    /// nothing new onto the tape and the loop sustained just under
-    /// self-oscillation, for the record swap.
-    ///
-    /// # Errors
-    /// [`EngineError::NotRunning`] if the engine isn't running;
-    /// [`EngineError::InvalidDeck`] on a bad index.
-    pub fn set_space_echo_hold(&self, deck_idx: u64, on: bool) -> Result<(), EngineError> {
-        let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .set_space_echo_hold(on)
             .map_err(map_command_error)
     }
 
@@ -3031,222 +3053,62 @@ impl DubEngine {
             .map_err(map_command_error)
     }
 
-    /// Set a vintage-FX rack slot on `deck_idx` (PRD §6.3, the King Tubby / Lee
-    /// Perry processing chain): toggle `fx` on/off (`active`) and apply its
-    /// Advanced super-knob (`macro_value`, 0..1, clamped). The macro fans across
-    /// several of the effect's params on a hand-tuned curve; it's RT-safe to
-    /// apply (each effect precomputed its transcendental coefficients off-RT),
-    /// so no conversion is needed here. Spring + Space Echo are additive sends;
-    /// Big Knob + Phaser are in-place inserts.
-    ///
-    /// # Errors
-    /// [`EngineError::NotRunning`] if the engine isn't running;
-    /// [`EngineError::InvalidDeck`] on a bad index.
-    pub fn set_rack_fx(
-        &self,
-        deck_idx: u64,
-        fx: RackFx,
-        active: bool,
-        macro_value: f32,
-    ) -> Result<(), EngineError> {
-        let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .set_rack_fx(fx.into(), active, macro_value.clamp(0.0, 1.0))
-            .map_err(map_command_error)
-    }
-
-    /// Engage or bypass rack slot `fx` on `deck_idx` without touching its
-    /// controls — the DUB FX channel's IN/OUT toggle. `set_rack_fx` re-applies
-    /// the Advanced macro on every call, which would stomp the Expert knobs.
+    /// A hand on `deck_idx`'s DUB FX rig: a knob, a switch, HOLD, a hit on
+    /// the springs. Takes effect while the deck is on DUB FX and is kept
+    /// from before. CHANGE is [`Self::rig_change_record`].
     ///
     /// # Errors
     /// [`EngineError::NotRunning`] if the engine isn't running;
     /// [`EngineError::InvalidDeckIndex`] on a bad index.
-    pub fn set_rack_fx_active(
-        &self,
-        deck_idx: u64,
-        fx: RackFx,
-        active: bool,
-    ) -> Result<(), EngineError> {
+    pub fn rig_move(&self, deck_idx: u64, to: RigMove) -> Result<(), EngineError> {
         let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .set_rack_slot_active(fx.into(), active)
-            .map_err(map_command_error)
+        self.with_running(|running| {
+            running
+                .handle
+                .deck(idx)
+                .rig(to.into())
+                .map_err(map_command_error)
+        })
     }
 
-    /// Expert Big Knob on `deck_idx` (the DUB FX channel, F-38): snap the
-    /// cutoff to detent `step` (0..=10, the Altec's eleven stops — see
-    /// [`big_knob_step_hz`]) at resonance `q` (0.5..8, ~0.7 is the passive
-    /// unit). Independent of the slot's engaged flag, so the dial can be
-    /// pre-set and then thrown in.
+    /// CHANGE RECORD was pressed on `deck_idx`'s DUB FX rig. With the record
+    /// playing: on its next beat (now, when its beats aren't known) the echo
+    /// holds the last one and the record goes silent. When the needle is up
+    /// or another track is loaded its channel opens again, for the next
+    /// record to be cued on the mixer; the echo and the springs hear none of
+    /// it. With the echo holding: the record is let in, the echo dies away
+    /// and is switched off. Pressed again before the beat, nothing happens.
+    /// [`Self::rig_state`] says where it is.
     ///
     /// # Errors
     /// [`EngineError::NotRunning`] if the engine isn't running;
     /// [`EngineError::InvalidDeckIndex`] on a bad index.
-    pub fn set_rack_big_knob(&self, deck_idx: u64, step: u8, q: f32) -> Result<(), EngineError> {
+    pub fn rig_change_record(&self, deck_idx: u64) -> Result<(), EngineError> {
         let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .set_rack_big_knob(step.min(10), q.clamp(0.5, 8.0))
-            .map_err(map_command_error)
-    }
-
-    /// Expert phaser on `deck_idx`: LFO `rate_hz` (0.01..10), sweep `depth`,
-    /// resonance `feedback` (0..0.95) and dry/wet `mix`, all 0..1 unless
-    /// noted.
-    ///
-    /// # Errors
-    /// [`EngineError::NotRunning`] if the engine isn't running;
-    /// [`EngineError::InvalidDeckIndex`] on a bad index.
-    pub fn set_rack_phaser(
-        &self,
-        deck_idx: u64,
-        rate_hz: f32,
-        depth: f32,
-        feedback: f32,
-        mix: f32,
-    ) -> Result<(), EngineError> {
-        let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .set_rack_phaser(
-                rate_hz.clamp(0.01, 10.0),
-                depth.clamp(0.0, 1.0),
-                feedback.clamp(0.0, 0.95),
-                mix.clamp(0.0, 1.0),
+        let record = 1 - idx;
+        let at = self
+            .position_snapshot_at_host_time_inner(
+                record as u64,
+                DeckSharedState::host_time_now_ns(),
             )
-            .map_err(map_command_error)
+            .elapsed_secs;
+        self.with_running(|running| {
+            let (beat, period) = beat_line_at(running, record, at);
+            running
+                .handle
+                .deck(idx)
+                .rig(dub_engine::RigMove::Change { beat, period })
+                .map_err(map_command_error)
+        })
     }
 
-    /// Expert Space Echo on `deck_idx`: the `mode` selector, the longest
-    /// head's `repeat_ms` (heads 1 and 2 follow at 0.337 / 0.668 of it; up to
-    /// 750 ms), `intensity` (feedback, 0..1.2 — past ~1 the tape
-    /// self-oscillates), `echo_volume`, the onboard spring's `reverb` wet and
-    /// `wow_flutter` (tape age, 0..2).
-    ///
-    /// # Errors
-    /// [`EngineError::NotRunning`] if the engine isn't running;
-    /// [`EngineError::InvalidDeckIndex`] on a bad index.
-    #[allow(clippy::too_many_arguments)]
-    pub fn set_rack_space_echo(
-        &self,
-        deck_idx: u64,
-        mode: SpaceEchoMode,
-        repeat_ms: f32,
-        intensity: f32,
-        echo_volume: f32,
-        reverb: f32,
-        wow_flutter: f32,
-    ) -> Result<(), EngineError> {
-        let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .set_rack_space_echo(
-                mode as u8,
-                repeat_ms.clamp(1.0, 750.0),
-                intensity.clamp(0.0, 1.2),
-                echo_volume.clamp(0.0, 1.0),
-                reverb.clamp(0.0, 1.0),
-                wow_flutter.clamp(0.0, 2.0),
-            )
-            .map_err(map_command_error)
-    }
-
-    /// Expert spring on `deck_idx`: `decay` (tail length, 0..1), `tone` (0
-    /// dark → 1 bright; see [`spring_tone_hz`]) and `wet` (0..1).
-    ///
-    /// # Errors
-    /// [`EngineError::NotRunning`] if the engine isn't running;
-    /// [`EngineError::InvalidDeckIndex`] on a bad index.
-    pub fn set_rack_spring(
-        &self,
-        deck_idx: u64,
-        decay: f32,
-        tone: f32,
-        wet: f32,
-    ) -> Result<(), EngineError> {
-        let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .set_rack_spring(
-                decay.clamp(0.0, 1.0),
-                tone.clamp(0.0, 1.0),
-                wet.clamp(0.0, 1.0),
-            )
-            .map_err(map_command_error)
-    }
-
-    /// Kick the spring tank on `deck_idx` — Tubby's thunder, a short impulse
-    /// into the springs. Momentary: one press, one crash; it rings with the
-    /// tank's decay.
-    ///
-    /// # Errors
-    /// [`EngineError::NotRunning`] if the engine isn't running;
-    /// [`EngineError::InvalidDeckIndex`] on a bad index.
-    pub fn kick_rack_spring(&self, deck_idx: u64) -> Result<(), EngineError> {
-        let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .kick_spring(1.0)
-            .map_err(map_command_error)
-    }
-
-    /// The DUB FX channel's INPUT rocker (F-38 stage 3): `mono` is MIC —
-    /// the pair is summed and heard on both channels, so a mic on one side
-    /// of the pair is not hard left; `false` is SEND — the mixer's send
-    /// passes as it comes.
-    ///
-    /// # Errors
-    /// [`EngineError::NotRunning`] if the engine isn't running;
-    /// [`EngineError::InvalidDeckIndex`] on a bad index.
-    pub fn set_fx_input_mono(&self, deck_idx: u64, mono: bool) -> Result<(), EngineError> {
-        let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .set_fx_input_mono(mono)
-            .map_err(map_command_error)
+    /// What `deck_idx`'s DUB FX rig is doing now. At rest when the engine
+    /// isn't running or the index is bad. Cheap: atomics.
+    #[must_use]
+    pub fn rig_state(&self, deck_idx: u64) -> RigState {
+        let snapshot = deck_idx_to_usize(deck_idx)
+            .and_then(|idx| self.with_running(|running| Ok(running.handle.rig(idx))));
+        snapshot.unwrap_or_default().into()
     }
 
     /// The DUB FX channel's TRIM: the input gain on `deck_idx`, in dB
@@ -3737,6 +3599,20 @@ impl DubEngine {
         })
     }
 
+    /// The whole sampler's level, `0..=2`, on top of each clip's auto-gain:
+    /// the DUB FX rig's LOUD knob. 1 is the level without one.
+    ///
+    /// # Errors
+    /// [`EngineError::NotRunning`] if the engine isn't running.
+    pub fn sampler_set_level(&self, level: f32) -> Result<(), EngineError> {
+        self.with_running(|running| {
+            running
+                .handle
+                .sampler_set_level(level)
+                .map_err(map_command_error)
+        })
+    }
+
     /// Stop sampler slot `slot` before its sample ends, ramping out.
     pub fn sampler_stop(&self, slot: u64) -> Result<(), EngineError> {
         let slot = sampler_slot_to_usize(slot)?;
@@ -4046,6 +3922,7 @@ impl DubEngine {
             Some(PeakSource::Live {
                 stream,
                 sample_rate,
+                ..
             }) => Some((stream.onset_len(), *sample_rate)),
             _ => None,
         };
@@ -4112,6 +3989,7 @@ impl DubEngine {
             let Some(PeakSource::Live {
                 stream,
                 sample_rate,
+                ..
             }) = peak_source_for(running, deck_idx)
             else {
                 return ThruBeatPhase::NONE;
@@ -4296,6 +4174,7 @@ impl DubEngine {
                 ControlMode::Fx => {
                     running.stop_live_analysis(idx);
                     clear_peaks(&mut running.peaks[idx], &mut running.live_taps[idx]);
+                    running.start_rig_strip(idx);
                     true
                 }
                 ControlMode::InternalPlay | ControlMode::Timecode => {
@@ -5828,8 +5707,8 @@ pub enum ControlMode {
     Timecode,
     /// The live record on the platter is passed straight through.
     Thru,
-    /// The deck slot is the dub FX channel: its input (mic / mixer aux send)
-    /// is processed by the rack instead of a track playing.
+    /// The deck slot is the DUB FX rig: four effects working on the other
+    /// deck's record (or on this deck's input), instead of a track playing.
     Fx,
 }
 
@@ -5863,70 +5742,227 @@ impl From<StretchBackend> for dub_engine::StretchBackend {
     }
 }
 
-/// A slot in the per-deck vintage-FX rack (M16+, PRD §6.3) — the dub
-/// processing chain. Passed to `set_rack_fx`.
-#[derive(Debug, Clone, Copy, uniffi::Enum)]
-pub enum RackFx {
-    /// Spring reverb (the dub tank). Additive send.
-    Spring,
-    /// Roland RE-201 Space Echo (tape echo + onboard spring). Additive send.
-    SpaceEcho,
-    /// King Tubby "Big Knob" high-pass filter. In-place insert.
-    BigKnob,
-    /// Mu-Tron Bi-Phase phaser. In-place insert.
-    Phaser,
+/// What the DUB FX rig works on (`dub_engine::RigSource`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RigSource {
+    /// The other deck, inside Dub: a file under timecode, or a real record.
+    Record,
+    /// The mixer's send, on the FX deck's own input.
+    Send,
+    /// A microphone on that input.
+    Mic,
 }
 
-impl From<RackFx> for dub_engine::FxSlot {
-    fn from(fx: RackFx) -> Self {
-        match fx {
-            RackFx::Spring => dub_engine::FxSlot::Spring,
-            RackFx::SpaceEcho => dub_engine::FxSlot::SpaceEcho,
-            RackFx::BigKnob => dub_engine::FxSlot::BigKnob,
-            RackFx::Phaser => dub_engine::FxSlot::Phaser,
+/// A box of the rig with a switch (`dub_engine::RigBox`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum RigBox {
+    /// The filter: in or out of the record's path.
+    BassBin,
+    /// The phaser: in or out of the record's path.
+    Seasick,
+    /// The springs: fed or not, and ringing on either way.
+    ThunderTank,
+    /// The tape echo: fed or not, and ringing on either way.
+    RoundTrip,
+}
+
+/// One thing a hand does to the DUB FX rig (`dub_engine::RigMove`).
+/// Everything without a unit is a knob, 0..1.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum RigMove {
+    /// What goes in.
+    Source {
+        /// Where it comes from.
+        source: RigSource,
+    },
+    /// A box's switch.
+    Switch {
+        /// The box.
+        of: RigBox,
+        /// Up.
+        on: bool,
+    },
+    /// The filter.
+    BassBin {
+        /// Its click, 0..=10 ([`bass_bin_step_hz`]).
+        step: u8,
+        /// It takes the top out instead of the bass.
+        tops_out: bool,
+    },
+    /// The phaser.
+    Seasick {
+        /// Turns of its first wheel per second.
+        speed_hz: f32,
+        /// How far it sweeps.
+        depth: f32,
+        /// How much of it goes round again.
+        again: f32,
+        /// Dry to wet.
+        mix: f32,
+    },
+    /// The springs.
+    Tank {
+        /// How long they ring.
+        long: f32,
+        /// Dark to bright.
+        bright: f32,
+        /// How loud they come back.
+        wet: f32,
+    },
+    /// Hit the springs; they thunder fed or not.
+    HitTank {
+        /// How hard.
+        level: f32,
+    },
+    /// The tape echo.
+    RoundTrip {
+        /// The head half a beat along is up.
+        half: bool,
+        /// The head three quarters of a beat along is up.
+        three_quarters: bool,
+        /// The head a whole beat along is up.
+        whole: bool,
+        /// −1 half as long, 0 on the beat, 1 twice as long.
+        time: f32,
+        /// How much goes round again; past [`round_trip_again_edge`] it
+        /// feeds itself.
+        again: f32,
+        /// How loud it comes back.
+        wet: f32,
+        /// How worn the tape is.
+        wobble: f32,
+    },
+    /// The length of a beat as the room hears it. A held loop keeps its own.
+    Beat {
+        /// In seconds.
+        secs: f64,
+    },
+    /// The echo's HOLD.
+    Hold {
+        /// Held.
+        on: bool,
+    },
+}
+
+impl From<RigMove> for dub_engine::RigMove {
+    fn from(m: RigMove) -> Self {
+        match m {
+            RigMove::Source { source } => Self::Source(match source {
+                RigSource::Record => dub_engine::RigSource::Record,
+                RigSource::Send => dub_engine::RigSource::Send,
+                RigSource::Mic => dub_engine::RigSource::Mic,
+            }),
+            RigMove::Switch { of, on } => Self::Switch {
+                of: match of {
+                    RigBox::BassBin => dub_engine::RigBox::BassBin,
+                    RigBox::Seasick => dub_engine::RigBox::Seasick,
+                    RigBox::ThunderTank => dub_engine::RigBox::ThunderTank,
+                    RigBox::RoundTrip => dub_engine::RigBox::RoundTrip,
+                },
+                on,
+            },
+            RigMove::BassBin { step, tops_out } => Self::BassBin { step, tops_out },
+            RigMove::Seasick {
+                speed_hz,
+                depth,
+                again,
+                mix,
+            } => Self::Seasick {
+                speed_hz,
+                depth,
+                again,
+                mix,
+            },
+            RigMove::Tank { long, bright, wet } => Self::Tank { long, bright, wet },
+            RigMove::HitTank { level } => Self::HitTank { level },
+            RigMove::RoundTrip {
+                half,
+                three_quarters,
+                whole,
+                time,
+                again,
+                wet,
+                wobble,
+            } => Self::RoundTrip {
+                heads: [half, three_quarters, whole],
+                time,
+                again,
+                wet,
+                wobble,
+            },
+            RigMove::Beat { secs } => Self::Beat { secs },
+            RigMove::Hold { on } => Self::Hold(on),
         }
     }
 }
 
-/// The Space Echo's mode selector, in dial order: which playback heads are
-/// live and whether the onboard spring is in circuit. Passed to
-/// [`DubEngine::set_rack_space_echo`]; the discriminants are the dial index
-/// the engine takes.
+/// Where a record swap is ([`DubEngine::rig_change_record`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-#[repr(u8)]
-pub enum SpaceEchoMode {
-    /// Reverb only — no tape echo.
-    Reverb = 0,
-    /// Head 1 (the shortest).
-    Short = 1,
-    /// Heads 2 + 3.
-    Long = 2,
-    /// All three heads.
-    Triple = 3,
-    /// Head 1 + reverb.
-    ShortReverb = 4,
-    /// Heads 2 + 3 + reverb.
-    LongReverb = 5,
-    /// All three heads + reverb.
-    TripleReverb = 6,
+pub enum RigChange {
+    /// The record plays.
+    Playing,
+    /// Pressed, waiting for the beat.
+    Waiting,
+    /// The echo holds the room and the old record is silent.
+    Holding,
+    /// The echo holds the room, the old record is off and its channel is
+    /// open for the next one to be cued.
+    Cueing,
 }
 
-/// The cut-off frequency of Big Knob detent `step` (0..=10, clamped), in Hz
-/// — the Altec's eleven stops, for the face's readout. A free function;
-/// nothing is sent to the engine.
-#[uniffi::export]
-#[must_use]
-pub fn big_knob_step_hz(step: u8) -> f32 {
-    dub_dsp::BIG_KNOB_STEPS[usize::from(step).min(dub_dsp::BIG_KNOB_STEP_COUNT - 1)]
+/// What the DUB FX rig is doing ([`DubEngine::rig_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct RigState {
+    /// Where the record swap is.
+    pub change: RigChange,
+    /// Whether the echo is held, by HOLD or by the swap.
+    pub held: bool,
+    /// The echo's level, RMS over about 150 ms.
+    pub echo_level: f32,
+    /// The springs' level, the same.
+    pub tank_level: f32,
+    /// Where the phaser's two wheels are, in turns.
+    pub wheel_a: f32,
+    /// The second wheel, turning the other way.
+    pub wheel_b: f32,
+    /// How long the echo's loop is, in seconds.
+    pub loop_secs: f32,
 }
 
-/// The spring's damping cut-off at TONE knob position `tone` (0..1), in Hz
-/// — the same curve the engine's table is built from, for the face's
-/// readout. A free function; nothing is sent to the engine.
+impl From<dub_engine::RigSnapshot> for RigState {
+    fn from(s: dub_engine::RigSnapshot) -> Self {
+        Self {
+            change: match s.change {
+                dub_engine::RigChange::Playing => RigChange::Playing,
+                dub_engine::RigChange::Waiting => RigChange::Waiting,
+                dub_engine::RigChange::Holding => RigChange::Holding,
+                dub_engine::RigChange::Cueing => RigChange::Cueing,
+            },
+            held: s.held,
+            echo_level: s.echo_level,
+            tank_level: s.tank_level,
+            wheel_a: s.wheels[0],
+            wheel_b: s.wheels[1],
+            loop_secs: s.loop_secs,
+        }
+    }
+}
+
+/// The frequency at click `step` (0..=10, clamped) of the rig's filter, in
+/// Hz: what is painted round its knob.
 #[uniffi::export]
 #[must_use]
-pub fn spring_tone_hz(tone: f32) -> f32 {
-    dub_dsp::spring_tone_hz(tone)
+pub fn bass_bin_step_hz(step: u8) -> f32 {
+    let steps = dub_dsp::BASS_BIN_STEPS;
+    steps[usize::from(step).min(steps.len() - 1)]
+}
+
+/// Where the tape echo's AGAIN knob turns red, 0..1: past it the echo feeds
+/// itself.
+#[uniffi::export]
+#[must_use]
+pub fn round_trip_again_edge() -> f32 {
+    dub_dsp::AGAIN_EDGE
 }
 
 /// The display names of the dub siren's shots, in fire order — the index is
@@ -7479,6 +7515,7 @@ fn start_thru_inner(
             peaks[0] = Some(PeakSource::Live {
                 stream: peaks_stream_a,
                 sample_rate: input_sr,
+                of: LiveOf::Record,
             });
 
             if let Some(consumer_b) = consumer_b {
@@ -7491,6 +7528,7 @@ fn start_thru_inner(
                 peaks[1] = Some(PeakSource::Live {
                     stream: peaks_stream_b,
                     sample_rate: input_sr,
+                    of: LiveOf::Record,
                 });
             }
         }
@@ -7973,6 +8011,7 @@ mod tests {
         let mut slot = Some(PeakSource::Live {
             stream,
             sample_rate: 48_000,
+            of: LiveOf::Record,
         });
         let mut taps = LiveDeckTaps::default();
         assert!(clear_peaks(&mut slot, &mut taps));
@@ -8245,7 +8284,9 @@ mod tests {
         // 97→98: `let_go_siren`, `siren_preset_is_held`, `siren_echo_beats`.
         // 98→99: `set_siren_snare`, `siren_snare_names`.
         // 100→101: `DeckTelemetry.wiring`, `RipSessionStatus.dropout_secs`.
-        assert_eq!(FFI_VERSION, 101);
+        // 101→102: the DUB FX rig: `rig_move`, `rig_change_record`,
+        // `rig_state`; the rack's calls removed.
+        assert_eq!(FFI_VERSION, 102);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {
@@ -8493,66 +8534,39 @@ mod tests {
     }
 
     #[test]
-    fn expert_rack_commands_on_stopped_engine_return_not_running() {
+    fn a_rig_without_an_engine_is_at_rest_and_says_so() {
         let engine = DubEngine::new();
         assert!(matches!(
-            engine
-                .set_rack_fx_active(0, RackFx::Spring, true)
-                .unwrap_err(),
+            engine.rig_move(1, RigMove::Hold { on: true }).unwrap_err(),
             EngineError::NotRunning
         ));
         assert!(matches!(
-            engine.set_rack_big_knob(0, 3, 0.7).unwrap_err(),
+            engine.rig_change_record(1).unwrap_err(),
             EngineError::NotRunning
         ));
         assert!(matches!(
-            engine.set_rack_phaser(0, 0.4, 0.7, 0.45, 0.5).unwrap_err(),
+            engine.set_fx_input_trim(1, 6.0).unwrap_err(),
             EngineError::NotRunning
         ));
-        assert!(matches!(
-            engine
-                .set_rack_space_echo(0, SpaceEchoMode::TripleReverb, 420.0, 0.62, 0.6, 0.3, 0.3)
-                .unwrap_err(),
-            EngineError::NotRunning
-        ));
-        assert!(matches!(
-            engine.set_rack_spring(0, 0.6, 0.5, 0.35).unwrap_err(),
-            EngineError::NotRunning
-        ));
-        assert!(matches!(
-            engine.kick_rack_spring(0).unwrap_err(),
-            EngineError::NotRunning
-        ));
-        assert!(matches!(
-            engine.set_fx_input_trim(0, 6.0).unwrap_err(),
-            EngineError::NotRunning
-        ));
-        assert!(matches!(
-            engine.set_fx_input_mono(0, true).unwrap_err(),
-            EngineError::NotRunning
-        ));
-        assert_eq!(engine.deck_telemetry(0).input_rms, 0.0);
-        assert_eq!(engine.deck_telemetry(0).input_peak, 0.0);
         // A bad deck index is caught before the running check.
         assert!(matches!(
-            engine.set_rack_big_knob(7, 3, 0.7).unwrap_err(),
+            engine
+                .rig_move(7, RigMove::HitTank { level: 1.0 })
+                .unwrap_err(),
             EngineError::InvalidDeckIndex(7)
         ));
+        let state = engine.rig_state(1);
+        assert_eq!(state.change, RigChange::Playing);
+        assert!(!state.held && state.echo_level == 0.0);
+        assert_eq!(engine.deck_telemetry(1).input_rms, 0.0);
     }
 
     #[test]
-    fn rack_readout_helpers_report_the_engine_curves() {
-        // The faces print these; they must be the tables the engine plays.
-        assert_eq!(big_knob_step_hz(0), 70.0);
-        assert_eq!(big_knob_step_hz(3), 240.0);
-        assert_eq!(big_knob_step_hz(10), 7_500.0);
-        assert_eq!(big_knob_step_hz(200), 7_500.0, "clamps to the top detent");
-        assert!((spring_tone_hz(0.0) - dub_dsp::TONE_HZ_MIN).abs() < 1e-3);
-        assert!((spring_tone_hz(1.0) - dub_dsp::TONE_HZ_MAX).abs() < 1e-2);
-        assert!(spring_tone_hz(0.5) > spring_tone_hz(0.25));
-        // The selector's discriminants are the dial index the engine takes.
-        assert_eq!(SpaceEchoMode::Reverb as u8, 0);
-        assert_eq!(SpaceEchoMode::TripleReverb as u8, 6);
+    fn the_rig_faces_are_painted_with_the_engines_numbers() {
+        assert_eq!(bass_bin_step_hz(0), 70.0);
+        assert_eq!(bass_bin_step_hz(10), 7_500.0);
+        assert_eq!(bass_bin_step_hz(200), 7_500.0, "clamps to the last click");
+        assert_eq!(round_trip_again_edge(), dub_dsp::AGAIN_EDGE);
     }
 
     #[test]

@@ -98,8 +98,8 @@ final class ThruTempoTests: XCTestCase {
 
     /// Four taps half a second apart are 120.
     func testFourTapsMakeATempo() {
-        XCTAssertEqual(FxRackControls.tappedBpm([0, 0.5, 1.0, 1.5]) ?? 0, 120, accuracy: 0.01)
-        XCTAssertNil(FxRackControls.tappedBpm([0]))
+        XCTAssertEqual(TapTempo.bpm([0, 0.5, 1.0, 1.5]) ?? 0, 120, accuracy: 0.01)
+        XCTAssertNil(TapTempo.bpm([0]))
     }
 
     /// Right-click ×1.5 on a drum & bass record read at two-thirds: the
@@ -195,9 +195,9 @@ final class ThruTempoTests: XCTestCase {
     /// On a THRU deck's BPM, one or two taps set the 1; the tempo takes
     /// three, as on a track. The Space Echo's TAP still takes two.
     func testATempoFromTheBpmTakesThreeTaps() {
-        XCTAssertNil(FxRackControls.tappedBpm([0, 0.5], minTaps: 3))
-        XCTAssertEqual(FxRackControls.tappedBpm([0, 0.5, 1.0], minTaps: 3) ?? 0, 120, accuracy: 0.01)
-        XCTAssertEqual(FxRackControls.tappedBpm([0, 0.5]) ?? 0, 120, accuracy: 0.01)
+        XCTAssertNil(TapTempo.bpm([0, 0.5], minTaps: 3))
+        XCTAssertEqual(TapTempo.bpm([0, 0.5, 1.0], minTaps: 3) ?? 0, 120, accuracy: 0.01)
+        XCTAssertEqual(TapTempo.bpm([0, 0.5]) ?? 0, 120, accuracy: 0.01)
     }
 
     /// The tapped 1 belongs to its record: the next record retires it,

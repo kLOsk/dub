@@ -252,6 +252,20 @@ pub struct PassthroughLevel {
 }
 
 impl PassthroughLevel {
+    /// Count one more frame.
+    #[inline]
+    pub(crate) fn feed(&mut self, [l, r]: [f32; 2]) {
+        self.peak = self.peak.max(l.abs()).max(r.abs());
+        self.sum_sq += 0.5 * (l * l + r * r);
+        self.frames += 1;
+        self.channel_peak = [
+            self.channel_peak[0].max(l.abs()),
+            self.channel_peak[1].max(r.abs()),
+        ];
+        self.channel_sum_sq[0] += l * l;
+        self.channel_sum_sq[1] += r * r;
+    }
+
     /// One channel's level as a level of its own, for its meter.
     #[must_use]
     pub fn channel(&self, ch: usize) -> Self {
@@ -1740,49 +1754,43 @@ impl TimecodeInput {
     /// behaviour of the dedicated [`crate::thru::ThruSource`] path.
     ///
     /// **RT-safety**: no allocation, no locks — a bounded additive copy.
-    /// `mono` is the MIC option (F-38 stage 3): it sums the pair and
-    /// writes the sum to both channels, so a mic on one side of the pair
-    /// comes out of both speakers at its own level instead of hard left.
     /// Returns the block's level, post-gain, for the channel's meter.
-    /// RT-safe: arithmetic over the scratch.
-    pub(crate) fn render_passthrough_mono_into(
+    pub(crate) fn render_passthrough_into(
         &self,
         out: &mut [f32],
         gain: f32,
         num_channels: usize,
         first: usize,
-        mono: bool,
     ) -> PassthroughLevel {
-        let frames = out.len() / num_channels;
-        let avail_frames = self.last_popped / 2;
-        let n = frames.min(avail_frames);
-        let mut peak = 0.0f32;
-        let mut sum_sq = 0.0f32;
-        let mut channel_peak = [0.0f32; 2];
-        let mut channel_sum_sq = [0.0f32; 2];
-        for i in 0..n {
-            let base = i * num_channels + first;
-            let (l, r) = if mono {
-                let m = (self.scratch[2 * i] + self.scratch[2 * i + 1]) * gain;
-                (m, m)
-            } else {
-                (self.scratch[2 * i] * gain, self.scratch[2 * i + 1] * gain)
-            };
-            out[base] += l;
-            out[base + 1] += r;
-            peak = peak.max(l.abs()).max(r.abs());
-            sum_sq += 0.5 * (l * l + r * r);
-            channel_peak[0] = channel_peak[0].max(l.abs());
-            channel_peak[1] = channel_peak[1].max(r.abs());
-            channel_sum_sq[0] += l * l;
-            channel_sum_sq[1] += r * r;
+        let mut level = PassthroughLevel::default();
+        for (frame, live) in out
+            .chunks_exact_mut(num_channels)
+            .zip(self.last_block().chunks_exact(2))
+        {
+            let pair = [live[0] * gain, live[1] * gain];
+            frame[first] += pair[0];
+            frame[first + 1] += pair[1];
+            level.feed(pair);
         }
-        PassthroughLevel {
-            peak,
-            sum_sq,
-            frames: n,
-            channel_peak,
-            channel_sum_sq,
+        level
+    }
+
+    /// The block's live input from frame `from` on, over `into`'s stereo
+    /// frames, at `gain`; silence past what arrived. `mono` sums the pair to
+    /// both sides, so a microphone plugged into one of them is heard on
+    /// both. RT-safe.
+    pub(crate) fn passthrough_into(&self, into: &mut [f32], from: usize, gain: f32, mono: bool) {
+        let live = self.last_block().get(from * 2..).unwrap_or(&[]);
+        let n = live.len().min(into.len()) / 2 * 2;
+        into[n..].fill(0.0);
+        for (to, live) in into.chunks_exact_mut(2).zip(live[..n].chunks_exact(2)) {
+            let (l, r) = if mono {
+                (live[0] + live[1], live[0] + live[1])
+            } else {
+                (live[0], live[1])
+            };
+            to[0] = l * gain;
+            to[1] = r * gain;
         }
     }
 
@@ -1791,19 +1799,9 @@ impl TimecodeInput {
     /// same while it renders; a deck playing a file under timecode
     /// renders none, so it is measured here. RT-safe.
     pub(crate) fn input_level(&self) -> PassthroughLevel {
-        let n = self.last_popped / 2;
-        let mut level = PassthroughLevel {
-            frames: n,
-            ..PassthroughLevel::default()
-        };
-        for frame in self.scratch[..n * 2].chunks_exact(2) {
-            let (l, r) = (frame[0], frame[1]);
-            level.peak = level.peak.max(l.abs()).max(r.abs());
-            level.sum_sq += 0.5 * (l * l + r * r);
-            level.channel_peak[0] = level.channel_peak[0].max(l.abs());
-            level.channel_peak[1] = level.channel_peak[1].max(r.abs());
-            level.channel_sum_sq[0] += l * l;
-            level.channel_sum_sq[1] += r * r;
+        let mut level = PassthroughLevel::default();
+        for frame in self.last_block().chunks_exact(2) {
+            level.feed([frame[0], frame[1]]);
         }
         level
     }

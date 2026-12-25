@@ -1,6 +1,6 @@
 ---
 title: "DUB FX (alpha)"
-description: "Turn a deck into an outboard effects rack on your mixer's send, hold an echo through a record swap, and let the beat grid follow a band."
+description: "Play dub with one turntable and a table of effects, hold an echo through a record swap, and let the beat grid follow a band."
 icon: "flask"
 ---
 
@@ -12,86 +12,96 @@ icon: "flask"
 ## Turn it on
 
 Open **Preferences ▸ Alpha**. Turn on **Alpha features**, then the feature
-you want: **Dub FX channel** or **Following beat grid**. Turn **Alpha
+you want: **DUB FX** or **Following beat grid**. Turn **Alpha
 features** off and every one of them is gone from the surface again.
 
-## The DUB FX channel
+## DUB FX
 
-With **Dub FX channel** on, each deck's source switch gets a fourth position:
-**INT · TC · THRU · DUB FX**. Click **DUB FX** and the deck stops being a
-turntable. Its track is unloaded and the record is replaced by a rack of four
-vintage units, working on whatever your mixer sends it.
+For playing dub with one turntable. The records run on one deck; the other
+deck becomes a table of dub gear, and the effects work on the record inside
+Dub. Your mixer does the EQ.
 
-<img src="/images/dub-fx.png" alt="A deck on DUB FX: the Big Knob, phaser, Space Echo and spring units stacked as a rack, with the input lane beside them" />
+With **DUB FX** on, each deck's source switch gets a fourth position:
+**INT · TC · THRU · DUB FX**. Click it on the deck you are not playing on. Its
+track is unloaded, the table opens on that side of the screen, and its strip
+shows the echo. Only one deck at a time can be **DUB FX**.
 
 To go back, click **INT**, **TC** or **THRU** on the same switch.
 
-### Patch it on the mixer
+### Two faders on the mixer
 
-Dub doesn't route anything inside itself. The mixer does:
+- **The record's channel** has the tune, through the bass filter and the phaser.
+- **The DUB FX deck's channel** has the dub alone: the echo, the springs, the
+  siren and your samples.
 
-- **In:** patch the mixer's aux send or FX loop into the input pair that
-  deck's needle used.
-- **Out:** the rack returns on that deck's output pair, into a mixer channel.
+So you can fade the tune out and leave the echo in the room.
 
-Anything you send from the mixer goes through the rack: the other deck, the
-MC's mic, the siren. On a battle mixer with no send, plug a mic straight into
-the interface instead.
+### The table
 
-### The input lane
-
-| Control | What it does |
-| --- | --- |
-| **SEND** / **MIC** | **SEND** for the mixer's send. **MIC** for a mic straight into the interface; it puts the mic in both channels. |
-| **TRIM** | Input gain, −24 to +24 dB. |
-| The VU | The input level after the trim. |
-| **● HOT** | The input peaked within 1 dB of full scale. Turn the trim down. |
-
-### The rack
-
-The channel has one mode, **EXPERT**: every knob is the unit's own control.
-The line under the title shows the signal path, each unit lit while it's in.
-The units run top to bottom:
-
-| Unit | What it is | Controls |
+| Box | What it does | Controls |
 | --- | --- | --- |
-| **BIG KNOB** | A high-pass filter, 12 dB/oct, 11 steps from 70 Hz to 7.5 kHz | The dial, **Q** |
-| **PHASER** | A 6-stage stereo phaser | **RATE**, **DEPTH**, **FEEDBACK**, **MIX** |
-| **SPACE ECHO** | A tape echo with reverb | **MODE**, **REPEAT**, **INTENSITY**, **ECHO**, **REVERB**, **W&F**, and **HOLD**, **SYNC**, **TAP** |
-| **SPRING** | A spring reverb tank | **DECAY**, **TONE**, **WET**, and **KICK** to kick the tank |
+| **BASS BIN** | One big stepped filter, 70 Hz to 7.5 kHz | The dial, and a switch for **BASS OUT** or **TOP OUT** |
+| **SEASICK** | A phaser | **SPEED**, **DEPTH**, **AGAIN**, **MIX** |
+| **Round Trip** | A tape echo on the record's beat | **½**, **¾**, **1**, **TAP**, **HOLD**, **TIME**, **AGAIN**, **WET**, **WOBBLE** |
+| **THUNDER TANK** | A spring reverb. Click **HIT IT!** and it thunders | **LONG**, **BRIGHT**, **WET** |
+| **WHAT GOES IN** | What the boxes listen to | **RECORD**, **SEND**, **MIC**, **TRIM** |
+| **DUB SIREN** | The siren, into the echo and the springs | Five tones, **SNARE**, **LASER**, **DUB** |
+| **BITS & BOBS** | Your eight samples. Drop a file on a pad | The pads, **LOUD** |
+| **CHANGE RECORD** | Holds the echo while you cue the next record | One button |
 
-Each unit has an **IN**/**OUT** toggle. The channel starts with all four out.
-A unit that's out stays readable, so you can set it up first and then throw
-it in.
+Drag a knob up or down to turn it. Switches, buttons and the filter's clicks
+can take keys in [map mode](/map-mode); none have one to begin with.
 
-On the **SPACE ECHO**, **INTENSITY** past 1.0 makes the tape feed itself and
-the unit says **RUNAWAY**.
+Switching the echo or the tank off stops new sound going in. What is already
+ringing rings out.
 
-### SYNC and TAP
+On the **Round Trip**, **½**, **¾** and **1** are three playback heads, set to
+that much of a beat; use one, two or all of them. The echo follows the
+record's tempo. A record Dub has no tempo for needs a few taps on **TAP**.
+Turn **AGAIN** into **TOO MUCH** and the tape feeds itself until you turn it
+back.
 
-**SYNC** puts the Space Echo's repeats in time with the music. It takes the
-tempo from the other deck when that deck has one; otherwise from what you
-**TAP**. The unit shows where the tempo comes from, or **No tempo · tap**.
+### Change the record
 
-- **½**, **¾** and **1** set the longest echo to that much of a beat.
-- **TAP** the beat a few times. A gap of more than two seconds starts a new
-  count.
-- Turning **REPEAT** by hand takes **SYNC** off.
+<Steps>
+  <Step title="Press CHANGE RECORD">
+    Dub waits for the next beat, holds the last one in the echo and mutes the
+    record. The strip says **HOLDING**.
+  </Step>
+  <Step title="Pull that channel's fader down">
+    The room has the echo on the other channel. The record's channel opens
+    again a second after the needle is up, or as soon as you load another
+    track, and from then on an open fader is heard. The strip says
+    **HOLDING · CUE**.
+  </Step>
+  <Step title="Cue the next record">
+    In your headphones, on the mixer, as you always do. Not the right one?
+    Try another; the echo holds for as long as you need. Nothing you cue goes
+    into the echo or the springs.
+  </Step>
+  <Step title="Bring it in and press CHANGE RECORD again">
+    Fader up, and the echo dies away under the new record. **Round Trip**
+    switches itself off, so the new record starts clean.
+  </Step>
+</Steps>
 
-### Space Echo HOLD
+Pressed twice before the beat comes, nothing happens. Pressed again before you
+lift the needle, the old record comes back. Going back to **INT**, **TC** or
+**THRU** always brings the record back too.
 
-**HOLD** on the Space Echo stops anything new going onto the tape and keeps
-the loop going, so the echo carries the room while you swap the record. Press
-it again to let the tape fade.
+### A mic, or your mixer's send
 
-### The siren and samples into the rack
+**WHAT GOES IN** starts on **RECORD**, the other deck. The other two use the
+DUB FX deck's own input pair:
 
-When the siren or the samples are sent to the deck that's the FX channel,
-their output pill reads **→ FX**: the siren plays through the rack.
+- **SEND**: patch the mixer's aux send or FX loop into it, and whatever you
+  send goes through the boxes.
+- **MIC**: a mic plugged straight into the interface. It is heard as it is too,
+  in both channels.
 
 ## HOLD on a deck's echo
 
-With **Dub FX channel** on, each deck's echo gets a **HOLD** button beside
+With **DUB FX** on, each deck's echo gets a **HOLD** button beside
 it, and **ECHO OUT** reads **OUT**. **Echo out** must be on in
 **Preferences ▸ FX**.
 
@@ -113,8 +123,7 @@ This is the one-turntable dub transition:
   </Step>
 </Steps>
 
-Both **HOLD** buttons, the rack's **IN**/**OUT** toggles, **TAP** and
-**KICK** can take keys in [map mode](/map-mode).
+**HOLD** can take a key in [map mode](/map-mode).
 
 ## Following beat grid
 

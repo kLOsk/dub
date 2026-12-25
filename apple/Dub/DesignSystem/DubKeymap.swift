@@ -89,19 +89,28 @@ enum DubAction: Hashable {
     /// A deck's Quick Scratch pad, 0…3 (PRD §7.2) — the pads are per
     /// deck, which is the deck dimension the old `Q W E R` lacked.
     case quickScratch(DeckSide, Int)
-    /// A DUB FX rack unit's IN/OUT toggle, in rack order 0…3 (Big Knob ·
-    /// phaser · Space Echo · spring). Fires on whichever deck is the FX
-    /// channel; nothing when none is.
+    /// A box on the DUB FX table in or out (`RigBox.table`: Bass Bin ·
+    /// Seasick · Round Trip · Thunder Tank). Nothing when no deck is the rig.
     case fxToggle(Int)
-    /// KICK the FX channel's spring tank.
+    /// Hit the spring tank.
     case fxKick
+    /// CHANGE RECORD: the echo takes the room, and lets the next record in.
+    case fxChange
+    /// Bass Bin one click up (`true`) or down.
+    case fxBin(up: Bool)
+    /// Bass Bin takes out the top instead of the bass.
+    case fxTopsOut
+    /// One of Round Trip's playback heads: ½, ¾, 1.
+    case fxHead(Int)
+    /// What goes into the rig: the record, the send, a mic.
+    case fxSource
     /// A deck's ECHO OUT (tap-toggle).
     case echoOut(DeckSide)
     /// HOLD on a deck's echo-out (toggle) — the record swap.
     case echoHold(DeckSide)
-    /// HOLD on the FX channel's Space Echo (toggle).
+    /// HOLD on the rig's tape echo (toggle).
     case fxHold
-    /// TAP the Space Echo's tempo, for SYNC with a real record.
+    /// TAP the rig's tempo, for a real record.
     case fxTap
     /// A deck's key lock (M14). Per deck, like the platter it holds.
     case keyLock(DeckSide)
@@ -134,6 +143,11 @@ enum DubAction: Hashable {
         case .quickScratch(let side, let i): return "scratch.\(side == .a ? "a" : "b").\(i)"
         case .fxToggle(let i): return "fx.unit.\(i)"
         case .fxKick: return "fx.kick"
+        case .fxChange: return "fx.change"
+        case .fxBin(let up): return "fx.bin.\(up ? "up" : "down")"
+        case .fxTopsOut: return "fx.tops"
+        case .fxHead(let i): return "fx.head.\(i)"
+        case .fxSource: return "fx.source"
         case .echoOut(let side): return "echo.\(side == .a ? "a" : "b")"
         case .echoHold(let side): return "echo.hold.\(side == .a ? "a" : "b")"
         case .fxHold: return "fx.hold"
@@ -194,7 +208,14 @@ enum DubAction: Hashable {
         case (3, "fx") where parts[1] == "unit":
             guard let n = Int(parts[2]) else { return nil }
             self = .fxToggle(n)
+        case (3, "fx") where parts[1] == "head":
+            guard let n = Int(parts[2]) else { return nil }
+            self = .fxHead(n)
+        case (3, "fx") where parts[1] == "bin": self = .fxBin(up: parts[2] == "up")
         case (2, "fx") where parts[1] == "kick": self = .fxKick
+        case (2, "fx") where parts[1] == "change": self = .fxChange
+        case (2, "fx") where parts[1] == "tops": self = .fxTopsOut
+        case (2, "fx") where parts[1] == "source": self = .fxSource
         case (2, "fx") where parts[1] == "hold": self = .fxHold
         case (2, "fx") where parts[1] == "tap": self = .fxTap
         case (3, "echo") where parts[1] == "hold":

@@ -479,8 +479,7 @@ instrument, three chip recreations (HK628 / DS01E / SN76477), the shared PT2399
 echo, and the Prep-surface Expert panel shipped — since 2026-09-12 as one
 bank on the siren box, no unit switch, and since 2026-12-22 a held siren
 with a snare and a laser; the vintage-FX DSP chain
-(spring / RE-201 / Big Knob / phaser) is in-tree but parked behind the deck-role
-FX channel below. These are the pieces explicitly held back so they're not lost._
+was parked behind the deck-role FX channel below and replaced 2026-12-24. These are the pieces explicitly held back so they're not lost._
 
 ### P-39. Key lock is hard-bypassed while a loop is engaged — **done**
 
@@ -533,86 +532,29 @@ unmounted leftovers and can be deleted. So can the chip voices no key plays
 any more (`hk628`, `sn76477`, `um3561` and `SirenVoice`), with their fields in
 the engine.
 
-### F-38. FX rack as a deck-role FX channel (post-release)
+### F-38. DUB FX: the rig — **built 2026-12-24, not on the rig yet**
 
-_2026-12-23 (Daniel):_ the whole section gets redone, sound and visuals, after
-the key lock check (`docs/history/CURRENT.md`, *Next up*). The routing below
-stands; the units and their panels are the first version.
+Rebuilt from nothing, sound and pictures (PRD §6.3; canvas *Dub FX rig*,
+`claude.ai/artifact/5JZFvF9ppqrkrcPAkpPNb9`). The first version, a 19″ rack on
+the mixer's send (FFI 75–80), is gone from the tree; `git log` has it.
 
-The vintage-FX rack (HPF → phaser → RE-201 → spring) is **not** per-deck insert
-FX. The decided model: it's a dedicated **FX channel** — an outboard-unit that
-**replaces a deck** via the source switch (INT · TC · THRU · **FX**), takes a
-**mic or mixer aux-send** as its input, and is **Expert-only** (no Simple /
-Advanced). Proper sound-clash "FX on the mic" routing. Deferred post-release to
-keep M16 focused on the siren.
+One turntable plays the records, the other deck becomes the table. The effects
+work on the record *inside* Dub, so nothing needs patching; the mixer keeps the
+EQs and two faders, the tune on one and the dub on the other. SEND and MIC stay
+for those who patch their desk. How it is wired: `dub-engine/src/dub_rig.rs`.
 
-Stage 1 (engine) **shipped dormant**: `ControlMode::Fx` exists (Thru-style
-passthrough + rack processing hook), the four FX blocks + `rack_active` state
-live in the engine, and the per-deck rack UI is hidden (`rackFxEnabled` defaults
-false; the Preferences toggle was removed). Remaining:
+Open:
 
-* **Stage 2 (Swift) — shipped 2026-09-15, FFI 75.** Preferences ▸ FX ▸ "Dub
-  FX channel" grows the source switch's `DUB FX` position; flipping a deck
-  to it mounts `FxChannelPane` (`apple/Dub/Performance/FxChannel*.swift`,
-  `FxRackUnits.swift`, `FxHardware.swift`) in the deck pane's place: the
-  input lane on the inner edge (SEND · MIC rocker, TRIM = the deck gain,
-  the siren box's cream VU off the decoder's RMS, the Thru live lane as the
-  scope), the rack column on the outer. Engine: `set_rack_fx_active` (the
-  IN/OUT switch alone — `set_rack_fx` re-applies the macro, which stomped
-  the Expert knobs), `set_rack_big_knob` / `_phaser` / `_space_echo` /
-  `_spring`, `kick_rack_spring`, `set_fx_input_trim`, and on an `Fx` deck
-  the siren + sampler render *before* the rack, so the pills' `→ FX` is
-  the siren through the Space Echo. The Big Knob's detents and the
-  spring's TONE got construction-time tables so the audio thread never
-  runs a `tan` / `exp` for them.
-* **Stage 3 (routing) — shipped 2026-09-15, FFI 76.** The SEND · MIC
-  rocker is real: MIC sums the pair to both channels (`set_fx_input_mono`),
-  so a mic on one side of the pair is not hard left; SEND passes the
-  mixer's send as it comes. The channel's VU reads a *measured* level —
-  `DeckTelemetry.input_rms` (VU-ballistic, 300 ms) and `input_peak` (held,
-  falling 20 dB/s), post-trim, computed on the passthrough for any Thru /
-  FX deck — instead of the timecode decoder's carrier amplitude; HOT lights
-  from the peak within 1 dB of full scale. Left for later: a mic-level
-  preamp (the trim is ±24 dB; a mic into a line input wants the
-  interface's own preamp) and skipping the wasted timecode decode on an
-  Fx deck.
-
-**Design settled 2026-09-15** (canvas: *Dub FX Channel*,
-`claude.ai/code/artifact/1d073ff2-77b3-42fc-bfb9-4197823913f7`). The pane
-keeps the deck's grammar: the source switch stays at the top of the column,
-the narrow inner strip still scrolls bottom→top — the *input* signal now, not
-the groove, under a SEND · MIC rocker, a trim and the siren box's cream VU —
-and the wide column becomes a 19″ rack, the four units stacked in the
-engine's order with the unit's own controls (Expert has no macro): the Big
-Knob as one stepped dial with the 11 detents printed on the arc, the phaser's
-rate / depth / feedback / mix with L·R sweep lamps, the Space Echo's mode
-selector + tape window (heads lit per `Re201Mode`) + repeat / intensity /
-echo / reverb, the spring's decay / tone / wet + KICK. Bat-handle IN/OUT
-toggles and Dymo strips on all four; the faces are skeuomorphic by the same
-decision as the siren box, and every readout is the engine's number.
-
-**Routing — the mixer does it.** The FX deck's input is the interface pair
-its needle used (deck B → in 3–4), and the DJ patches the **mixer's aux send
-or FX loop** into it; the return goes out 3–4 into a mixer channel. Deck A,
-the MC's mic and the siren are all inputs *by the mixer's send knob* — no
-internal send bus, which would be a software-mixer function (PRD §5.3). MIC
-direct remains for a battle mixer with no send. The "siren → rack" key is
-**dropped**: the siren box's existing output pill grows a `→ FX` position
-instead (engine: render the siren *before* the rack on an `Fx` deck rather
-than after it), and the samples pill gets the same — a horn stab straight
-into the tape. The global rack bar is **not** taken over: siren and samples
-are what the DJ plays *with* the rack, so the bar re-orders to put the siren
-directly under the rack (samples left, siren right is the regular order
-too since 2026-09-16 — the DJ preferred it — so only an FX channel on deck
-A swaps them). The rack publishes no
-state, so the tape / lamps / coils animate from the UI's own knob values,
-like the siren's needle; only the input VU is measured. Naming is open:
-SPACE ECHO / BIG KNOB / PHASER are other people's marks or nicknames; a
-generic TAPE ECHO is the safe swap at release.
-
-**Location**: engine `crates/dub-engine/src/lib.rs` (`ControlMode::Fx`, dormant);
-`crates/dub-ffi/src/lib.rs`; `apple/Dub/Performance/`,
-`apple/Dub/Preferences/PreferencesSheet.swift`. Tracked as task #32.
+* **By ear on the rig.** `docs/RIG-CHECKLIST.md` §6. Nothing here has been
+  heard on a system yet.
+* **A MIDI controller on the table.** Every knob is mouse-only until then;
+  switches, buttons and the Bass Bin's clicks take keys in MAP mode and have no
+  default keys. MIDI learn belongs in MAP mode too.
+* **How long one beat can carry the room.** Daniel cues the next record in the
+  headphones, and maybe a third one (2026-12-25), so CHANGE may hold for a
+  minute or more. It holds one beat; a bar may be better. By ear.
+* **The manual's picture** (`site/images/dub-fx.png`) with the next set of
+  screenshots.
 
 ---
 

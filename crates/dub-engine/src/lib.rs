@@ -30,6 +30,7 @@ mod deck;
 pub mod declick;
 mod display_rate;
 mod drift;
+mod dub_rig;
 mod handle;
 mod looping;
 /// PRD §7.2 Quick Scratch: a sampler slot on the deck, and the way back.
@@ -45,11 +46,12 @@ pub mod steady;
 pub mod thru;
 pub mod timecode;
 
-pub use command::{Command, FxSlot};
+pub use command::Command;
 pub use deck::{
     Deck, DeckSharedState, LoopState, PublishState, VINYL_SERATO, VINYL_TRAKTOR_MK1,
     VINYL_TRAKTOR_MK2, VINYL_UNKNOWN,
 };
+pub use dub_rig::{RigBox, RigChange, RigMove, RigShared, RigSnapshot, RigSource};
 pub use handle::{
     CommandError, DeckCommand, DeckSnapshot, EngineHandle, LiveTapConsumers,
     ThruAttachWithBpmError, ThruAttachWithPeaksError, ThruAttachWithTelemetryError, ThruTapHandles,
@@ -84,15 +86,6 @@ pub const DECK_COUNT: usize = 2;
 /// siren scratch is sized to this; larger render blocks are processed in
 /// consecutive slices so any block size is handled allocation-free.
 const SIREN_CHUNK: usize = 1024;
-
-/// How long a rack unit takes to come in or go out on its IN/OUT switch.
-/// Switched in one sample, every unit clicked (the Big Knob by a step of
-/// 0.29 on a 0.25 send, `tests/fx_by_ear.rs`); 5 ms is under anything a
-/// hand on the switch can tell apart from instant.
-const RACK_FADE_SECS: f32 = 0.005;
-
-/// Frames of the dry copy a fading rack unit is mixed against, per slice.
-const RACK_CHUNK: usize = 256;
 
 /// The routing test tone (Preferences ▸ Audio, CLICK): long enough for a
 /// mixer channel's meter to light and be seen, short enough to be a pip.
@@ -178,12 +171,10 @@ pub enum ControlMode {
     /// timecode input's raw samples (see
     /// [`crate::TimecodeInput::render_passthrough_mono_into`]).
     Thru,
-    /// The deck slot is an **FX channel** (the dub processing rack), not a
-    /// turntable (PRD §6.3). Its attached interface input — a mic, or the
-    /// mixer's aux send — is passed straight through to the bus (like
-    /// [`Self::Thru`]), where the per-deck rack then processes it; the output
-    /// returns to the external mixer. No track plays. This is the dub DJ's
-    /// dedicated FX unit: you swap a turntable for it via the source switch.
+    /// The deck is the **DUB FX rig**, not a turntable (PRD §6.3): four
+    /// effect boxes on the record the other deck plays, or on this deck's
+    /// own input, with their sound on this deck's channel. No track plays.
+    /// See the `dub_rig` module.
     Fx,
 }
 
@@ -482,31 +473,12 @@ pub struct Engine {
     /// Per-deck faithful HK628 chip voice (M16) — the digital toy-IC
     /// sounds. No key plays it now.
     hk628: [dub_dsp::Hk628; DECK_COUNT],
-    /// Per-deck vintage-FX rack (the King Tubby / Lee Perry processing chain):
-    /// spring reverb + RE-201 tape echo (additive sends) and the Big Knob HPF +
-    /// Mu-Tron phaser (in-place inserts). Each runs on the deck's output bus
-    /// after the siren when its `rack_active` flag is set. Driven by
-    /// [`Command::DeckSetRackFx`]; pre-allocated at construction, RT-safe per
-    /// block.
-    spring: [dub_dsp::SpringReverb; DECK_COUNT],
-    re201: [dub_dsp::Re201; DECK_COUNT],
-    bigknob: [dub_dsp::BigKnobHpf; DECK_COUNT],
-    phaser: [dub_dsp::Phaser; DECK_COUNT],
-    /// Which rack slots are engaged per deck, indexed by [`FxSlot`] as `usize`
-    /// (`[Spring, SpaceEcho, BigKnob, Phaser]`): where each slot's switch
-    /// is. A slot out and faded is skipped entirely (true bypass).
-    rack_active: [[bool; 4]; DECK_COUNT],
-    /// Where each slot's fade is, 0 (out) to 1 (in), moving toward
-    /// `rack_active` over [`RACK_FADE_SECS`].
-    rack_gain: [[f32; 4]; DECK_COUNT],
-    /// Per-sample step of the rack fade.
-    rack_fade_step: f32,
-    /// The dry pair a fading slot is mixed against ([`RACK_CHUNK`] frames).
-    rack_dry: Box<[f32]>,
-    /// F-38 stage 3: the DUB FX channel's MIC input — sum the pair to both
-    /// channels, so a mic on one side of the pair is heard on both.
-    /// `false` is SEND: the pair passes as it comes.
-    fx_input_mono: [bool; DECK_COUNT],
+    /// Per deck, the DUB FX rig (PRD §6.3): what the deck is while it is on
+    /// [`ControlMode::Fx`]. Moved by [`Command::Rig`].
+    rigs: [dub_rig::DubRig; DECK_COUNT],
+    /// What the screen reads of the rigs, and the sound their strips draw.
+    rig_shared: [std::sync::Arc<RigShared>; DECK_COUNT],
+    rig_strip: [Option<ringbuf::HeapProd<f32>>; DECK_COUNT],
     /// Per-deck input meter state for a Thru / FX deck: a VU-ballistic
     /// mean square (300 ms) and a peak that holds and falls. Pure
     /// arithmetic per block; published through the deck's atomics.
@@ -523,7 +495,7 @@ pub struct Engine {
     /// Per-deck dub-siren **onboard echo** (a PT2399 model). The
     /// siren is a self-contained instrument: its voices render into a scratch,
     /// pass through this echo, get the siren volume, and sum onto the bus
-    /// **after** the rack — independent of the music FX. `siren_echo_active`
+    /// after everything else, so no music FX touch it. `siren_echo_active`
     /// skips it (siren plays dry) when the echo is off.
     siren_echo: [dub_dsp::Pt2399; DECK_COUNT],
     siren_echo_active: [bool; DECK_COUNT],
@@ -561,6 +533,10 @@ pub struct Engine {
     /// per-deck: a voice chooses which deck bus it sums onto, so the
     /// same rack serves both.
     samplers: [crate::sampler::SamplerVoice; crate::sampler::SAMPLER_SLOTS],
+    /// The sampler's level over the running block, start and end, and where
+    /// its knob is.
+    sampler_level: [f32; 2],
+    sampler_level_to: f32,
     /// Where the voices publish playing / progress for the UI poll,
     /// once per block after they render.
     sampler_shared: std::sync::Arc<crate::sampler::SamplerSharedState>,
@@ -781,15 +757,9 @@ impl Engine {
             sn76477: std::array::from_fn(|_| dub_dsp::Sn76477::new(sample_rate)),
             sn76477_presets: std::array::from_fn(|i| dub_dsp::sn76477_preset(i, sample_rate)),
             hk628: std::array::from_fn(|_| dub_dsp::Hk628::new(sample_rate)),
-            spring: std::array::from_fn(|_| dub_dsp::SpringReverb::new(sample_rate)),
-            re201: std::array::from_fn(|_| dub_dsp::Re201::new(sample_rate)),
-            bigknob: std::array::from_fn(|_| dub_dsp::BigKnobHpf::new(sample_rate)),
-            phaser: std::array::from_fn(|_| dub_dsp::Phaser::new(sample_rate)),
-            rack_active: [[false; 4]; DECK_COUNT],
-            rack_gain: [[0.0; 4]; DECK_COUNT],
-            rack_fade_step: 1.0 / (RACK_FADE_SECS * sample_rate).max(1.0),
-            rack_dry: vec![0.0; RACK_CHUNK * 2].into_boxed_slice(),
-            fx_input_mono: [false; DECK_COUNT],
+            rigs: std::array::from_fn(|_| dub_rig::DubRig::new(sample_rate)),
+            rig_shared: std::array::from_fn(|_| std::sync::Arc::default()),
+            rig_strip: [None, None],
             input_meter: [InputMeter::default(); DECK_COUNT],
             input_meter_lr: [[InputMeter::default(); 2]; DECK_COUNT],
             output_meter: [InputMeter::default(); DECK_COUNT],
@@ -804,6 +774,8 @@ impl Engine {
             siren_speed: [1.0; DECK_COUNT],
             siren_scratch: vec![0.0; SIREN_CHUNK * 2].into_boxed_slice(),
             samplers: Default::default(),
+            sampler_level: [1.0; 2],
+            sampler_level_to: 1.0,
             sampler_shared: std::sync::Arc::default(),
             quick_scratch: std::array::from_fn(|_| None),
             double_host_prior_mode: [None; DECK_COUNT],
@@ -885,15 +857,9 @@ impl Engine {
             sn76477: std::array::from_fn(|_| dub_dsp::Sn76477::new(sample_rate)),
             sn76477_presets: std::array::from_fn(|i| dub_dsp::sn76477_preset(i, sample_rate)),
             hk628: std::array::from_fn(|_| dub_dsp::Hk628::new(sample_rate)),
-            spring: std::array::from_fn(|_| dub_dsp::SpringReverb::new(sample_rate)),
-            re201: std::array::from_fn(|_| dub_dsp::Re201::new(sample_rate)),
-            bigknob: std::array::from_fn(|_| dub_dsp::BigKnobHpf::new(sample_rate)),
-            phaser: std::array::from_fn(|_| dub_dsp::Phaser::new(sample_rate)),
-            rack_active: [[false; 4]; DECK_COUNT],
-            rack_gain: [[0.0; 4]; DECK_COUNT],
-            rack_fade_step: 1.0 / (RACK_FADE_SECS * sample_rate).max(1.0),
-            rack_dry: vec![0.0; RACK_CHUNK * 2].into_boxed_slice(),
-            fx_input_mono: [false; DECK_COUNT],
+            rigs: std::array::from_fn(|_| dub_rig::DubRig::new(sample_rate)),
+            rig_shared: side.rig_shared,
+            rig_strip: side.rig_strip.map(Some),
             input_meter: [InputMeter::default(); DECK_COUNT],
             input_meter_lr: [[InputMeter::default(); 2]; DECK_COUNT],
             output_meter: [InputMeter::default(); DECK_COUNT],
@@ -908,6 +874,8 @@ impl Engine {
             siren_speed: [1.0; DECK_COUNT],
             siren_scratch: vec![0.0; SIREN_CHUNK * 2].into_boxed_slice(),
             samplers: Default::default(),
+            sampler_level: [1.0; 2],
+            sampler_level_to: 1.0,
             sampler_shared: side.sampler_shared,
             quick_scratch: std::array::from_fn(|_| None),
             double_host_prior_mode: [None; DECK_COUNT],
@@ -1187,118 +1155,6 @@ impl Engine {
         self.decks[idx].store_input_channels([l.rms(), r.rms()], [l.peak, r.peak]);
     }
 
-    /// Vintage-FX rack (PRD §6.3) — the dub processing chain. Each
-    /// engaged slot processes the deck's output bus in turn: the inserts
-    /// (Big Knob HPF, phaser) rewrite in place, then the sends (RE-201
-    /// tape echo, spring reverb) add their wet on top. A slot out is
-    /// skipped entirely. No state is published — the UI toggle is the
-    /// source of truth (these never self-terminate). RT-safe.
-    ///
-    /// The switch fades: a slot coming in or going out is mixed against
-    /// the dry over [`RACK_FADE_SECS`]. One coming in from out starts
-    /// clean — reset first — so the Space Echo does not replay the tape it
-    /// went out with, nor the spring a kick pressed while it was out
-    /// (both measured in `tests/fx_by_ear.rs`). The same goes for the
-    /// siren's echo once it fades (see `render_siren_into`).
-    // The fade is clamped onto exactly 0.0 and 1.0 when it lands, so the
-    // equalities below are exact by construction.
-    #[allow(clippy::float_cmp)]
-    fn process_rack(&mut self, idx: usize, out: &mut [f32], num_channels: usize, first_us: usize) {
-        for slot in [
-            FxSlot::BigKnob,
-            FxSlot::Phaser,
-            FxSlot::SpaceEcho,
-            FxSlot::Spring,
-        ] {
-            let s = slot as usize;
-            let target = if self.rack_active[idx][s] { 1.0 } else { 0.0 };
-            let gain = self.rack_gain[idx][s];
-            if gain == target {
-                if target > 0.0 {
-                    self.process_rack_slot(idx, slot, out, num_channels, first_us);
-                }
-                continue;
-            }
-            if gain == 0.0 {
-                self.reset_rack_slot(idx, slot);
-            }
-            self.rack_gain[idx][s] =
-                self.fade_rack_slot(idx, slot, gain, target, out, num_channels, first_us);
-        }
-    }
-
-    fn process_rack_slot(
-        &mut self,
-        idx: usize,
-        slot: FxSlot,
-        out: &mut [f32],
-        num_channels: usize,
-        first_us: usize,
-    ) {
-        match slot {
-            FxSlot::BigKnob => self.bigknob[idx].process_block(out, num_channels, first_us),
-            FxSlot::Phaser => self.phaser[idx].process_block(out, num_channels, first_us),
-            FxSlot::SpaceEcho => self.re201[idx].process_block(out, num_channels, first_us),
-            FxSlot::Spring => self.spring[idx].process_block(out, num_channels, first_us),
-        }
-    }
-
-    fn reset_rack_slot(&mut self, idx: usize, slot: FxSlot) {
-        match slot {
-            FxSlot::BigKnob => self.bigknob[idx].reset(),
-            FxSlot::Phaser => self.phaser[idx].reset(),
-            FxSlot::SpaceEcho => self.re201[idx].reset(),
-            FxSlot::Spring => self.spring[idx].reset(),
-        }
-    }
-
-    /// Run `slot` over `out` while its fade moves from `gain` toward
-    /// `target`, mixing what it made against the dry it was given; returns
-    /// where the fade got to. The curve is a smoothstep, so the mix has no
-    /// corner where the fade starts or lands. RT-safe: the dry copy is the
-    /// pre-allocated `rack_dry`, sliced into [`RACK_CHUNK`] frames.
-    #[allow(clippy::too_many_arguments)]
-    fn fade_rack_slot(
-        &mut self,
-        idx: usize,
-        slot: FxSlot,
-        mut gain: f32,
-        target: f32,
-        out: &mut [f32],
-        num_channels: usize,
-        first_us: usize,
-    ) -> f32 {
-        let step = if target > gain {
-            self.rack_fade_step
-        } else {
-            -self.rack_fade_step
-        };
-        let mut dry = std::mem::take(&mut self.rack_dry);
-        for slice in out.chunks_mut(RACK_CHUNK * num_channels) {
-            let frames = slice.len() / num_channels;
-            for f in 0..frames {
-                let o = f * num_channels + first_us;
-                dry[f * 2] = slice[o];
-                dry[f * 2 + 1] = slice[o + 1];
-            }
-            self.process_rack_slot(idx, slot, slice, num_channels, first_us);
-            for f in 0..frames {
-                gain = (gain + step).clamp(0.0, 1.0);
-                if (step > 0.0 && gain > target) || (step < 0.0 && gain < target) {
-                    gain = target;
-                }
-                let w = gain * gain * (3.0 - 2.0 * gain);
-                let o = f * num_channels + first_us;
-                for c in 0..2 {
-                    let d = dry[f * 2 + c];
-                    slice[o + c] = d + w * (slice[o + c] - d);
-                }
-            }
-        }
-        self.rack_dry = dry;
-        gain
-    }
-
     /// Meter what leaves deck `idx`'s pair this block — the last thing
     /// before the soundcard, master gain included (it is applied to the
     /// whole bus below). A deck in echo out whose tail has died reads
@@ -1336,6 +1192,56 @@ impl Engine {
             frame[first_us + 1] += s;
             self.test_tone_left[idx] = left - 1;
         }
+    }
+
+    /// The deck whose record feeds deck `fx`'s DUB FX rig, when `fx` is on
+    /// DUB FX and the other deck is one that plays and has somewhere to
+    /// play to.
+    fn rig_record(&self, fx: usize, routing: &OutputRouting) -> Option<usize> {
+        let record = 1 - fx;
+        let is_fx = |i: usize| self.control_mode[i] == ControlMode::Fx;
+        (is_fx(fx) && !is_fx(record) && routing[fx].is_some() && routing[record].is_some())
+            .then_some(record)
+    }
+
+    /// Deck `fx`'s DUB FX rig for this block: the siren and the samples the
+    /// DJ sent to it, then the four boxes on the record at channel `record`
+    /// (or on the deck's own input), onto the deck's pair at `first`. Runs
+    /// once the record has rendered and before that deck's own siren, which
+    /// is not the music. RT-safe.
+    fn run_rig(
+        &mut self,
+        fx: usize,
+        record: Option<usize>,
+        out: &mut [f32],
+        num_channels: usize,
+        first: usize,
+        heads: &[Option<(f64, f64)>; DECK_COUNT],
+    ) {
+        self.render_siren_into(fx, out, num_channels, first);
+        self.render_samplers_into(fx, out, num_channels, first);
+        let strip = &mut self.rig_strip[fx];
+        let level = self.rigs[fx].run(
+            dub_rig::Patch {
+                out,
+                stride: num_channels,
+                record,
+                fx: first,
+                input: self.timecode_inputs[fx].as_ref(),
+                trim: self.decks[fx].gain(),
+                head: heads[1 - fx],
+            },
+            |heard| {
+                use ringbuf::traits::Producer;
+                if let Some(tx) = strip {
+                    let _ = tx.push_slice(heard);
+                }
+            },
+        );
+        self.rigs[fx].publish(&self.rig_shared[fx]);
+        self.meter_live_input(fx, level, out.len() / num_channels, self.sample_rate);
+        self.render_test_tone(fx, out, num_channels, first);
+        self.meter_output(fx, out, num_channels, first);
     }
 
     fn meter_output(&mut self, idx: usize, out: &[f32], num_channels: usize, first_us: usize) {
@@ -1424,6 +1330,7 @@ impl Engine {
         for voice in &mut self.samplers {
             voice.begin_block();
         }
+        self.advance_sampler_level(out.len() / num_channels);
 
         for sample in out.iter_mut() {
             *sample = 0.0;
@@ -1451,6 +1358,14 @@ impl Engine {
                 "deck {idx} routed to first channel {first_us} but only {num_channels} \
                  channels are available; needs at least 2 channels for stereo"
             );
+            // DUB FX: the rig renders with the record it works on, in that
+            // deck's turn; here only when there is none.
+            if self.control_mode[idx] == ControlMode::Fx {
+                if self.rig_record(idx, routing).is_none() {
+                    self.run_rig(idx, None, out, num_channels, first_us, &heads);
+                }
+                continue;
+            }
             // If a Thru source is attached on this deck, it owns the
             // deck's output channels for this block — Direct renders
             // silence, Processed/Hold reads from the input ring and
@@ -1461,35 +1376,23 @@ impl Engine {
             if let Some(thru) = self.thru_sources[idx].as_mut() {
                 let gain = self.decks[idx].gain();
                 thru.render_into(out, gain, num_channels, first_us);
-            } else if matches!(self.control_mode[idx], ControlMode::Thru | ControlMode::Fx) {
-                // Thru / FX (deck-header switch): pass the live input straight
+            } else if self.control_mode[idx] == ControlMode::Thru {
+                // Thru (deck-header switch): pass the live record straight
                 // through, reusing the samples the input already drained this
                 // block. The deck's own transport is left untouched (no file
                 // advance). With no input attached the output stays silent.
-                // Thru = a live record; FX = a mic / mixer aux send that the
-                // per-deck rack (below) then processes.
                 let gain = self.decks[idx].gain();
-                let level = self.timecode_inputs[idx].as_ref().map_or_else(
-                    crate::timecode::PassthroughLevel::default,
-                    |input| {
-                        input.render_passthrough_mono_into(
-                            out,
-                            gain,
-                            num_channels,
-                            first_us,
-                            self.fx_input_mono[idx],
-                        )
-                    },
-                );
+                let level = self.timecode_inputs[idx]
+                    .as_ref()
+                    .map_or_else(crate::timecode::PassthroughLevel::default, |input| {
+                        input.render_passthrough_into(out, gain, num_channels, first_us)
+                    });
                 // The channel's meter (F-38 stage 3): post-trim, the way a
                 // desk's VU reads after the gain pot.
                 self.meter_live_input(idx, level, out.len() / num_channels, sr);
-                // A record on THRU feeds its tempo tracker and live
-                // waveform. Not DUB FX: that input is a send, not a tune.
-                if self.control_mode[idx] == ControlMode::Thru {
-                    if let Some(input) = self.timecode_inputs[idx].as_mut() {
-                        input.push_live_taps();
-                    }
+                // A record on THRU feeds its tempo tracker and live waveform.
+                if let Some(input) = self.timecode_inputs[idx].as_mut() {
+                    input.push_live_taps();
                 }
             } else if self.control_mode[idx] == ControlMode::Timecode
                 && self.timecode_inputs[idx].is_some()
@@ -1521,28 +1424,20 @@ impl Engine {
             self.echo[idx].process_block(out, num_channels, first_us);
             self.decks[idx].store_echo_state(self.echo[idx].state_code());
 
-            // The instruments — the siren and the sampler — and the rack
-            // compose in one of two orders. On a music deck the rack is the
-            // dub processing chain on the MUSIC and the instruments render
-            // after it, untouched (a siren through the Big Knob would lose
-            // its bottom). On the DUB FX channel the deck IS the rack, and
-            // the instruments are routed into it on purpose — the siren
-            // through the Space Echo is the sound-system sound, and a horn
-            // stab into the tape is the point of the `→ FX` pill — so there
-            // they render first and the rack processes them along with the
-            // send. F-38.
-            let instruments_first = matches!(self.control_mode[idx], ControlMode::Fx);
-            if instruments_first {
-                self.render_siren_into(idx, out, num_channels, first_us);
-                self.render_samplers_into(idx, out, num_channels, first_us);
+            // The DUB FX rig next door works on this record before anything
+            // else is put on top of it: a siren through the filter would
+            // lose its bottom.
+            let fx = 1 - idx;
+            if self.rig_record(fx, routing) == Some(idx) {
+                if let Some(pair) = routing[fx] {
+                    self.run_rig(fx, Some(first_us), out, num_channels, pair as usize, &heads);
+                }
+            } else {
+                self.rigs[fx].bring_back(out, num_channels, first_us);
             }
 
-            self.process_rack(idx, out, num_channels, first_us);
-
-            if !instruments_first {
-                self.render_siren_into(idx, out, num_channels, first_us);
-                self.render_samplers_into(idx, out, num_channels, first_us);
-            }
+            self.render_siren_into(idx, out, num_channels, first_us);
+            self.render_samplers_into(idx, out, num_channels, first_us);
             self.render_test_tone(idx, out, num_channels, first_us);
             self.meter_output(idx, out, num_channels, first_us);
         }
@@ -1576,9 +1471,8 @@ impl Engine {
     /// render into a scratch pair, pass through the siren's OWN onboard echo
     /// (a PT2399 model), get the siren volume, then sum onto
     /// the deck bus — so the siren sounds with or without a track and is
-    /// independent of echo-out. On a music deck this runs after the rack so
-    /// the music FX never touch it; on the DUB FX channel it runs before,
-    /// deliberately (see `render_routed`). Sliced into `SIREN_CHUNK` frames
+    /// independent of echo-out. On a music deck nothing touches it after this;
+    /// on DUB FX the echo and the springs are fed from it. Sliced into `SIREN_CHUNK` frames
     /// so any block size stays allocation-free. RT-safe.
     fn render_siren_into(
         &mut self,
@@ -1631,13 +1525,22 @@ impl Engine {
         self.decks[idx].store_siren_state(siren_code);
     }
 
+    /// Move the sampler's level towards its knob over the coming block. RT-safe.
+    #[allow(clippy::cast_precision_loss)]
+    fn advance_sampler_level(&mut self, frames: usize) {
+        const GLIDE_SECS: f32 = 0.02;
+        let now = self.sampler_level[1];
+        let part = (frames as f32 / (GLIDE_SECS * self.sample_rate)).min(1.0);
+        self.sampler_level = [now, now + (self.sampler_level_to - now) * part];
+    }
+
     /// M17 §7.1 sampler one-shots, summed onto whichever deck bus each slot
     /// is assigned to. Additive by construction — the voice adds and never
     /// writes, so the deck keeps playing underneath. A voice assigned to a
     /// deck with no routing is silent for this block; the deck's channels are
     /// where its output physically goes, and there is nowhere else to put it.
-    /// After the rack on a music deck (a horn stab is not the music), before
-    /// it on the DUB FX channel. RT-safe.
+    /// Last on a music deck (a horn stab is not the music), into the echo and
+    /// the springs on DUB FX. RT-safe.
     fn render_samplers_into(
         &mut self,
         idx: usize,
@@ -1649,7 +1552,7 @@ impl Engine {
         let deck_id = idx as u8;
         for voice in &mut self.samplers {
             if voice.sounds_on(deck_id) {
-                voice.render_add(out, num_channels, first_us);
+                voice.render_add(out, num_channels, first_us, self.sampler_level);
             }
         }
     }
@@ -2423,8 +2326,7 @@ impl Engine {
                 // The live input is the source now (a record for Thru; a mic /
                 // mixer aux send for FX) — unload the file so switching back to
                 // INT starts from an empty deck (and the header/waveform don't
-                // show a ghost of the old track). For FX the per-deck rack
-                // processes the passthrough in `render_routed`.
+                // show a ghost of the old track).
                 self.cancel_panic_play(idx);
                 self.abandon_quick_scratch(idx);
                 self.decks[idx].clear_source();
@@ -2434,6 +2336,11 @@ impl Engine {
                     input.cancel_calibration();
                 }
             }
+        }
+        match (prev == ControlMode::Fx, mode == ControlMode::Fx) {
+            (false, true) => self.rigs[idx].switch_on(),
+            (true, false) => self.rigs[idx].switch_off(),
+            _ => {}
         }
         self.control_mode[idx] = mode;
         self.control_override[idx] = true;
@@ -2610,11 +2517,6 @@ impl Engine {
                     echo.set_hold(on);
                 }
             }
-            Command::DeckSetSpaceEchoHold { idx, on } => {
-                if let Some(re) = self.re201.get_mut(idx as usize) {
-                    re.set_hold(on);
-                }
-            }
             Command::DeckSetEchoParams {
                 idx,
                 feedback,
@@ -2730,92 +2632,9 @@ impl Engine {
                     chip.release();
                 }
             }
-            Command::DeckSetRackFx {
-                idx,
-                slot,
-                active,
-                macro_value,
-            } => {
-                let i = idx as usize;
-                if i < DECK_COUNT {
-                    // Apply the macro (RT-safe: each effect resolved its
-                    // transcendentals off-RT), then engage/disengage the slot.
-                    match slot {
-                        FxSlot::Spring => self.spring[i].set_macro(macro_value),
-                        FxSlot::SpaceEcho => self.re201[i].set_macro(macro_value),
-                        FxSlot::BigKnob => self.bigknob[i].set_macro(macro_value),
-                        FxSlot::Phaser => self.phaser[i].set_macro(macro_value),
-                    }
-                    self.rack_active[i][slot as usize] = active;
-                }
-            }
-            // Expert rack (the DUB FX channel): each unit's own controls. Every
-            // setter below is pure on the audio thread — the two that need a
-            // transcendental (the Big Knob detents, the spring's tone) read
-            // tables built at construction.
-            Command::DeckSetFxInputMono { idx, mono } => {
-                if let Some(m) = self.fx_input_mono.get_mut(idx as usize) {
-                    *m = mono;
-                }
-            }
-            Command::DeckSetRackSlotActive { idx, slot, active } => {
-                if let Some(deck) = self.rack_active.get_mut(idx as usize) {
-                    deck[slot as usize] = active;
-                }
-            }
-            Command::DeckSetRackBigKnob { idx, step, q } => {
-                if let Some(f) = self.bigknob.get_mut(idx as usize) {
-                    f.set_step(usize::from(step));
-                    f.set_resonance(q);
-                }
-            }
-            Command::DeckSetRackPhaser {
-                idx,
-                rate_hz,
-                depth,
-                feedback,
-                mix,
-            } => {
-                if let Some(p) = self.phaser.get_mut(idx as usize) {
-                    p.set_rate(rate_hz);
-                    p.set_depth(depth);
-                    p.set_feedback(feedback);
-                    p.set_mix(mix);
-                }
-            }
-            Command::DeckSetRackSpaceEcho {
-                idx,
-                mode,
-                repeat_ms,
-                intensity,
-                echo_volume,
-                reverb,
-                wow_flutter,
-            } => {
-                if let Some(re) = self.re201.get_mut(idx as usize) {
-                    re.set_mode(dub_dsp::Re201Mode::from_index(mode));
-                    re.set_repeat_rate(repeat_ms);
-                    re.set_intensity(intensity);
-                    re.set_echo_volume(echo_volume);
-                    re.set_reverb_wet(reverb);
-                    re.set_wow_flutter(wow_flutter);
-                }
-            }
-            Command::DeckSetRackSpring {
-                idx,
-                decay,
-                tone,
-                wet,
-            } => {
-                if let Some(sp) = self.spring.get_mut(idx as usize) {
-                    sp.set_decay(decay);
-                    sp.set_tone(tone);
-                    sp.set_wet(wet);
-                }
-            }
-            Command::DeckKickSpring { idx, level } => {
-                if let Some(sp) = self.spring.get_mut(idx as usize) {
-                    sp.kick(level);
+            Command::Rig { idx, to } => {
+                if let Some(rig) = self.rigs.get_mut(idx as usize) {
+                    rig.apply(to);
                 }
             }
             Command::DeckSetSirenControls {
@@ -2969,6 +2788,11 @@ impl Engine {
                 // read-once-and-hold value; the deck never observes the
                 // library reactively.
                 d.set_gain(gain);
+                // A track loaded while DUB FX next door holds the room is
+                // the next record. A deck on THRU plays its vinyl still.
+                if self.control_mode[idx as usize] != ControlMode::Thru {
+                    self.rigs[1 - idx as usize].next_record();
+                }
                 // The old track (if any) lives inside the deck's de-click
                 // state while it fades and is swept after the block that
                 // ends it. One that a second change displaced before it
@@ -3006,6 +2830,11 @@ impl Engine {
             Command::SamplerSetGain { slot, gain } => {
                 if let Some(voice) = self.samplers.get_mut(slot as usize) {
                     voice.set_gain(gain);
+                }
+            }
+            Command::SamplerLevel(level) => {
+                if level.is_finite() {
+                    self.sampler_level_to = level.clamp(0.0, 2.0);
                 }
             }
             Command::DeckQuickScratchEngage {
@@ -3998,89 +3827,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
-    fn rack_fx_engage_sweep_release_render_is_alloc_free() {
-        // The vintage-FX rack (spring / RE-201 / Big Knob / phaser) runs on the
-        // audio thread every block. Engaging each slot, sweeping its Advanced
-        // macro, and disengaging must all stay allocation-free — every macro
-        // precomputes its transcendentals (tan/exp/powf) off-RT into a LUT or a
-        // construction-time constant.
-        let mut engine = engine_with_two_decks(0.3, 0.5);
-        let mut out = vec![0.0_f32; 64];
-        let mut rt = RealtimeContext::new();
-        let slots = [
-            FxSlot::BigKnob,
-            FxSlot::Phaser,
-            FxSlot::SpaceEcho,
-            FxSlot::Spring,
-        ];
-        assert_no_alloc::assert_no_alloc(|| {
-            for slot in slots {
-                engine.apply_command(Command::DeckSetRackFx {
-                    idx: 0,
-                    slot,
-                    active: true,
-                    macro_value: 0.75,
-                });
-            }
-            for n in 0..400 {
-                // Ride every macro while rendering (worst case for RT-safety).
-                if n % 8 == 0 {
-                    for slot in slots {
-                        engine.apply_command(Command::DeckSetRackFx {
-                            idx: 0,
-                            slot,
-                            active: true,
-                            macro_value: (n % 100) as f32 / 100.0,
-                        });
-                    }
-                }
-                engine.render_routed(&mut rt, &mut out, 4, &[Some(0), Some(2)]);
-            }
-            for slot in slots {
-                engine.apply_command(Command::DeckSetRackFx {
-                    idx: 0,
-                    slot,
-                    active: false,
-                    macro_value: 0.0,
-                });
-            }
-            for _ in 0..200 {
-                engine.render_routed(&mut rt, &mut out, 4, &[Some(0), Some(2)]);
-            }
-            assert!(out.iter().all(|s| s.is_finite()));
-        });
-    }
-
-    #[test]
-    fn rack_send_adds_wet_when_engaged() {
-        // A send (spring reverb) is additive: engaging it on a deck that's
-        // producing audio must raise the output energy vs. the same deck with
-        // the slot disengaged.
-        let energy = |active: bool| {
-            let mut engine = engine_with_two_decks(0.5, 0.0);
-            let mut out = vec![0.0_f32; 64];
-            let mut rt = RealtimeContext::new();
-            engine.apply_command(Command::DeckSetRackFx {
-                idx: 0,
-                slot: FxSlot::Spring,
-                active,
-                macro_value: 1.0,
-            });
-            let mut sum = 0.0_f64;
-            for _ in 0..400 {
-                engine.render_routed(&mut rt, &mut out, 4, &[Some(0), Some(2)]);
-                sum += out.iter().map(|&s| f64::from(s * s)).sum::<f64>();
-            }
-            sum
-        };
-        assert!(
-            energy(true) > energy(false),
-            "engaging the spring send added no wet energy"
-        );
-    }
-
-    #[test]
     fn siren_echo_render_is_alloc_free() {
         // The siren's onboard PT2399 echo runs on the audio thread every block
         // (when engaged). Setting its controls + firing a preset + rendering the
@@ -4483,28 +4229,24 @@ mod tests {
         );
     }
 
-    /// HOLD reaches both effects through the handle, and turning the echo
-    /// off clears the echo's hold (2026-10-06, one-turntable record swap).
+    /// HOLD reaches the echo-out through the handle, and turning the echo
+    /// off clears it (2026-10-06, one-turntable record swap).
     #[test]
-    fn hold_commands_reach_echo_out_and_space_echo() {
+    fn hold_reaches_echo_out() {
         let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 64);
         let mut rt = RealtimeContext::new();
         let mut out = vec![0.0_f32; 64 * 2];
         let lp = dub_dsp::one_pole_coeff(8_000.0, 48_000.0);
         handle.deck(0).engage_echo(480, 0.6, lp, f64::NAN).unwrap();
         handle.deck(0).set_echo_hold(true).unwrap();
-        handle.deck(0).set_space_echo_hold(true).unwrap();
         engine.render(&mut rt, &mut out);
         assert!(engine.echo[0].is_held());
-        assert!(engine.re201[0].is_held());
         handle.deck(0).release_echo().unwrap();
-        handle.deck(0).set_space_echo_hold(false).unwrap();
         engine.render(&mut rt, &mut out);
         assert!(
             !engine.echo[0].is_held(),
             "turning the echo off must clear HOLD"
         );
-        assert!(!engine.re201[0].is_held());
     }
 
     #[test]
@@ -4718,169 +4460,6 @@ mod tests {
     }
 
     #[test]
-    fn fx_deck_routes_input_through_the_rack() {
-        // An FX-mode deck (the dub FX channel) passes its live input (mic /
-        // mixer aux send) straight to the bus, where the per-deck rack then
-        // processes it. Passthrough alone reaches the bus; engaging the Big
-        // Knob HPF at full cutoff filters it — a steady DC input is killed by
-        // the high-pass, proving the rack is processing the FX input.
-        let sr = 48_000.0_f32;
-        let block = 64_usize;
-        let (mut engine, mut tx) = engine_with_tc_deck0(sr, block);
-        engine.apply_command(Command::DeckSetControlMode {
-            idx: 0,
-            mode: ControlMode::Fx,
-        });
-        let mut rt = RealtimeContext::new();
-        let mut out = vec![0.0_f32; block * 2];
-        let blk_in = vec![0.3_f32; block * 2]; // steady DC "mic" signal
-
-        for _ in 0..12 {
-            tx.push_slice(&blk_in);
-            engine.render(&mut rt, &mut out);
-        }
-        assert!(
-            (out[0] - 0.3).abs() < 1e-3,
-            "FX deck did not pass its input through: {}",
-            out[0]
-        );
-
-        // Engage the Big Knob HPF at full cutoff → the high-pass removes the DC.
-        engine.apply_command(Command::DeckSetRackFx {
-            idx: 0,
-            slot: FxSlot::BigKnob,
-            active: true,
-            macro_value: 1.0,
-        });
-        let mut last = 0.0_f32;
-        for _ in 0..30 {
-            tx.push_slice(&blk_in);
-            engine.render(&mut rt, &mut out);
-            last = out[0];
-        }
-        assert!(
-            last.abs() < 0.05,
-            "rack did not process the FX input (DC not high-passed): {last}"
-        );
-    }
-
-    #[test]
-    fn expert_rack_commands_render_is_alloc_free() {
-        // The DUB FX channel's Expert controls — the unit's own knobs, not
-        // the macro — are applied on the audio thread. Every setter must be
-        // pure: the Big Knob detents and the spring's tone read tables built
-        // at construction, the rest are assignments and multiplies.
-        let mut engine = engine_with_two_decks(0.3, 0.5);
-        let mut out = vec![0.0_f32; 64];
-        let mut rt = RealtimeContext::new();
-        assert_no_alloc::assert_no_alloc(|| {
-            for slot in [
-                FxSlot::BigKnob,
-                FxSlot::Phaser,
-                FxSlot::SpaceEcho,
-                FxSlot::Spring,
-            ] {
-                engine.apply_command(Command::DeckSetRackFx {
-                    idx: 0,
-                    slot,
-                    active: true,
-                    macro_value: 0.5,
-                });
-            }
-            for n in 0..300_u32 {
-                if n % 6 == 0 {
-                    #[allow(clippy::cast_precision_loss)]
-                    let t = (n % 60) as f32 / 60.0;
-                    #[allow(clippy::cast_possible_truncation)]
-                    let step = (n % 11) as u8;
-                    engine.apply_command(Command::DeckSetRackBigKnob {
-                        idx: 0,
-                        step,
-                        q: 0.5 + t * 4.0,
-                    });
-                    engine.apply_command(Command::DeckSetRackPhaser {
-                        idx: 0,
-                        rate_hz: 0.05 + t * 5.0,
-                        depth: t,
-                        feedback: t * 0.9,
-                        mix: t,
-                    });
-                    engine.apply_command(Command::DeckSetRackSpaceEcho {
-                        idx: 0,
-                        mode: (n % 7) as u8,
-                        repeat_ms: 50.0 + t * 700.0,
-                        intensity: t * 1.2,
-                        echo_volume: t,
-                        reverb: t,
-                        wow_flutter: t,
-                    });
-                    engine.apply_command(Command::DeckSetRackSpring {
-                        idx: 0,
-                        decay: t,
-                        tone: t,
-                        wet: t,
-                    });
-                    engine.apply_command(Command::DeckKickSpring { idx: 0, level: 0.8 });
-                }
-                engine.render_routed(&mut rt, &mut out, 4, &[Some(0), Some(2)]);
-            }
-            assert!(out.iter().all(|s| s.is_finite()));
-        });
-    }
-
-    #[test]
-    fn rack_slot_switch_leaves_the_expert_controls_alone() {
-        // The IN/OUT toggle must not re-apply the macro: park the Big Knob on
-        // its top detent, throw the slot in with the switch, and the DC input
-        // must still be killed the way the 7.5 kHz detent kills it — not the
-        // macro's default (0.5 ≈ 400 Hz, which also kills DC, so check the
-        // opposite direction too: the bottom detent passes it).
-        let sr = 48_000.0_f32;
-        let block = 64_usize;
-        let settle = |engine: &mut Engine, tx: &mut ringbuf::HeapProd<f32>, blocks: usize| {
-            let mut rt = RealtimeContext::new();
-            let mut out = vec![0.0_f32; block * 2];
-            let blk_in = vec![0.3_f32; block * 2];
-            for _ in 0..blocks {
-                tx.push_slice(&blk_in);
-                engine.render(&mut rt, &mut out);
-            }
-            out[0]
-        };
-        let (mut engine, mut tx) = engine_with_tc_deck0(sr, block);
-        engine.apply_command(Command::DeckSetControlMode {
-            idx: 0,
-            mode: ControlMode::Fx,
-        });
-        // Bottom detent (70 Hz) — a steady DC input still leaks through a
-        // gentle first-order-ish slope over a short window, but the top
-        // detent kills it outright; use the two to tell "macro re-applied"
-        // (≈ 400 Hz: a fast kill) from "Expert kept" (70 Hz: slow).
-        engine.apply_command(Command::DeckSetRackBigKnob {
-            idx: 0,
-            step: 0,
-            q: 0.7,
-        });
-        engine.apply_command(Command::DeckSetRackSlotActive {
-            idx: 0,
-            slot: FxSlot::BigKnob,
-            active: true,
-        });
-        let kept = settle(&mut engine, &mut tx, 6);
-        engine.apply_command(Command::DeckSetRackFx {
-            idx: 0,
-            slot: FxSlot::BigKnob,
-            active: true,
-            macro_value: 0.5,
-        });
-        let macro_applied = settle(&mut engine, &mut tx, 6);
-        assert!(
-            kept.abs() > macro_applied.abs() * 2.0,
-            "the switch re-applied the macro: kept {kept} vs macro {macro_applied}"
-        );
-    }
-
-    #[test]
     fn control_mode_is_published_for_a_deck_with_no_input() {
         // The DEV internal mixer attaches no inputs, and the mode code was
         // only ever published from the decode path — so a deck switched to
@@ -4926,9 +4505,9 @@ mod tests {
 
     #[test]
     fn fx_mic_input_sums_the_pair_to_both_channels() {
-        // A mic on the left side of the pair (F-38 stage 3): SEND passes
-        // it hard left, MIC sums the pair and puts it on both channels at
-        // the mic's own level.
+        // A mic on the left side of the pair: MIC sums the pair and puts it
+        // on both channels at the mic's own level. A SEND is not played back
+        // at the mixer it came from.
         let sr = 48_000.0_f32;
         let block = 64_usize;
         let (mut engine, mut tx) = engine_with_tc_deck0(sr, block);
@@ -4939,18 +4518,18 @@ mod tests {
         let mut rt = RealtimeContext::new();
         let mut out = vec![0.0_f32; block * 2];
 
+        let source = |to| Command::Rig {
+            idx: 0,
+            to: RigMove::Source(to),
+        };
+        engine.apply_command(source(RigSource::Send));
         push_thru_input(&mut tx, block * 30, 0.4, 0.0);
         for _ in 0..12 {
             engine.render(&mut rt, &mut out);
         }
-        assert!((out[0] - 0.4).abs() < 1e-3, "SEND left: {}", out[0]);
-        assert!(
-            out[1].abs() < 1e-3,
-            "SEND right should be silent: {}",
-            out[1]
-        );
+        assert!(out[0].abs() < 1e-3, "SEND came straight back: {}", out[0]);
 
-        engine.apply_command(Command::DeckSetFxInputMono { idx: 0, mono: true });
+        engine.apply_command(source(RigSource::Mic));
         push_thru_input(&mut tx, block * 30, 0.4, 0.0);
         for _ in 0..12 {
             engine.render(&mut rt, &mut out);
@@ -4971,6 +4550,10 @@ mod tests {
         engine.apply_command(Command::DeckSetControlMode {
             idx: 0,
             mode: ControlMode::Fx,
+        });
+        engine.apply_command(Command::Rig {
+            idx: 0,
+            to: RigMove::Source(RigSource::Send),
         });
         let mut rt = RealtimeContext::new();
         let mut out = vec![0.0_f32; block * 2];
@@ -5072,87 +4655,6 @@ mod tests {
         assert!(scope
             .chunks_exact(2)
             .all(|f| (f[0] - 0.4).abs() < 1e-6 && f[1] == 0.0));
-    }
-
-    #[test]
-    fn kick_rings_the_spring_tank() {
-        // Tubby's thunder: with the spring engaged and nothing else sounding,
-        // a kick alone must put energy on the bus, and it must die away.
-        let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 64);
-        let mut rt = RealtimeContext::new();
-        let mut out = vec![0.0_f32; 64 * 2];
-        handle
-            .deck(0)
-            .set_rack_fx(FxSlot::Spring, true, 0.7)
-            .unwrap();
-        engine.render(&mut rt, &mut out);
-        let quiet: f32 = out.iter().map(|s| s * s).sum();
-        assert!(quiet < 1e-9, "the tank rang before it was kicked: {quiet}");
-
-        // The burst goes into the springs and comes out a spring-length
-        // later (33–41 ms), so listen for ~85 ms.
-        handle.deck(0).kick_spring(1.0).unwrap();
-        let mut early = 0.0_f32;
-        for _ in 0..64 {
-            engine.render(&mut rt, &mut out);
-            early += out.iter().map(|s| s * s).sum::<f32>();
-        }
-        assert!(early > 1e-4, "the kick made no sound: {early}");
-
-        let mut late = 0.0_f32;
-        for _ in 0..3_000 {
-            engine.render(&mut rt, &mut out);
-        }
-        for _ in 0..8 {
-            engine.render(&mut rt, &mut out);
-            late += out.iter().map(|s| s * s).sum::<f32>();
-        }
-        assert!(
-            late < early * 0.1,
-            "the thunder did not decay: {early} → {late}"
-        );
-    }
-
-    #[test]
-    fn fx_deck_renders_the_siren_through_the_rack() {
-        // On a music deck the siren renders AFTER the rack, untouched — a
-        // siren through the Big Knob would lose its bottom. On the DUB FX
-        // channel the deck IS the rack and the siren is routed into it on
-        // purpose (the `→ FX` pill): hold the Rise tone with the Big Knob at
-        // its top detent and the FX deck's output must be the high-passed
-        // remainder, well below the music deck's untouched siren.
-        let energy = |mode: ControlMode| {
-            let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 64);
-            let mut rt = RealtimeContext::new();
-            let mut out = vec![0.0_f32; 64 * 2];
-            engine.apply_command(Command::DeckSetControlMode { idx: 0, mode });
-            handle
-                .deck(0)
-                .set_rack_fx(FxSlot::BigKnob, true, 1.0)
-                .unwrap();
-            handle.deck(0).set_rack_big_knob(10, 0.7).unwrap();
-            // Let the cutoff ramp settle before the shot.
-            for _ in 0..40 {
-                engine.render(&mut rt, &mut out);
-            }
-            handle.deck(0).fire_siren_preset(2, 0).unwrap();
-            let mut sum = 0.0_f64;
-            for _ in 0..120 {
-                engine.render(&mut rt, &mut out);
-                sum += out.iter().map(|&s| f64::from(s * s)).sum::<f64>();
-            }
-            sum
-        };
-        let music = energy(ControlMode::Internal);
-        let fx = energy(ControlMode::Fx);
-        assert!(
-            music > 1e-3,
-            "the siren did not sound on the music deck: {music}"
-        );
-        assert!(
-            fx < music * 0.25,
-            "the FX deck's siren was not high-passed by its rack: music {music} vs fx {fx}"
-        );
     }
 
     #[test]
@@ -9104,6 +8606,35 @@ mod tests {
             "deck 0.4 + sample 0.5 should sum, got {:?}",
             &tail[..4]
         );
+    }
+
+    #[test]
+    fn the_sampler_level_moves_the_rack_without_a_step_and_leaves_the_slots_alone() {
+        let mut engine = Engine::new(48_000.0, 2);
+        let clip = Arc::new(Track::from_interleaved(vec![0.5; 96_000], 48_000, 2).unwrap());
+        engine.apply_command(Command::SamplerLoad {
+            slot: 0,
+            source: clip,
+        });
+        engine.apply_command(Command::SamplerSetGain { slot: 0, gain: 0.8 });
+        engine.apply_command(Command::SamplerTrigger { slot: 0, deck: 0 });
+        let mut out = vec![0.0f32; 512 * 2];
+        let mut rt = RealtimeContext::new();
+        for _ in 0..4 {
+            engine.render(&mut rt, &mut out);
+        }
+        let mut last = out[1022];
+        assert!((last - 0.4).abs() < 1e-3, "{last}");
+        engine.apply_command(Command::SamplerLevel(0.25));
+        for _ in 0..30 {
+            engine.render(&mut rt, &mut out);
+            for s in out.iter().step_by(2) {
+                assert!((s - last).abs() < 0.002, "a step of {}", s - last);
+                last = *s;
+            }
+        }
+        assert!((last - 0.1).abs() < 1e-3, "{last}");
+        assert!((engine.samplers[0].gain() - 0.8).abs() < 1e-6);
     }
 
     #[test]

@@ -65,13 +65,6 @@ struct PerformancePadsView: View {
                 EchoPadSection(
                     engaged: state.echoEngaged, onToggle: callbacks.onEchoToggle)
             }
-            if state.rackEnabled {
-                RackFxRow(
-                    active: state.rackActive,
-                    macro: state.rackMacro,
-                    onToggle: callbacks.onRackToggle,
-                    onMacro: callbacks.onRackMacro)
-            }
         }
     }
 
@@ -220,78 +213,6 @@ struct SirenExpertPanel: View {
                 .controlSize(.mini)
                 .tint(DubColor.siren)
                 .frame(maxWidth: 180)
-        }
-    }
-}
-
-/// Vintage-FX rack labels + accent colours, in `RackFx` order (index = slot id:
-/// 0 Spring · 1 Space Echo · 2 Big Knob · 3 Phaser).
-private let rackFxLabels = ["SPRING", "SPACE ECHO", "BIG KNOB", "PHASER"]
-private let rackFxColors: [Color] = [
-    DubColor.springFx, DubColor.spaceEcho, DubColor.bigKnob, DubColor.phaser,
-]
-
-/// The vintage-FX rack panel (PRD §6.3 — the King Tubby / Lee Perry processing
-/// chain). One row per effect: a tap-toggle engage button + a single **macro**
-/// "super-knob" (Advanced mode) that fans across the effect's params on a
-/// hand-tuned curve. Spring + Space Echo are reverb/echo sends; Big Knob +
-/// Phaser are inserts. (Expert per-param panels arrive later.)
-///
-/// The toggle is a momentary tap (within the §1 mouse rule). The macro slider
-/// is the one-knob Advanced control; live-riding it from a real controller is
-/// the intended performance path, the on-screen slider is for prep/testing.
-struct RackFxRow: View {
-    /// Engaged flag per slot (index = `RackFx` id).
-    let active: [Bool]
-    /// Macro position per slot, 0..1.
-    let macro: [Double]
-    /// Toggle slot `index`.
-    let onToggle: (_ index: Int) -> Void
-    /// Set slot `index`'s macro to `value`.
-    let onMacro: (_ index: Int, _ value: Double) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DubSpacing.sm) {
-            HStack(spacing: DubSpacing.xs) {
-                Circle()
-                    .fill(active.contains(true) ? DubColor.bigKnob : DubColor.divider)
-                    .frame(width: 7, height: 7)
-                Text("FX RACK")
-                    .font(DubFont.caps)
-                    .tracking(0.8)
-                    .foregroundStyle(DubColor.textSecondary)
-            }
-            ForEach(0..<rackFxLabels.count, id: \.self) { slot in
-                slotRow(slot)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func slotRow(_ slot: Int) -> some View {
-        let on = slot < active.count && active[slot]
-        let tint = rackFxColors[slot]
-        HStack(spacing: DubSpacing.sm) {
-            DubPadCell(size: .slot, lit: on, tint: tint) {
-                Text(rackFxLabels[slot])
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-                .onPressDown { onToggle(slot) }
-                .help("\(rackFxLabels[slot]) — tap to engage / bypass")
-            Slider(
-                value: Binding(
-                    get: { slot < macro.count ? macro[slot] : 0.5 },
-                    set: { onMacro(slot, $0) }),
-                in: 0...1)
-                .controlSize(.mini)
-                .tint(tint)
-                // Compresses rather than clipping: 92 pt of label plus
-                // a fixed 104 pt slider overruns the 224 pt deck
-                // column. Prep's wider column still gets the full 104.
-                .frame(minWidth: 60, maxWidth: 104)
-                .help("Macro — one knob, curated for a good-sounding result")
         }
     }
 }

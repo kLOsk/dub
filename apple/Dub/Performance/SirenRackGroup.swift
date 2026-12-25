@@ -372,7 +372,7 @@ struct SirenTail: View {
 
 /// The DUB dial: a flat arc that fills as it turns, an index line, and
 /// the value in words underneath. Drag vertically to turn (150 pt for
-/// the whole arc, as `DubKnob`), double-click for DRY.
+/// the whole arc), double-click for DRY.
 struct SirenDubDial: View {
     /// 0…1.
     let value: Double

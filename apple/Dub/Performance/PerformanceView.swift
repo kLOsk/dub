@@ -100,12 +100,38 @@ struct PerformanceView: View {
     private var surface: some View {
         VStack(spacing: 0) {
             statusStrip
+            RigSplit(side: rigSide) {
+                decksAndLibrary
+                if let rigSide { rigTable(side: rigSide) }
+            }
+        }
+        .background(DubColor.surface0)
+        .overlayPreferenceValue(LibraryPlacementKey.self) { placement in
+            library(in: placement)
+        }
+        .onChange(of: model.deckTrackIds) { _ in lowerLibrary() }
+        .onChange(of: browseActive) { active in if !active { libraryRaised = false } }
+        .onAppear { installBrowseMonitor() }
+        .onDisappear { removeBrowseMonitor() }
+        .onChange(of: filterBarCollapsed) { collapsed in
+            if collapsed { rackOpenedOverFilter = false }
+        }
+        .onPreferenceChange(DeckColumnHeightKey.self) { height in
+            // Whole points, and only when it really moved: this feeds the
+            // layout that produced it.
+            let rounded = height.rounded(.up)
+            if abs(rounded - deckColumnHeight) >= 1 { deckColumnHeight = rounded }
+        }
+    }
+
+    private var decksAndLibrary: some View {
+        VStack(spacing: 0) {
             deckHeaders
             Rectangle().fill(DubColor.divider).frame(height: 1)
             DeckLibrarySplit(
                 mode: model.engineMode,
                 deckChrome: deckChromeHeight,
-                deckChromeBudget: model.engineMode == .prep ? 0 : DubLayout.rackBarHeight + 1,
+                deckChromeBudget: hasRackBar ? DubLayout.rackBarHeight + 1 : 0,
                 deckMinimum: model.engineMode == .prep
                     ? DubLayout.prepRegionMinHeight + prepRipLaneHeight
                     : max(deckColumnHeight, DubLayout.waveformMinHeight)
@@ -117,7 +143,7 @@ struct PerformanceView: View {
                     // column, and the 100 pt this slot used to cost it
                     // went to "Coming soon" cards for two features that
                     // had already shipped.
-                    if model.engineMode != .prep {
+                    if hasRackBar {
                         Rectangle().fill(DubColor.divider).frame(height: 1)
                         GlobalRackBar(
                             state: rackBarState, callbacks: rackBarCallbacks,
@@ -133,53 +159,41 @@ struct PerformanceView: View {
                 }
             }
         }
-        .background(DubColor.surface0)
-        .overlayPreferenceValue(LibraryPlacementKey.self) { placement in
-            GeometryReader { geo in
-                if let slot = placement.slot {
-                    let rect = geo[slot]
-                    let top = Self.libraryTop(
-                        slotTop: rect.minY,
-                        overviewBottoms: placement.overviewBottoms.map { geo[$0].y },
-                        raised: libraryRaised && browseActive)
-                    ZStack(alignment: .topLeading) {
-                        LibraryView(model: model, libraryModel: model.libraryModel)
-                            .overlay(alignment: .top) {
-                                if top < rect.minY {
-                                    Rectangle().fill(DubColor.divider).frame(height: 1)
-                                }
+    }
+
+    /// The library itself, over the slot the surface left for it.
+    private func library(in placement: LibraryPlacement) -> some View {
+        GeometryReader { geo in
+            if let slot = placement.slot {
+                let rect = geo[slot]
+                let top = Self.libraryTop(
+                    slotTop: rect.minY,
+                    overviewBottoms: placement.overviewBottoms.map { geo[$0].y },
+                    raised: libraryRaised && browseActive)
+                ZStack(alignment: .topLeading) {
+                    LibraryView(model: model, libraryModel: model.libraryModel)
+                        .overlay(alignment: .top) {
+                            if top < rect.minY {
+                                Rectangle().fill(DubColor.divider).frame(height: 1)
                             }
-                            .shadow(color: .black.opacity(top < rect.minY ? 0.5 : 0), radius: 8, y: -2)
-                            // Read directly, not as a preference: what the
-                            // overlay of `overlayPreferenceValue` sets does
-                            // not reach the surface, and the frame stayed
-                            // zero — every click read as "outside".
-                            .background(
-                                GeometryReader { lib in
-                                    let frame = lib.frame(in: .global)
-                                    Color.clear
-                                        .onAppear { libraryWindowFrame = frame }
-                                        .onChange(of: frame) { libraryWindowFrame = $0 }
-                                })
-                            .frame(width: rect.width, height: max(0, rect.maxY - top))
-                            .padding(.leading, rect.minX)
-                            .padding(.top, top)
-                    }
+                        }
+                        .shadow(color: .black.opacity(top < rect.minY ? 0.5 : 0), radius: 8, y: -2)
+                        // Read directly, not as a preference: what the
+                        // overlay of `overlayPreferenceValue` sets does
+                        // not reach the surface, and the frame stayed
+                        // zero — every click read as "outside".
+                        .background(
+                            GeometryReader { lib in
+                                let frame = lib.frame(in: .global)
+                                Color.clear
+                                    .onAppear { libraryWindowFrame = frame }
+                                    .onChange(of: frame) { libraryWindowFrame = $0 }
+                            })
+                        .frame(width: rect.width, height: max(0, rect.maxY - top))
+                        .padding(.leading, rect.minX)
+                        .padding(.top, top)
                 }
             }
-        }
-        .onChange(of: model.deckTrackIds) { _ in lowerLibrary() }
-        .onChange(of: browseActive) { active in if !active { libraryRaised = false } }
-        .onAppear { installBrowseMonitor() }
-        .onDisappear { removeBrowseMonitor() }
-        .onChange(of: filterBarCollapsed) { collapsed in
-            if collapsed { rackOpenedOverFilter = false }
-        }
-        .onPreferenceChange(DeckColumnHeightKey.self) { height in
-            // Whole points, and only when it really moved: this feeds the
-            // layout that produced it.
-            let rounded = height.rounded(.up)
-            if abs(rounded - deckColumnHeight) >= 1 { deckColumnHeight = rounded }
         }
     }
 
@@ -444,48 +458,86 @@ struct PerformanceView: View {
             onToggleSteady: { model.toggleSteady(side: side) })
     }
 
-    // MARK: - DUB FX channel
+    // MARK: - DUB FX
 
-    /// Snapshot of the model for the FX channel pane (F-38), as
-    /// `deckColumnState` is for the column.
-    func fxChannelState(side: DeckSide) -> FxChannelState {
-        let deck = (side == .a) ? model.deckA : model.deckB
-        let pair = (side == .a ? model.channelsAText : model.channelsBText)
-            .replacingOccurrences(of: ",", with: "–")
-        return FxChannelState(
-            side: side,
-            isPlaying: deck.isPlaying,
-            sourceOverridden: deck.controlOverridden,
-            input: deck.fxInput,
-            inputPair: pair,
-            trimDb: deck.fxTrimDb,
-            active: deck.rackActive,
-            controls: deck.fxRack,
-            toggleLegends: FxRackUnit.allCases.map { DubKeymap.legend(for: .fxToggle($0.rawValue)) },
-            kickLegend: DubKeymap.legend(for: .fxKick),
-            holdLegend: DubKeymap.legend(for: .fxHold),
-            tapLegend: DubKeymap.legend(for: .fxTap),
-            echoTempo: deck.fxEchoTempo)
+    /// The deck that is the DUB FX rig, on the surface that plays.
+    var rigSide: DeckSide? { model.engineMode == .prep ? nil : model.dubFxDeck }
+
+    /// The table (`Dub/Rig`), beside the decks and the library.
+    @ViewBuilder
+    private func rigTable(side: DeckSide) -> some View {
+        let deck = side == .a ? model.deckA : model.deckB
+        let header = headerCallbacks(side: side)
+        RigTable(
+            rig: model.rig,
+            pads: sampleShelfState(output: nil).slots.map {
+                RigLook.Pad(name: RigLook.Pad.tape($0.name), playing: $0.playing, missing: $0.fault != nil, legend: $0.legend)
+            },
+            sirenLegends: sirenPresetKeys,
+            sirenDub: model.sirenDub,
+            hands: rigHands,
+            read: rigReading(side: side)
+        ) {
+            SourceControlView(
+                status: .fx,
+                overridden: deck.controlOverridden,
+                isPlaying: deck.isPlaying,
+                side: side,
+                onInternal: {
+                    header.onSetInternal?()
+                    model.play(side: side)
+                },
+                onPause: header.onPause,
+                onTimecode: { header.onSetTimecode?() },
+                onThru: { header.onSetThru?() },
+                showFx: true)
+            .fixedSize()
+        }
     }
 
-    /// Pure forwarders into the model. The source-control four are the
-    /// header's own, so the switch keeps behaving as it does on a deck.
-    func fxChannelCallbacks(side: DeckSide) -> FxChannelCallbacks {
-        let header = headerCallbacks(side: side)
-        return FxChannelCallbacks(
-            onSetInternal: {
-                header.onSetInternal?()
-                model.play(side: side)
+    private var rigHands: RigHands {
+        RigHands(
+            press: { key in
+                switch key {
+                case .siren(let i): model.pressSiren(index: i)
+                case .pad(let i): model.triggerSampler(i)
+                case .source(let source): model.rig.choose(source)
+                default: if let action = key.action { model.rigKey(action) }
+                }
             },
-            onPause: header.onPause,
-            onSetTimecode: { header.onSetTimecode?() },
-            onSetThru: { header.onSetThru?() },
-            onInput: { kind in model.setFxInput(side, kind) },
-            onTrim: { db in model.setFxInputTrim(side, db: db) },
-            onToggle: { unit in model.toggleFxRackSlot(side, unit.slot) },
-            onControls: { controls in model.setFxRack(side, controls) },
-            onKick: { model.kickFxSpring(side) },
-            onTap: { model.tapFxEcho(side) })
+            letGo: { key in
+                if case .siren(let i) = key { model.letGoSiren(index: i) }
+            },
+            turn: { knob, position in
+                if knob == .sirenDub {
+                    model.setSirenDubOnRack(position)
+                } else {
+                    model.rig.turn(knob, to: position)
+                }
+            },
+            reset: { knob in
+                if knob == .sirenDub { model.setSirenDubOnRack(0) } else { model.rig.reset(knob) }
+            },
+            drop: { pad, url in model.setSampleSlot(pad, url: url) },
+            rename: { renameSample($0) },
+            unload: { model.clearSampleSlot($0) })
+    }
+
+    /// What moves by itself on the table, read straight off the engine.
+    private func rigReading(side: DeckSide) -> () -> RigReading {
+        let fx = side.ffiDeckIdx, record = (side == .a ? DeckSide.b : .a).ffiDeckIdx
+        return { [engine = model.engine, rig = model.rig] in
+            let state = engine.rigState(deckIdx: fx)
+            // The record is another deck's output; the send and the mic come
+            // in on this one's plugs.
+            let input = rig.controls.source == .record
+                ? engine.deckTelemetry(deckIdx: record).outputPeak
+                : engine.deckTelemetry(deckIdx: fx).inputPeak
+            return RigReading(
+                wheels: [Double(state.wheelA), Double(state.wheelB)],
+                echo: Double(state.echoLevel), springs: Double(state.tankLevel),
+                input: Double(input), loopSecs: Double(state.loopSecs))
+        }
     }
 
     func padsState(side: DeckSide, deckState: DeckState) -> PerformancePadsState {
@@ -498,10 +550,7 @@ struct PerformanceView: View {
             loopEngaged: deckState.loopActive,
             loopInArmed: deckState.pendingLoopInSecs != nil,
             echoEnabled: model.echoOutEnabled,
-            echoEngaged: deckState.echoDivision != nil,
-            rackEnabled: model.rackFxEnabled,
-            rackActive: deckState.rackActive,
-            rackMacro: deckState.rackMacro)
+            echoEngaged: deckState.echoDivision != nil)
     }
 
     /// Pure forwarders into the model, as with `headerCallbacks`.
@@ -516,9 +565,7 @@ struct PerformanceView: View {
             onLoopIn: { model.setLoopIn(side) },
             onLoopOut: { model.setLoopOut(side) },
             onExit: { model.exitLoop(side) },
-            onEchoToggle: { model.toggleEchoOut(side) },
-            onRackToggle: { idx in model.toggleRackFx(side, idx) },
-            onRackMacro: { idx, value in model.setRackMacro(side, idx, value) })
+            onEchoToggle: { model.toggleEchoOut(side) })
     }
 
     /// The rack bar folded to its one-line strip — "I am browsing now".
@@ -623,9 +670,13 @@ struct PerformanceView: View {
     /// Performance. Zero until the first layout.
     @State private var deckColumnHeight: CGFloat = 0
 
+    /// Prep has the siren and the samples in columns of their own, the DUB
+    /// FX table has them as boxes.
+    private var hasRackBar: Bool { model.engineMode != .prep && rigSide == nil }
+
     /// Fixed chrome carried on the deck side of the divider.
     private var deckChromeHeight: CGFloat {
-        guard model.engineMode != .prep else { return 0 }
+        guard hasRackBar else { return 0 }
         return (rackShownFolded ? DubLayout.rackBarFoldedHeight : DubLayout.rackBarHeight) + 1
     }
 
@@ -649,8 +700,7 @@ struct PerformanceView: View {
                     echoBeats: model.sirenEchoBeats,
                     legends: sirenPresetKeys)
                 : nil,
-            sampler: sampleShelfState(output: model.samplerOutputState),
-            fxSide: model.dubFxDeck)
+            sampler: sampleShelfState(output: model.samplerOutputState))
     }
 
     /// The sampler as drawn on either surface: the bank's names over
@@ -818,7 +868,10 @@ struct PerformanceView: View {
             // and handing both panes a resolved number makes the pass
             // arithmetic instead of a search.
             GeometryReader { geo in
-                perfDeckRow(columnWidth: Self.perfColumnWidth(paneWidth: geo.size.width))
+                perfDeckRow(
+                    columnWidth: rigSide == nil
+                        ? Self.perfColumnWidth(paneWidth: geo.size.width)
+                        : Self.columnWidthBesideRig(paneWidth: geo.size.width))
             }
             .background(DubColor.divider)
             .overlay {
@@ -856,6 +909,12 @@ struct PerformanceView: View {
             ((paneWidth - claimed) / 2).rounded(.down))
     }
 
+    /// With the rig up there is one column, and it has all of what the strips
+    /// and the gutter leave.
+    static func columnWidthBesideRig(paneWidth: CGFloat) -> CGFloat {
+        max(DubLayout.performanceDeckColumnMinWidth, paneWidth - RigSplit.stripsWidth)
+    }
+
     @ViewBuilder
     private func perfDeckRow(columnWidth: CGFloat) -> some View {
         // Top-aligned. A pane taller than the region is cut at its foot,
@@ -885,7 +944,7 @@ struct PerformanceView: View {
                 .frame(maxHeight: .infinity)
                 // Under the meter, the gutter's empty foot: what is
                 // leaving the soundcard for each deck (`OutputMeter.swift`).
-                .overlay { OutputMeterPair(engine: model.engine) }
+                .overlay { OutputMeterPair(engine: model.engine, fxDeck: rigSide) }
                 .overlay(alignment: .top) {
                     // The one place both strips can see it, and out of
                     // the way of either.

@@ -68,23 +68,11 @@ extension PerformanceView {
                                     || ripCapturing)
         ZStack {
             if deckState.isDubFx, waveformOrientation == .vertical {
-                // The deck is the DUB FX channel (F-38): the rack in the
-                // column's place, the live input in the strip's. The
-                // strip is the same Metal lane a Thru deck scrolls — an
-                // Fx deck captures its input the same way.
-                FxChannelPane(
-                    state: fxChannelState(side: side),
-                    callbacks: fxChannelCallbacks(side: side),
-                    meter: FxInputMeterSource(read: { [engine = model.engine] in
-                        let t = engine.deckTelemetry(deckIdx: deckIdx)
-                        return (t.inputRms, t.inputPeak)
-                    }),
-                    columnWidth: columnWidth
-                ) {
-                    playingColumn(
-                        side: side, deckIdx: deckIdx,
-                        hasSource: hasSource, zoom: zoom)
-                }
+                // The deck is the DUB FX rig: its controls are the table
+                // beside the surface, and here is only its strip — what the
+                // rig itself is sending, echoes on the record's grid.
+                playingColumn(side: side, deckIdx: deckIdx, hasSource: hasSource, zoom: zoom)
+                    .overlay(alignment: .bottom) { RigStripLabel(rig: model.rig) }
             } else {
                 switch waveformOrientation {
                 case .vertical:
@@ -166,7 +154,10 @@ extension PerformanceView {
             }
             loadErrorOverlay(side: side, deckState: deckState)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(
+            maxWidth: deckState.isDubFx && waveformOrientation == .vertical
+                ? DubLayout.performanceWaveformWidthCap : .infinity,
+            maxHeight: .infinity)
         // Timecode signal health, on the deck instead of buried in
         // Preferences: a slim SIGNAL tab on the deck's outer edge slides
         // the per-deck scope over the deck column, and opens by itself
@@ -176,11 +167,11 @@ extension PerformanceView {
         // deck row and pushed the other deck down (2026-11-26). Prep mode
         // is file-only — no timecode chrome there.
         .overlay {
-            if waveformOrientation == .vertical {
+            if waveformOrientation == .vertical, !deckState.isDubFx {
                 DeckSignalSlideOut(
                     engine: model.engine, side: side, deckIdx: deckIdx,
                     drawer: model.signalDrawer(for: side),
-                    tabTop: deckState.isDubFx ? DubLayout.fxSignalTabTop : DubLayout.deckSignalTabTop)
+                    tabTop: DubLayout.deckSignalTabTop)
             }
         }
         .modifier(DeckDropTarget(model: model, side: side))
@@ -270,7 +261,7 @@ extension PerformanceView {
                     // advance — but its record arrives every frame; without
                     // it here the strip drew once and froze (rig, 2026-11-14).
                     continuouslyRendering:
-                        deckState.isPlaying || deckState.isThru
+                        deckState.isPlaying || deckState.isThru || deckState.isDubFx
                         || model.scratchingDeck == side
                         || (side == .a && model.ripPhase == .capture),
                     seekGeneration: deckState.seekGeneration,

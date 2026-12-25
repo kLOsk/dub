@@ -47,12 +47,6 @@ struct GlobalRackBarState: Equatable {
     var siren: SirenRackState?
     /// The sampler — the same shelf Prep loads, firing here.
     var sampler: SampleShelfState = .empty
-    /// The deck that is the DUB FX channel, if one is (F-38). The bar is
-    /// not taken over by the channel — the siren and the samples are what
-    /// the DJ plays *with* the rack — but it re-orders so the siren box
-    /// sits under the rack: the usual samples-left, siren-right when deck
-    /// B is the channel or none is, the two swapped when deck A is.
-    var fxSide: DeckSide? = nil
 }
 
 /// What the bar fires. Separate from the state so the state stays

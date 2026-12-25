@@ -34,7 +34,7 @@ final class DeckStore: ObservableObject {
         didSet {
             #if DEBUG
             // A DUB FX deck is live without "playing" — and that is where
-            // a per-poll input level rebuilt the whole rack unnoticed.
+            // a per-poll level once rebuilt the whole rack unnoticed.
             rateGuard.note(old: oldValue, new: state, playing: state.isPlaying || state.isDubFx)
             #endif
         }

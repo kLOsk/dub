@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use crate::command::Command;
 use crate::deck::DeckSharedState;
+use crate::dub_rig::RigShared;
 use crate::sampler::SamplerSharedState;
 use crate::thru::{ThruAttachError, ThruInputConfig, ThruSource};
 use crate::timecode::{AttachError as TimecodeAttachError, TimecodeInput, TimecodeInputConfig};
@@ -247,6 +248,9 @@ pub struct EngineHandle {
     /// written by the audio thread once per block. Engine-wide like
     /// the voices themselves.
     sampler_shared: Arc<SamplerSharedState>,
+    /// Per deck, what the DUB FX rig is doing and the sound its strip draws.
+    rig_shared: [Arc<RigShared>; DECK_COUNT],
+    rig_strip: [Option<HeapCons<f32>>; DECK_COUNT],
     /// Cached engine sample rate. Used by [`Self::attach_timecode_input`]
     /// and [`Self::attach_thru_source`] to validate the input config
     /// without forcing the caller to re-supply what's already an
@@ -266,6 +270,8 @@ pub(crate) struct EngineSide {
     pub(crate) timecode_trash_overflow: Arc<AtomicU64>,
     pub(crate) thru_trash_overflow: Arc<AtomicU64>,
     pub(crate) sampler_shared: Arc<SamplerSharedState>,
+    pub(crate) rig_shared: [Arc<RigShared>; DECK_COUNT],
+    pub(crate) rig_strip: [HeapProd<f32>; DECK_COUNT],
 }
 
 impl EngineHandle {
@@ -290,6 +296,22 @@ impl EngineHandle {
         let timecode_trash_overflow = Arc::new(AtomicU64::new(0));
         let thru_trash_overflow = Arc::new(AtomicU64::new(0));
         let sampler_shared = Arc::new(SamplerSharedState::new());
+        let rig_shared: [Arc<RigShared>; DECK_COUNT] = std::array::from_fn(|_| Arc::default());
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let strip_capacity = (engine_sample_rate * PEAKS_TAP_RING_CAPACITY_SECS as f32) as usize;
+        let strips: [_; DECK_COUNT] =
+            std::array::from_fn(|_| HeapRb::<f32>::new(strip_capacity.max(1)).split());
+        let mut rig_strip_rx = std::array::from_fn(|_| None);
+        let mut n = 0;
+        let rig_strip_tx = strips.map(|(tx, rx)| {
+            rig_strip_rx[n] = Some(rx);
+            n += 1;
+            tx
+        });
         let handle = Self {
             tx: cmd_tx,
             trash_rx: trash_consumer,
@@ -300,6 +322,8 @@ impl EngineHandle {
             thru_trash_overflow: thru_trash_overflow.clone(),
             deck_shared,
             sampler_shared: sampler_shared.clone(),
+            rig_shared: rig_shared.clone(),
+            rig_strip: rig_strip_rx,
             engine_sample_rate,
         };
         let engine_side = EngineSide {
@@ -311,6 +335,8 @@ impl EngineHandle {
             timecode_trash_overflow,
             thru_trash_overflow,
             sampler_shared,
+            rig_shared,
+            rig_strip: rig_strip_tx,
         };
         (handle, engine_side)
     }
@@ -320,6 +346,23 @@ impl EngineHandle {
     #[must_use]
     pub fn sampler_shared(&self) -> &SamplerSharedState {
         &self.sampler_shared
+    }
+
+    /// What deck `idx`'s DUB FX rig is doing. Cheap (atomic loads).
+    #[must_use]
+    pub fn rig(&self, idx: usize) -> crate::RigSnapshot {
+        self.rig_shared
+            .get(idx)
+            .map(|s| s.load())
+            .unwrap_or_default()
+    }
+
+    /// The sound the echo's strip draws: what deck `idx`'s rig plays, mono,
+    /// while the deck is on DUB FX. Handed out once; a full ring drops
+    /// blocks and never holds up the audio.
+    #[must_use]
+    pub fn take_rig_strip(&mut self, idx: usize) -> Option<HeapCons<f32>> {
+        self.rig_strip.get_mut(idx)?.take()
     }
 
     /// Get an ergonomic command builder for the given deck.
@@ -542,6 +585,15 @@ impl EngineHandle {
     pub fn sampler_set_gain(&mut self, slot: usize, gain: f32) -> Result<(), CommandError> {
         let slot = Self::check_sampler_slot(slot)?;
         self.send(Command::SamplerSetGain { slot, gain })
+    }
+
+    /// Set the whole sampler's level, `0..=2`, on top of the slots' own.
+    /// Glides.
+    ///
+    /// # Errors
+    /// [`CommandError::ChannelFull`] if the ringbuf is full.
+    pub fn sampler_set_level(&mut self, level: f32) -> Result<(), CommandError> {
+        self.send(Command::SamplerLevel(level))
     }
 
     /// Validate a sampler slot index. Reuses [`CommandError::InvalidDeck`]
@@ -1381,15 +1433,6 @@ impl DeckCommand<'_> {
         self.handle.send(Command::DeckSetEchoHold { idx, on })
     }
 
-    /// Space Echo HOLD (toggle) — see [`Command::DeckSetSpaceEchoHold`].
-    ///
-    /// # Errors
-    /// See impl-level docs.
-    pub fn set_space_echo_hold(self, on: bool) -> Result<(), CommandError> {
-        let idx = self.handle.check_deck(self.idx)?;
-        self.handle.send(Command::DeckSetSpaceEchoHold { idx, on })
-    }
-
     /// Live-update echo-out `feedback` and feedback low-pass (`lp_coeff`,
     /// resolved off-RT from the cutoff) while held or idle. The echo length
     /// changes only on a fresh [`Self::engage_echo`].
@@ -1447,133 +1490,13 @@ impl DeckCommand<'_> {
         self.handle.send(Command::DeckLetGoSiren { idx, preset_id })
     }
 
-    /// Set a vintage-FX rack slot on this deck: toggle it `active` and apply its
-    /// Advanced super-knob (`macro_value`, 0..1). The macro is RT-safe to apply
-    /// (each effect precomputed its transcendental coefficients off-RT), so the
-    /// audio thread just fans it across the effect's params.
+    /// A hand on this deck's DUB FX rig.
     ///
     /// # Errors
     /// See impl-level docs.
-    pub fn set_rack_fx(
-        self,
-        slot: crate::FxSlot,
-        active: bool,
-        macro_value: f32,
-    ) -> Result<(), CommandError> {
+    pub fn rig(self, to: crate::RigMove) -> Result<(), CommandError> {
         let idx = self.handle.check_deck(self.idx)?;
-        self.handle.send(Command::DeckSetRackFx {
-            idx,
-            slot,
-            active,
-            macro_value,
-        })
-    }
-
-    /// The DUB FX channel's input kind: `mono` sums the pair to both
-    /// channels (MIC), `false` passes it as it comes (SEND).
-    ///
-    /// # Errors
-    /// See impl-level docs.
-    pub fn set_fx_input_mono(self, mono: bool) -> Result<(), CommandError> {
-        let idx = self.handle.check_deck(self.idx)?;
-        self.handle.send(Command::DeckSetFxInputMono { idx, mono })
-    }
-
-    /// Engage or bypass a rack slot without touching its controls — the DUB
-    /// FX channel's IN/OUT toggle.
-    ///
-    /// # Errors
-    /// See impl-level docs.
-    pub fn set_rack_slot_active(
-        self,
-        slot: crate::FxSlot,
-        active: bool,
-    ) -> Result<(), CommandError> {
-        let idx = self.handle.check_deck(self.idx)?;
-        self.handle
-            .send(Command::DeckSetRackSlotActive { idx, slot, active })
-    }
-
-    /// Expert Big Knob (the DUB FX channel): detent `step` (0..=10) and
-    /// resonance `q`.
-    ///
-    /// # Errors
-    /// See impl-level docs.
-    pub fn set_rack_big_knob(self, step: u8, q: f32) -> Result<(), CommandError> {
-        let idx = self.handle.check_deck(self.idx)?;
-        self.handle
-            .send(Command::DeckSetRackBigKnob { idx, step, q })
-    }
-
-    /// Expert phaser: `rate_hz`, `depth`, `feedback`, `mix`.
-    ///
-    /// # Errors
-    /// See impl-level docs.
-    pub fn set_rack_phaser(
-        self,
-        rate_hz: f32,
-        depth: f32,
-        feedback: f32,
-        mix: f32,
-    ) -> Result<(), CommandError> {
-        let idx = self.handle.check_deck(self.idx)?;
-        self.handle.send(Command::DeckSetRackPhaser {
-            idx,
-            rate_hz,
-            depth,
-            feedback,
-            mix,
-        })
-    }
-
-    /// Expert Space Echo: selector `mode` (dial index), `repeat_ms`,
-    /// `intensity`, `echo_volume`, onboard `reverb` wet, `wow_flutter`.
-    ///
-    /// # Errors
-    /// See impl-level docs.
-    #[allow(clippy::too_many_arguments)]
-    pub fn set_rack_space_echo(
-        self,
-        mode: u8,
-        repeat_ms: f32,
-        intensity: f32,
-        echo_volume: f32,
-        reverb: f32,
-        wow_flutter: f32,
-    ) -> Result<(), CommandError> {
-        let idx = self.handle.check_deck(self.idx)?;
-        self.handle.send(Command::DeckSetRackSpaceEcho {
-            idx,
-            mode,
-            repeat_ms,
-            intensity,
-            echo_volume,
-            reverb,
-            wow_flutter,
-        })
-    }
-
-    /// Expert spring: `decay`, `tone` (0 dark → 1 bright), `wet`.
-    ///
-    /// # Errors
-    /// See impl-level docs.
-    pub fn set_rack_spring(self, decay: f32, tone: f32, wet: f32) -> Result<(), CommandError> {
-        let idx = self.handle.check_deck(self.idx)?;
-        self.handle.send(Command::DeckSetRackSpring {
-            idx,
-            decay,
-            tone,
-            wet,
-        })
-    }
-
-    /// Kick the spring tank — a thunder impulse at `level` (0..1).
-    ///
-    /// # Errors
-    /// See impl-level docs.
-    pub fn kick_spring(self, level: f32) -> Result<(), CommandError> {
-        let idx = self.handle.check_deck(self.idx)?;
-        self.handle.send(Command::DeckKickSpring { idx, level })
+        self.handle.send(Command::Rig { idx, to })
     }
 
     /// Set the dub-siren's live controls on this deck: `speed` (HK628 chip

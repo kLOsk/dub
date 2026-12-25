@@ -331,8 +331,8 @@ impl SpringReverb {
     }
 
     /// One sample through the tank: `dry` in, the wet (already at the
-    /// `wet` level) out. For a host that mixes the tail itself — the
-    /// Space Echo fading its onboard reverb in and out. RT-safe.
+    /// `wet` level) out. For a host that mixes the tail itself — the DUB FX
+    /// rig and the dub snare. RT-safe.
     #[inline]
     pub fn tick(&mut self, dry: f32) -> f32 {
         self.primed = true;

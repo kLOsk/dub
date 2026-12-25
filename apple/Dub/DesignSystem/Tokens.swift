@@ -198,18 +198,8 @@ enum DubColor {
     /// siren's own thing while it's wailing.
     static let siren = Color(hex: 0xFF5247)
 
-    // ----- Vintage-FX rack accents (PRD §6.3) ----------------------
-    // The dub processing chain. Each slot gets a hue-distinct accent so an
-    // engaged rack effect reads as its own thing on the pads.
-
-    /// Spring reverb (the dub tank). A watery teal-cyan.
-    static let springFx = Color(hex: 0x4FD1C5)
-    /// Roland RE-201 Space Echo. A warm tape amber.
-    static let spaceEcho = Color(hex: 0xF5A623)
-    /// King Tubby "Big Knob" high-pass. A cool filter blue.
-    static let bigKnob = Color(hex: 0x5B8DEF)
-    /// Mu-Tron Bi-Phase phaser. A swirling violet-magenta.
-    static let phaser = Color(hex: 0xC77DFF)
+    /// The DUB FX table's wood, until its picture is in.
+    static let rigTable = Color(hex: 0x1B1816)
 
     // ----- Overview strip (M10.5c) ---------------------------------
 
@@ -629,14 +619,6 @@ enum DubLayout {
     static let performanceWaveformWidthCap: CGFloat = 120
     static let performanceWaveformMinWidth: CGFloat = 56
 
-    /// The DUB FX channel's input lane sits where a deck's waveform would.
-    /// It kept the strip's widths from before the strip narrowed: its
-    /// TRIM readout, meter and SEND · MIC switch need them, and at the
-    /// strip's 120 the readout wrapped and the source switch clipped.
-    static let fxInputLaneWidthCap: CGFloat = 150
-    static let fxInputLaneWidth: CGFloat = 106
-    static let fxInputLaneMinWidth: CGFloat = 70
-
     /// The shortest the Prep playing strip is allowed to get before the
     /// pad bar starts giving up height instead.
     static let waveformPrepMinHeight: CGFloat = 96
@@ -828,9 +810,6 @@ enum DubLayout {
     /// overview under them. Centred, the tab stood right against the
     /// jump-to-start button, one press from the other (Daniel, 2026-12-23).
     static let deckSignalTabTop: CGFloat = 56
-    /// The same on a DUB FX deck: against the rack's ear, below the title
-    /// and the signal path, which start further out than a column's text.
-    static let fxSignalTabTop: CGFloat = 100
 
     /// The signal panel's open width. A token because the drawer
     /// animates *to* it — the panel's frame and the tab's position are

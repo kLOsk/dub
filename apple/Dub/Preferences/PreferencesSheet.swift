@@ -310,7 +310,7 @@ struct PreferencesSheet: View {
 
     // MARK: - FX
 
-    /// The dub instruments (PRD §6.3). The FX channel (F-38) is on Alpha.
+    /// The dub instruments (PRD §6.3). DUB FX (F-38) is on Alpha.
     private var fxTab: some View {
         VStack(alignment: .leading, spacing: DubSpacing.xl) {
             group("On the decks") {
@@ -379,8 +379,8 @@ struct PreferencesSheet: View {
             }
             group("In progress") {
                 toggleRow(
-                    "Dub FX channel",
-                    "Adds a DUB FX position to each deck's source switch, and HOLD to each deck's echo. Flip a deck to it and the deck stops being a turntable: the record is replaced by the vintage rack — Big Knob, phaser, Space Echo, spring — on the mixer's send, patched into the pair that deck's needle used, returning on its output pair. Every knob is the unit's own; ride them from a controller.",
+                    "DUB FX",
+                    "For playing dub with one turntable. Adds a DUB FX position to each deck's source switch, and HOLD to each deck's echo. Flip the deck you are not playing on to it and a table of dub gear takes its place: a bass filter, a phaser, a spring tank, a tape echo, the siren and your samples, all working on the record playing on the other deck. The filter and the phaser change the record itself; the echo, the springs, the siren and the samples come out of the FX deck's own outputs, on their own mixer channel.",
                     isOn: model.alphaFeaturesEnabled ? $model.dubFxEnabled : .constant(false),
                     enabled: model.alphaFeaturesEnabled)
                 toggleRow(
@@ -925,12 +925,17 @@ struct PreferencesSheet: View {
             return "Sample \(i + 1)" + (name.map { " · \($0)" } ?? "")
         case .quickScratch(let side, let i): return "Quick Scratch \(side.label) · \(i + 1)"
         case .fxToggle(let i):
-            return "FX · " + (FxRackUnit(rawValue: i)?.title.capitalized ?? "unit \(i + 1)") + " in/out"
-        case .fxKick: return "FX · Kick the spring"
+            return "DUB FX · " + (RigBox.table.indices.contains(i) ? RigBox.table[i].title : "Box \(i + 1)") + " in/out"
+        case .fxKick: return "DUB FX · Hit the spring tank"
+        case .fxChange: return "DUB FX · Change record"
+        case .fxBin(let up): return "DUB FX · Bass Bin one click \(up ? "up" : "down")"
+        case .fxTopsOut: return "DUB FX · Bass Bin, bass out or top out"
+        case .fxHead(let i): return "DUB FX · Echo at \(["½", "¾", "1"].indices.contains(i) ? ["½", "¾", "1"][i] : "?") beat"
+        case .fxSource: return "DUB FX · What goes in"
         case .echoOut(let side): return "Echo out \(side.label)"
         case .echoHold(let side): return "Echo hold \(side.label)"
-        case .fxHold: return "FX · Space Echo hold"
-        case .fxTap: return "FX · Space Echo tap tempo"
+        case .fxHold: return "DUB FX · Echo hold"
+        case .fxTap: return "DUB FX · Tap the tempo"
         case .keyLock(let side): return "Key lock \(side.label)"
         case .tapTempo(let side): return "Tap the BPM \(side.label) · ⇧ ½ · ⌥ 2×"
         }

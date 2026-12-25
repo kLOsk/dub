@@ -34,23 +34,9 @@ use std::sync::Arc;
 
 use dub_io::Track;
 
+use crate::dub_rig::RigMove;
 use crate::thru::ThruSource;
 use crate::timecode::TimecodeInput;
-
-/// Which slot in the per-deck vintage-FX rack a [`Command::DeckSetRackFx`]
-/// targets. `repr(u8)` so the FFI maps a Swift enum onto it 1:1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum FxSlot {
-    /// Spring reverb (the dub tank). Additive send.
-    Spring = 0,
-    /// Roland RE-201 Space Echo (tape echo + onboard spring). Additive send.
-    SpaceEcho = 1,
-    /// King Tubby "Big Knob" high-pass filter. In-place insert.
-    BigKnob = 2,
-    /// Mu-Tron Bi-Phase phaser. In-place insert.
-    Phaser = 3,
-}
 
 /// One mutation request to the engine. Variants name the deck index where
 /// applicable; engine-wide commands use no index.
@@ -204,10 +190,6 @@ pub enum Command {
     /// Cleared by [`Self::DeckReleaseEcho`].
     DeckSetEchoHold { idx: u8, on: bool },
 
-    /// Space Echo HOLD on deck `idx` (toggle): nothing new onto the tape,
-    /// the loop sustained just under self-oscillation.
-    DeckSetSpaceEchoHold { idx: u8, on: bool },
-
     /// Live-update echo-out `feedback` and feedback low-pass (`lp_coeff`,
     /// resolved off-RT from the cutoff) on deck `idx` while held or idle
     /// (UI sliders). The echo *length* only changes on a fresh
@@ -247,74 +229,8 @@ pub enum Command {
     /// either way.
     DeckLetGoSiren { idx: u8, preset_id: u8 },
 
-    /// Set the vintage-FX rack slot `slot` on deck `idx`: toggle it `active`
-    /// and apply its Advanced super-knob (`macro_value`, 0..1). The macro is
-    /// RT-safe to apply (each effect precomputes its transcendental
-    /// coefficients off-RT into a LUT/constant), so the audio thread just fans
-    /// it across the effect's params. Spring + Space Echo are additive sends;
-    /// Big Knob + Phaser are in-place inserts.
-    DeckSetRackFx {
-        idx: u8,
-        slot: FxSlot,
-        active: bool,
-        macro_value: f32,
-    },
-
-    /// The DUB FX channel's input kind on deck `idx` (F-38 stage 3):
-    /// `mono` sums the input pair to both channels (a MIC on one side of
-    /// the pair), `false` passes the pair as it comes (the mixer's SEND).
-    DeckSetFxInputMono { idx: u8, mono: bool },
-
-    /// Engage or bypass rack slot `slot` on deck `idx` *without* touching its
-    /// controls — the DUB FX channel's IN/OUT toggle. [`Self::DeckSetRackFx`]
-    /// re-applies the Advanced macro on every call, which would stomp the
-    /// Expert knobs; this one is the switch alone.
-    DeckSetRackSlotActive { idx: u8, slot: FxSlot, active: bool },
-
-    /// Expert Big Knob on deck `idx` (the DUB FX channel, PRD §6.3): snap the
-    /// cutoff to detent `step` (0..=10 over [`dub_dsp::BIG_KNOB_STEPS`]) and set
-    /// the resonance `q` (0.5..8). Both pure on the audio thread — the detent
-    /// coefficients are a table built at construction.
-    DeckSetRackBigKnob { idx: u8, step: u8, q: f32 },
-
-    /// Expert phaser on deck `idx`: LFO `rate_hz`, sweep `depth`, resonance
-    /// `feedback` and dry/wet `mix` (all 0..1 except the rate). Pure setters.
-    DeckSetRackPhaser {
-        idx: u8,
-        rate_hz: f32,
-        depth: f32,
-        feedback: f32,
-        mix: f32,
-    },
-
-    /// Expert Space Echo on deck `idx`: the `mode` selector position (dial
-    /// index into [`dub_dsp::Re201Mode::ALL`]), the longest head's
-    /// `repeat_ms`, `intensity` (feedback; > ~1 self-oscillates),
-    /// `echo_volume`, the onboard `reverb` wet and `wow_flutter` (tape age).
-    /// All pure on the audio thread — ms→samples is a multiply and the
-    /// reverb's coefficients are fixed at construction.
-    DeckSetRackSpaceEcho {
-        idx: u8,
-        mode: u8,
-        repeat_ms: f32,
-        intensity: f32,
-        echo_volume: f32,
-        reverb: f32,
-        wow_flutter: f32,
-    },
-
-    /// Expert spring on deck `idx`: `decay` (tail feedback), `tone` (0 dark →
-    /// 1 bright, from the tank's tone table) and `wet`. Pure setters.
-    DeckSetRackSpring {
-        idx: u8,
-        decay: f32,
-        tone: f32,
-        wet: f32,
-    },
-
-    /// Kick the spring tank on deck `idx` — Tubby's thunder: a short impulse
-    /// into the springs at `level` (0..1). Pure (arms a sample counter).
-    DeckKickSpring { idx: u8, level: f32 },
+    /// A hand on the DUB FX rig of deck `idx` (PRD §6.3): see [`RigMove`].
+    Rig { idx: u8, to: RigMove },
 
     /// Set the dub-siren's live controls on deck `idx` (PRD §6.3). The siren is
     /// a self-contained instrument: `speed` is the HK628 chip-clock (pitch +
@@ -423,6 +339,10 @@ pub enum Command {
     /// Slot `slot`'s linear gain — the auto-gain the shell measured at
     /// bind time (§7.1).
     SamplerSetGain { slot: u8, gain: f32 },
+
+    /// The whole sampler's level on top of the slots' own: the LOUD knob on
+    /// the DUB FX rig. Quick Scratch plays a slot at the slot's gain alone.
+    SamplerLevel(f32),
 
     /// Quick Scratch (PRD §7.2): put sampler slot `slot`'s sample on
     /// deck `deck` at 0 and park what the deck was playing — doubling
@@ -537,6 +457,7 @@ impl std::fmt::Debug for Command {
                 .field("slot", slot)
                 .field("gain", gain)
                 .finish(),
+            Self::SamplerLevel(level) => f.debug_tuple("SamplerLevel").field(level).finish(),
             Self::DeckQuickScratchEngage {
                 deck,
                 slot,
@@ -641,11 +562,6 @@ impl std::fmt::Debug for Command {
                 .field("idx", idx)
                 .field("on", on)
                 .finish(),
-            Self::DeckSetSpaceEchoHold { idx, on } => f
-                .debug_struct("DeckSetSpaceEchoHold")
-                .field("idx", idx)
-                .field("on", on)
-                .finish(),
             Self::DeckSetEchoParams {
                 idx,
                 feedback,
@@ -675,83 +591,10 @@ impl std::fmt::Debug for Command {
                 .field("idx", idx)
                 .field("preset_id", preset_id)
                 .finish(),
-            Self::DeckSetRackFx {
-                idx,
-                slot,
-                active,
-                macro_value,
-            } => f
-                .debug_struct("DeckSetRackFx")
+            Self::Rig { idx, to } => f
+                .debug_struct("Rig")
                 .field("idx", idx)
-                .field("slot", slot)
-                .field("active", active)
-                .field("macro_value", macro_value)
-                .finish(),
-            Self::DeckSetFxInputMono { idx, mono } => f
-                .debug_struct("DeckSetFxInputMono")
-                .field("idx", idx)
-                .field("mono", mono)
-                .finish(),
-            Self::DeckSetRackSlotActive { idx, slot, active } => f
-                .debug_struct("DeckSetRackSlotActive")
-                .field("idx", idx)
-                .field("slot", slot)
-                .field("active", active)
-                .finish(),
-            Self::DeckSetRackBigKnob { idx, step, q } => f
-                .debug_struct("DeckSetRackBigKnob")
-                .field("idx", idx)
-                .field("step", step)
-                .field("q", q)
-                .finish(),
-            Self::DeckSetRackPhaser {
-                idx,
-                rate_hz,
-                depth,
-                feedback,
-                mix,
-            } => f
-                .debug_struct("DeckSetRackPhaser")
-                .field("idx", idx)
-                .field("rate_hz", rate_hz)
-                .field("depth", depth)
-                .field("feedback", feedback)
-                .field("mix", mix)
-                .finish(),
-            Self::DeckSetRackSpaceEcho {
-                idx,
-                mode,
-                repeat_ms,
-                intensity,
-                echo_volume,
-                reverb,
-                wow_flutter,
-            } => f
-                .debug_struct("DeckSetRackSpaceEcho")
-                .field("idx", idx)
-                .field("mode", mode)
-                .field("repeat_ms", repeat_ms)
-                .field("intensity", intensity)
-                .field("echo_volume", echo_volume)
-                .field("reverb", reverb)
-                .field("wow_flutter", wow_flutter)
-                .finish(),
-            Self::DeckSetRackSpring {
-                idx,
-                decay,
-                tone,
-                wet,
-            } => f
-                .debug_struct("DeckSetRackSpring")
-                .field("idx", idx)
-                .field("decay", decay)
-                .field("tone", tone)
-                .field("wet", wet)
-                .finish(),
-            Self::DeckKickSpring { idx, level } => f
-                .debug_struct("DeckKickSpring")
-                .field("idx", idx)
-                .field("level", level)
+                .field("to", to)
                 .finish(),
             Self::DeckSetSirenControls {
                 idx,

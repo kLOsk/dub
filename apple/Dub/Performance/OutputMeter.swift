@@ -102,6 +102,9 @@ struct OutputMeterReading: Equatable {
 /// still, and carried in `DeckState` it would republish the deck 30×/s.
 struct OutputMeterPair: NSViewRepresentable {
     let engine: DubEngine?
+    /// The deck that is the DUB FX rig: its channel is the dub coming back,
+    /// not a record, and wears FX for its letter.
+    var fxDeck: DeckSide?
 
     func makeNSView(context: Context) -> OutputMeterPairView {
         let v = OutputMeterPairView()
@@ -114,6 +117,7 @@ struct OutputMeterPair: NSViewRepresentable {
     }
 
     func configure(_ v: OutputMeterPairView) {
+        v.names = [fxDeck == .a ? "FX" : "A", fxDeck == .b ? "FX" : "B"]
         guard let engine else {
             v.read = { [OutputMeterReading.of(peak: 0, routed: false, echoEngaged: false), .of(peak: 0, routed: false, echoEngaged: false)] }
             return
@@ -129,6 +133,13 @@ struct OutputMeterPair: NSViewRepresentable {
 
 final class OutputMeterPairView: NSView {
     var read: () -> [OutputMeterReading] = { [] }
+    var names = ["A", "B"] {
+        didSet {
+            guard names != oldValue else { return }
+            describe()
+            needsDisplay = true
+        }
+    }
 
     /// Where the meters stand: under the phase meter's letter, down to
     /// the gutter's foot. Below this height there is no meter worth
@@ -177,9 +188,13 @@ final class OutputMeterPairView: NSView {
         let next = read()
         guard next != shown else { return }
         shown = next
-        setAccessibilityLabel(
-            zip(["A", "B"], next).map { $1.accessibilityText(deck: $0) }.joined(separator: ", "))
+        describe()
         needsDisplay = true
+    }
+
+    private func describe() {
+        setAccessibilityLabel(
+            zip(names, shown).map { $1.accessibilityText(deck: $0) }.joined(separator: ", "))
     }
 
     /// The meters' column: from under the phase meter to the foot, the
@@ -212,7 +227,7 @@ final class OutputMeterPairView: NSView {
                 }
             }
             let letter = NSAttributedString(
-                string: i == 0 ? "A" : "B",
+                string: names[i],
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 10, weight: .heavy),
                     .foregroundColor: Self.letterColour(reading.kind),

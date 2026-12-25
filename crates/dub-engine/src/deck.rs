@@ -749,7 +749,7 @@ impl DeckSharedState {
     }
 
     /// Lock-free read of the live input's `(rms, peak)`, for the FFI
-    /// telemetry that drives the FX channel's VU.
+    /// telemetry that drives the DUB FX TRIM lamp.
     #[must_use]
     pub fn load_input_level(&self) -> (f32, f32) {
         (

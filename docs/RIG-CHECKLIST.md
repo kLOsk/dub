@@ -292,24 +292,34 @@ Clear these first; they are the open items in `history/CURRENT.md`.
 - [ ] `robot` Every mapped key fires its control; map mode rebinds and
       unbinds.
 
-## 6. DUB FX channel
+## 6. DUB FX rig
 
-Parked behind Preferences ▸ Alpha. The loop above doesn't reach it: the FX
-deck processes the mixer's send. A second patch (deck A's output into the FX
-deck's input) would let the agent take the click and level checks; it isn't
-set up. Offline, `dub-engine/tests/fx_by_ear.rs` measures the clicks,
-zippers and bounds below on every build; the ear still judges the sound.
+Parked behind Preferences ▸ Alpha. Deck A plays the records, deck B is on
+DUB FX: its output pair needs a mixer channel, and its input only for SEND
+and MIC. Offline, `dub-engine/tests/dub_rig.rs` measures the wiring, the
+record swap, clicks and bounds on every build; the ear still judges the sound.
 
-- [ ] `hands` Mixer aux send into the FX deck's pair, SEND selected → the VU
-      moves with the send; push the trim until HOT lights.
-- [ ] `hands` MIC: a mic on one side of the pair → heard in both channels.
-- [ ] `hands` Each unit in and out (bat toggle and its key) → audible, no click.
-- [ ] `hands` Big Knob through all 11 detents with Q up → no zipper, no blow-up.
-- [ ] `hands` Space Echo: every mode; Repeat knob swept → the repeats bend like
-      tape, no clicks; intensity past 1.0 → RUNAWAY, bounded.
-- [ ] `hands` Spring: KICK → thunder, every time.
-- [ ] `robot` Switch the FX deck back to INT / TC / THRU → the rack is bypassed,
-      the deck plays normally.
+- [ ] `hands` DUB FX on deck B, every box out → deck A sounds as it did, deck
+      B's channel is silent.
+- [ ] `hands` BASS BIN in, all eleven clicks up and down while a tune plays, then
+      the same with TOP OUT → the tune itself loses its bass / its top, no zipper.
+- [ ] `hands` Round Trip in, ½ · ¾ · 1 → the repeats land on the tune's beat,
+      with the pitch fader moved too. The echo is on deck B's fader alone.
+- [ ] `hands` AGAIN into TOO MUCH → it howls, stays bounded, and comes back when
+      turned down.
+- [ ] `hands` HIT IT! → thunder, every time.
+- [ ] `hands` **The record swap**: CHANGE near the end of a tune → the last beat
+      holds, the record goes quiet. Fader down, needle up → a second later the
+      strip says HOLDING · CUE. Drop the next record → it is in the headphones
+      and nothing of it is on deck B, THUNDER TANK in as well. Try a third
+      record. Fader up, CHANGE again → the held echo dies under the new tune
+      and Round Trip's lamp is out. Ten times in a row, no click. Once on
+      THRU, once with a track loaded while the timecode record keeps turning.
+- [ ] `hands` Siren and samples → heard dry on deck B and in the echo and springs.
+- [ ] `hands` SEND with the mixer's send patched in, MIC with a mic on one side of
+      the pair → each reaches the boxes; the mic is in both channels.
+- [ ] `robot` Deck B back to INT / TC / THRU, also with a loop held → deck A is
+      never left silent.
 
 ## 7. Vinyl rip
 

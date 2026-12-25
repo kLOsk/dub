@@ -504,7 +504,7 @@
 ## DSP / FX (dub siren, echo-out, vintage chips)
 
 - **Macros resolve to coefficients OFF the audio thread — never in
-  `apply_command`.** A "super-knob" (siren DUB macro, Big Knob HPF, spring
+  `apply_command`.** A "super-knob" (siren DUB macro, BASS BIN, spring
   damping, PT2399 filter) that maps one value to many filter coefficients tempts
   a `powf` / `sin` / `exp` in the setter — but `apply_command` runs on the audio
   thread, so a transcendental there is a hard RT violation. The pattern: bake a
@@ -565,23 +565,32 @@
   keyboard (the key-up goes to someone else); and the control leaving the
   screen under the finger. And one voice needs an owner — the last press
   has it, and an older key's release is not its to act on.
-- **A slot's IN/OUT switch must not re-apply the macro.** `DeckSetRackFx`
-  carries `(active, macro_value)` and applies the macro on every call — right
-  for the Advanced one-knob, wrong for the DUB FX channel, where throwing a
-  unit in stomped every Expert knob back to the macro's curve. The switch
-  alone is its own command (`DeckSetRackSlotActive`); the Expert setters are
-  their own commands; nothing shares a payload with the macro. Pinned by
-  `rack_slot_switch_leaves_the_expert_controls_alone`.
-- **On the DUB FX channel the instruments render BEFORE the rack.** The
-  siren-last rule above is for a music deck, where the rack is the chain on
-  the music and the siren must survive it. On an `Fx` deck the deck *is* the
-  rack, and routing the siren and the sampler into it is the point of the
-  `→ FX` pill — so the render order flips per deck on `control_mode`, not
-  globally. `fx_deck_renders_the_siren_through_the_rack` holds both ends.
+- **On the DUB FX deck the instruments render BEFORE the boxes.** The
+  siren-last rule above is for a music deck, where the siren must survive the
+  chain on the music. A deck on DUB FX *is* the chain, and the siren going
+  into the tape is the point of it.
+  `the_siren_goes_into_the_echo_and_stays_heard` holds it.
+- **A held loop is copied, not re-recorded.** HOLD as "feedback just under one"
+  still filters and squeezes every pass: after ten seconds of a record swap the
+  held beat was a dull hum. `RoundTrip` copies whole samples from the head to
+  the tape while it holds, and works out the tone filter's peak so the loop's
+  edge of running away is one place on the knob, not a different one per tempo.
+- **The mute of a record swap ends with the old record, not with the swap.** The
+  first build kept the channel silent until the second press, so the DJ could
+  not cue the next record in the headphones (Daniel, 2026-12-25); and the
+  springs went on hearing the channel after its mute, needle and all. What the
+  room hears and what the boxes are fed are two gates. The old record is off
+  when its level has been 36 dB under the tune for a second: measured on the
+  three rip baselines, breakdowns included.
+- **Constructors run on the window's thread.** The engine is built while the app
+  opens. A box that measured its own filter there (2.6 million sines, twice)
+  held the first window up for 0.3 s and nothing but the app's stall log said
+  so (2026-12-24). What a constructor needs has a formula or a table.
 - **Every switch and every knob on the audio path glides; measure across the
   join.** The rack's IN/OUT, the Space Echo's selector and nine knobs were
   all taken in one sample, and every one clicked or zippered by measure
-  (2026-11-28, `dub-engine/tests/fx_by_ear.rs`): a switch fades over 5 ms
+  (2026-11-28; the check lives on in `dub-engine/tests/dub_rig.rs`): a switch
+  fades over 5 ms
   and a knob glides (`dub-dsp/src/glide.rs`), with setters snapping until
   audio has run so the unit tests' first samples stay exact. A unit coming
   back in from out starts clean (reset): frozen, the Space Echo replayed

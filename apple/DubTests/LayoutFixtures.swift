@@ -20,8 +20,7 @@ import SwiftUI
 
 extension PerformancePadsState {
     /// What the model produces at the shipping Preferences defaults:
-    /// echo-out on, the per-deck FX rack off (dormant, UI-BACKLOG
-    /// F-38), two cues set and a 2-bar loop running.
+    /// echo-out on, two cues set and a 2-bar loop running.
     static var shippingDefault: PerformancePadsState {
         PerformancePadsState(
             cues: [12.0, nil, 48.5, nil],
@@ -29,8 +28,7 @@ extension PerformancePadsState {
             loopEngaged: true,
             loopInArmed: false,
             echoEnabled: true,
-            echoEngaged: false,
-            rackEnabled: false)
+            echoEngaged: false)
     }
 }
 

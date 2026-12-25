@@ -9,7 +9,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-pub mod bigknob;
+pub mod bass_bin;
 mod blep;
 pub mod box_siren;
 pub mod dub_snare;
@@ -18,16 +18,18 @@ mod glide;
 pub mod hk628;
 pub mod laser;
 pub mod loudness;
-pub mod phaser;
+#[cfg(test)]
+mod measure;
 pub mod pt2399;
-pub mod re201;
+pub mod round_trip;
+pub mod seasick;
 pub mod sinc;
 pub mod siren;
 pub mod sn76477;
 pub mod spring;
 pub mod um3561;
 
-pub use bigknob::{BigKnobHpf, BIG_KNOB_STEPS, BIG_KNOB_STEP_COUNT};
+pub use bass_bin::{BassBin, BASS_BIN_STEPS};
 pub use box_siren::{box_patch, BoxPatch, BoxSiren, BoxTone, BOX_PATCH_COUNT};
 pub use dub_snare::{DubSnare, SnarePatch, SNARE_PATCHES, SNARE_PATCH_COUNT};
 pub use echo::{
@@ -42,9 +44,9 @@ pub use loudness::{
     db_to_linear, measure_clip_loudness, measure_integrated_loudness, normalization_gain_db,
     LoudnessMeasurement, CEILING_DBFS, DEFAULT_TARGET_LUFS,
 };
-pub use phaser::Phaser;
 pub use pt2399::Pt2399;
-pub use re201::{Re201, Re201Mode};
+pub use round_trip::{RoundTrip, AGAIN_EDGE, HEADS as ROUND_TRIP_HEADS};
+pub use seasick::Seasick;
 pub use siren::{
     benidub_preset_name, benidub_preset_patch, siren_preset_name, siren_preset_patch,
     siren_preset_route, SirenPatch, SirenRoute, SirenState, SirenVoice, SirenWave,

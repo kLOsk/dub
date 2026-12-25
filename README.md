@@ -112,10 +112,11 @@ remembers which tune you usually play next.
 
 ### One-turntable dub
 
-An outboard rack for your mixer's send, modelled on the hardware: a Big Knob
-high-pass, a six-stage phaser, a tape echo with moving heads and a spring tank
-you can kick. Hold the echo, swap the record, drop the needle, let go. It is
-unfinished and off by default: **Preferences ▸ Alpha**, then
+Play your records on one turntable and turn the other deck into a table of dub
+gear: a stepped bass filter, a phaser, a tape echo that keeps the record's time,
+a spring tank you can hit, the siren and your samples. Press the red button, let
+the echo hold the beat, cue the next record in your headphones, press it again. It is new and off by
+default: **Preferences ▸ Alpha**, then
 [the manual page](https://dub-3ccc829c.mintlify.site/dub-fx).
 
 ## Get Dub
@@ -172,7 +173,7 @@ open apple/build/Build/Products/Release/Dub.app
 ## Under the hood
 
 A Rust engine, a SwiftUI and AppKit shell, and Metal waveforms drawn off the main
-thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **101**).
+thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **102**).
 
 - **The audio thread is guarded.** It makes no allocations, locks or system
   calls. [`assert_no_alloc`](https://crates.io/crates/assert_no_alloc) checks
@@ -193,7 +194,7 @@ thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **101**).
 | [`dub-engine`](crates/dub-engine) | The audio graph, decks and transport, THRU, real-time safety types |
 | [`dub-audio`](crates/dub-audio) | CoreAudio input and output |
 | [`dub-timecode`](crates/dub-timecode) | Serato CV02, Traktor MK1 and MK2 decoders |
-| [`dub-dsp`](crates/dub-dsp) | Resamplers, filters, echo, siren and the vintage effects |
+| [`dub-dsp`](crates/dub-dsp) | Resamplers, filters, echo, siren and the DUB FX boxes |
 | [`dub-stretch`](crates/dub-stretch) | Time-stretch for key lock |
 | [`dub-bpm`](crates/dub-bpm) · [`dub-spectral`](crates/dub-spectral) · [`dub-peaks`](crates/dub-peaks) | Tempo and beat grid · key and spectrum · waveforms |
 | [`dub-io`](crates/dub-io) · [`dub-encode`](crates/dub-encode) | Decoding · FLAC encoding and tags |

@@ -8,8 +8,8 @@
 //  drew here as a third block of four pads until PRD §7.2 got its way
 //  back: it is a tag on a sampler tile now, fired from a row in each
 //  deck column, and the bar's width went to the shelf. The siren led
-//  the bar until 2026-09-16; the DJ preferred the FX channel's order
-//  (samples first, the siren box at the right) everywhere.
+//  the bar until 2026-09-16; the DJ preferred samples first and
+//  the siren at the right.
 //
 //  The bar folds (2026-09-14) to a one-line strip, and the height it
 //  gives up goes to the library — `DeckLibrarySplit` takes the open
@@ -67,22 +67,12 @@ struct GlobalRackBar: View {
     private var openBar: some View {
         HStack(spacing: 1) {
             foldColumn
-            if sirenLeads {
-                sirenGroup
-                samplerGroup
-            } else {
-                samplerGroup
-                sirenGroup
-            }
+            samplerGroup
+            sirenGroup
         }
     }
 
-    /// Samples, then the siren — the order the DJ asked for on the
-    /// regular surface (2026-09-16), which is also the order the FX
-    /// channel on deck B had already put them in. The siren still sits
-    /// under the rack when a deck is the DUB FX channel, so with the
-    /// rack on the left (deck A) the two swap back.
-    private var sirenLeads: Bool { state.fxSide == .a }
+    // Samples, then the siren — the order the DJ asked for (2026-09-16).
 
     @ViewBuilder
     private var sirenGroup: some View {
@@ -138,12 +128,8 @@ struct GlobalRackBar: View {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(DubColor.textSecondary)
-                if state.siren != nil, sirenLeads {
-                    stripTitle("DUB SIREN", DubColor.siren)
-                    stripDot
-                }
                 stripTitle("SAMPLES", samplerTint)
-                if state.siren != nil, !sirenLeads {
+                if state.siren != nil {
                     stripDot
                     stripTitle("DUB SIREN", DubColor.siren)
                 }

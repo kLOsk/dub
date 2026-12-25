@@ -2,7 +2,7 @@
 //! delay pedals and home-made siren boxes. (Not in the Benidub DS01E, as this
 //! file said until 2026-12-22: its maker says that echo is an FV-1 DSP.) It's the *siren's onboard echo*, not a rack
 //! effect: a self-contained instrument's delay section (see the siren signal
-//! architecture). Distinct from the [`crate::re201`] tape model — the PT2399 is
+//! architecture). Distinct from the [`crate::round_trip`] tape model — the PT2399 is
 //! darker, grittier and dirtier, and it *dives in pitch* when you sweep the
 //! delay knob (the classic dub move).
 //!
