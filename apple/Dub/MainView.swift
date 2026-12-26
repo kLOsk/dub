@@ -1230,8 +1230,14 @@ final class WaveformAppModel: ObservableObject {
     /// control is dropped too — nothing waits for a key behind a mode
     /// that is no longer showing.
     @Published var mapMode: Bool = false {
-        didSet { if !mapMode { mapArmed = nil } }
+        didSet {
+            if !mapMode { mapArmed = nil }
+            if mapMode != oldValue { midi.mapModeChanged() }
+        }
     }
+
+    /// The MIDI controllers: what they are mapped to, and their lights.
+    private(set) lazy var midi = MidiDesk(hands: self)
 
     /// The control waiting for a key, while map mode is on.
     @Published var mapArmed: DubAction? = nil
@@ -1241,6 +1247,7 @@ final class WaveformAppModel: ObservableObject {
     func armForMapping(_ action: DubAction) {
         guard mapMode, action.isRemappable else { return }
         mapArmed = (mapArmed == action) ? nil : action
+        midi.armed()
     }
 
     /// Preferences ▸ Keys arming an action that has no control on the
@@ -1249,12 +1256,14 @@ final class WaveformAppModel: ObservableObject {
     func armFromPreferences(_ action: DubAction) {
         guard action.isRemappable else { return }
         mapArmed = (mapArmed == action) ? nil : action
+        midi.armed()
     }
 
     /// A key arrived while a control was armed: bind it. The chord takes
     /// the key from whatever else held it (`DubKeymapStore.bind`).
     func bindArmedControl(code: UInt16, characters: String?, flags: NSEvent.ModifierFlags) {
-        guard let action = mapArmed else { return }
+        // A knob waits for a knob; a key has nothing to turn it with.
+        guard let action = mapArmed, !action.isKnob else { return }
         let command = flags.contains(.command), shift = flags.contains(.shift)
         let control = flags.contains(.control), option = flags.contains(.option)
         let chord = DubKeyChord(
@@ -2800,6 +2809,7 @@ final class WaveformAppModel: ObservableObject {
         followRig()
         recomputeMaster()
         pollSampler()
+        midi.showLights()
         logSignalDiagnostics()
     }
 
@@ -6067,7 +6077,7 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    private func state(for side: DeckSide) -> DeckState {
+    func state(for side: DeckSide) -> DeckState {
         switch side {
         case .a: return deckA
         case .b: return deckB
@@ -7917,6 +7927,8 @@ struct MainView: View {
             model.applyConfig()
         }
         model.openLibraryIfNeeded()
+        // A test is not to depend on what is plugged into this Mac.
+        if !QuitGuard.underTest { model.midi.start() }
 
         let elapsed = DispatchTime.now().uptimeNanoseconds - bootStart.uptimeNanoseconds
         if elapsed < minimumSplashNs {
@@ -7958,7 +7970,7 @@ struct MainView: View {
 /// always reachable through the captured `$showingPreferences`).
 ///
 /// **Closure props**: callbacks are wired in `Coordinator.install`
-/// (`onSpace`, `onCmdComma`, `onTapTempo`, `onHotCue`). Each closure spawns
+/// (`onCmdComma`, `onAction`, `onSirenKey`). The first two spawn
 /// `Task { @MainActor in … }` because the NSEvent monitor's
 /// handler block has no implicit actor isolation.
 ///
@@ -7983,71 +7995,15 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
         context.coordinator.install(
-            onSpace: {
-                Task { @MainActor in
-                    // In rip review the side is the only thing on a
-                    // deck and there is no browser selection to load:
-                    // Space is play / pause, which is what the hands
-                    // reach for while placing splits (2026-09-23).
-                    if model.ripPhase == .review {
-                        model.ripTogglePlay()
-                    } else {
-                        await model.loadBrowserSelectionIntoTargetDeck()
-                    }
-                }
-                return true
-            },
             onCmdComma: {
                 Task { @MainActor in
                     showingPreferences.toggle()
                 }
-                return true
             },
-            onLoadInto: { side in
+            onAction: { action, shift, option in
                 Task { @MainActor in
-                    // A rip's review owns deck A and has no selection to
-                    // load — as for Space, but these keys have no
-                    // play/pause meaning there, so they do nothing.
-                    guard model.ripPhase == .none else { return }
-                    await model.loadBrowserSelectionIntoTargetDeck(side: side)
+                    model.perform(action, shift: shift, option: option)
                 }
-                return true
-            },
-            onLoopKey: { action in
-                Task { @MainActor in
-                    switch action {
-                    case .loopToggle(let side): model.toggleLoop(side)
-                    case .loopSize(let side, let index): model.loopSizeFromKey(side, index: index)
-                    case .loopScale(let side, let double): model.scaleLoop(side, double: double)
-                    default: break
-                    }
-                }
-                return true
-            },
-            onFocusSearch: {
-                Task { @MainActor in
-                    model.libraryModel.searchFocusRequest &+= 1
-                }
-                return true
-            },
-            onBrowse: { next, extend in
-                Task { @MainActor in
-                    model.libraryModel.browseRequest = LibraryBrowseRequest(
-                        next: next, extend: extend, token: UUID())
-                }
-                return true
-            },
-            onHotCue: { side, index, clear in
-                Task { @MainActor in
-                    model.handleHotCue(side ?? model.focusedDeckForGridNudge, index: index, clear: clear)
-                }
-                return true
-            },
-            onSidebar: { step in
-                Task { @MainActor in
-                    model.libraryModel.sidebarRequest = LibrarySidebarRequest(step: step, token: UUID())
-                }
-                return true
             },
             onSirenKey: { index, down in
                 // In the event itself, not a task: a let-go must never
@@ -8057,58 +8013,6 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 }
             },
             onLostKeyboard: { MainActor.assumeIsolated { model.letGoAllSirens() } },
-            onInstantDouble: { toDeckB in
-                Task { @MainActor in
-                    model.instantDouble(toDeckB: toDeckB)
-                }
-                return true
-            },
-            onSampler: { slot in
-                Task { @MainActor in
-                    model.triggerSampler(slot)
-                }
-                return true
-            },
-            onQuickScratch: { side, pad in
-                Task { @MainActor in
-                    model.toggleQuickScratch(side, pad: pad)
-                }
-                return true
-            },
-            onRig: { action in
-                Task { @MainActor in
-                    model.rigKey(action)
-                }
-                return true
-            },
-            onEchoOut: { side in
-                Task { @MainActor in
-                    model.toggleEchoOut(side)
-                }
-                return true
-            },
-            onEchoHold: { side in
-                Task { @MainActor in
-                    model.toggleEchoHold(side)
-                }
-                return true
-            },
-            onKeyLock: { side in
-                Task { @MainActor in
-                    model.toggleKeyLock(side: side)
-                }
-                return true
-            },
-            onTapTempo: { side, halve, double in
-                Task { @MainActor in
-                    if halve || double {
-                        model.scaleBpmFromKey(side, multiplier: halve ? 0.5 : 2.0)
-                    } else {
-                        model.tapBpm(side)
-                    }
-                }
-                return true
-            },
             // Map mode: while a control is armed, the next key is its
             // binding — Escape backs out, ⌫ unbinds. Checked on the main
             // actor synchronously so the key never also fires the action
@@ -8145,24 +8049,10 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
         private var sirenKeysDown: [UInt16: Int] = [:]
 
         func install(
-            onSpace: @escaping () -> Bool,
-            onCmdComma: @escaping () -> Bool,
-            onLoadInto: @escaping (_ side: DeckSide) -> Bool,
-            onLoopKey: @escaping (_ action: DubAction) -> Bool,
-            onFocusSearch: @escaping () -> Bool,
-            onBrowse: @escaping (_ next: Bool, _ extend: Bool) -> Bool,
-            onHotCue: @escaping (_ side: DeckSide?, _ index: Int, _ clear: Bool) -> Bool,
-            onSidebar: @escaping (_ step: LibrarySidebarStep) -> Bool,
+            onCmdComma: @escaping () -> Void,
+            onAction: @escaping (_ action: DubAction, _ shift: Bool, _ option: Bool) -> Void,
             onSirenKey: @escaping (_ index: Int, _ down: Bool) -> Void,
             onLostKeyboard: @escaping () -> Void,
-            onInstantDouble: @escaping (_ toDeckB: Bool) -> Bool,
-            onSampler: @escaping (_ slot: Int) -> Bool,
-            onQuickScratch: @escaping (_ side: DeckSide, _ pad: Int) -> Bool,
-            onRig: @escaping (_ action: DubAction) -> Bool,
-            onEchoOut: @escaping (_ side: DeckSide) -> Bool,
-            onEchoHold: @escaping (_ side: DeckSide) -> Bool,
-            onKeyLock: @escaping (_ side: DeckSide) -> Bool,
-            onTapTempo: @escaping (_ side: DeckSide, _ halve: Bool, _ double: Bool) -> Bool,
             mapCapture: @escaping (
                 _ code: UInt16, _ characters: String?, _ flags: NSEvent.ModifierFlags
             ) -> Bool
@@ -8191,8 +8081,8 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 let isCmd = event.modifierFlags.contains(.command)
                 let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 if isCmd, event.charactersIgnoringModifiers == "," {
-                    if onCmdComma() { return nil }
-                    return event
+                    onCmdComma()
+                    return nil
                 }
                 // Don't intercept Space while the user is typing
                 // into a TextField (Preferences channel fields,
@@ -8211,9 +8101,9 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                            command: isCmd,
                            shift: flags.contains(.shift),
                            control: flags.contains(.control),
-                           option: flags.contains(.option)),
-                       onBrowse(next, flags.contains(.shift))
+                           option: flags.contains(.option))
                     {
+                        onAction(.browse(next: next), flags.contains(.shift), false)
                         return nil
                     }
                     return event
@@ -8245,52 +8135,19 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 let argOption = flags.contains(.option) && !binding.requiresOption
 
                 switch action {
-                case .loadInto(let side):
-                    if onLoadInto(side) { return nil }
-                case .loopToggle, .loopSize, .loopScale:
-                    if onLoopKey(action) { return nil }
-                case .focusSearch:
-                    if onFocusSearch() { return nil }
-                case .browse(let next):
-                    if onBrowse(next, argShift) { return nil }
-                case .hotCue(let index):
-                    if onHotCue(nil, index, argShift) { return nil }
-                case .deckCue(let side, let index):
-                    if onHotCue(side, index, argShift) { return nil }
-                case .sidebar(let next):
-                    if onSidebar(.move(next: next)) { return nil }
-                case .folder(let open):
-                    if onSidebar(.fold(open: open)) { return nil }
                 case .sirenPreset(let index):
                     if self.sirenKeysDown[event.keyCode] == nil {
                         self.sirenKeysDown[event.keyCode] = index
                         onSirenKey(index, true)
                     }
-                    return nil
-                case .instantDouble(let toDeckB):
-                    if onInstantDouble(toDeckB) { return nil }
-                case .loadSelection:
-                    if onSpace() { return nil }
                 case .openPreferences:
                     // Handled above, before the text-field guard, because
                     // ⌘, must win even while typing.
-                    break
-                case .sampler(let slot):
-                    if onSampler(slot) { return nil }
-                case .quickScratch(let side, let pad):
-                    if onQuickScratch(side, pad) { return nil }
-                case .fxToggle, .fxKick, .fxChange, .fxBin, .fxTopsOut, .fxHead, .fxSource, .fxHold, .fxTap:
-                    if onRig(action) { return nil }
-                case .echoOut(let side):
-                    if onEchoOut(side) { return nil }
-                case .echoHold(let side):
-                    if onEchoHold(side) { return nil }
-                case .keyLock(let side):
-                    if onKeyLock(side) { return nil }
-                case .tapTempo(let side):
-                    if onTapTempo(side, argShift, argOption) { return nil }
+                    return event
+                default:
+                    onAction(action, argShift, argOption)
                 }
-                return event
+                return nil
             }
         }
 

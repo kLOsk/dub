@@ -91,7 +91,8 @@ crates/
                      Chromaprint, MusicBrainz release resolution, Discogs enrichment.
                      The workspace's ONLY network dependency (`ureq`), reachable from one
                      type behind an `Http` trait — a rip never depends on the network.
-  dub-controller/    HID/MIDI abstractions (placeholder; v1.x+).
+  dub-controller/    HID abstractions (placeholder; v1.x+). MIDI is CoreMIDI in
+                     `apple/Dub/Midi/`, beside the key map (PRD §5.6).
   dub-ffi/           UniFFI Swift bindings — `DubEngine`, `DubLibrary` and `DubRipSession`.
                      `FFI_VERSION` is the contract number; bump it and README together (docs-check gates it).
   dub-cli/           `dub` binary — smoke / play / capture / levels /

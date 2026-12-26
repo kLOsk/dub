@@ -78,7 +78,7 @@ buffers, never callbacks across thread boundaries.
           │   dub-spectral    (shared STFT + log-bands, feeds bpm + peaks)       │
           │   dub-encode      (M26 — FLAC encode + Vorbis-comment tagging)       │
           │   dub-rip         (M26 — capture worker, gap detect, trim, commit)   │
-          │   dub-controller  (HID/MIDI abstractions for v1.x+)                 │
+          │   dub-controller  (HID abstractions for v1.x+)                      │
           └─────────────────────────────────────────────────────────────────────┘
 ```
 

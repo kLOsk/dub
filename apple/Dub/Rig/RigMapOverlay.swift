@@ -2,8 +2,9 @@
 //  RigMapOverlay.swift
 //  Dub
 //
-//  Map mode over the DUB FX table: a ring and a cap on everything a key
-//  can play. Nothing is there when map mode is off.
+//  Map mode over the DUB FX table: a ring and a cap on everything a key can
+//  play, and with a MIDI controller plugged in on every knob. Nothing is
+//  there when map mode is off.
 //
 
 import SwiftUI
@@ -19,10 +20,10 @@ struct RigMapOverlay: View {
     }
 
     var body: some View {
-        if mapping != nil {
+        if let mapping {
             GeometryReader { geo in
                 let fit = RigTableView.fit(art.size, in: geo.size)
-                ForEach(places) { place in
+                ForEach(places.filter { $0.action.canBeMapped(hasMidi: mapping.hasMidi) }) { place in
                     Color.black.opacity(0.25)
                         .frame(width: place.rect.width * fit.scale, height: place.rect.height * fit.scale)
                         .mappable(place.action)
@@ -41,8 +42,9 @@ struct RigMapOverlay: View {
         }
     }
 
-    /// Every button with a key of its own, and Bass Bin's knob in two
-    /// halves: a click down and a click up.
+    /// Every button with a key of its own, every knob, and Bass Bin's in two
+    /// halves: a click down and a click up. A MIDI knob on either half takes
+    /// the whole of it.
     private var places: [Place] {
         var all: [Place] = []
         for (key, _, spot) in art.keys {
@@ -56,6 +58,15 @@ struct RigMapOverlay: View {
                 rect: CGRect(
                     x: spot.at.x - half.width, y: spot.at.y - half.height - above,
                     width: half.width * 2, height: half.height * 2 + above)))
+        }
+        for knob in RigKnob.allCases where knob != .binStep {
+            guard let spot = art.knobs[knob] else { continue }
+            let half = CGSize(width: max(spot.half.width * 0.8, 13), height: max(spot.half.height * 0.8, 11))
+            all.append(Place(
+                action: .knob(knob),
+                rect: CGRect(
+                    x: spot.at.x - half.width, y: spot.at.y - half.height,
+                    width: half.width * 2, height: half.height * 2)))
         }
         if let bin = art.knobs[.binStep] {
             let r = bin.half.width * 0.8

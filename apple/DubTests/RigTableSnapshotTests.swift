@@ -115,6 +115,7 @@ final class RigTableSnapshotTests: XCTestCase {
             model.rig.enter(on: side)
             model.rig.toggle(.roundTrip)
             model.mapMode = mapping
+            if mapping { model.midi.plugged(["Pad"]) }
             let host = NSHostingView(rootView: PerformanceView(model: model, openPreferences: {}, openAbout: {}))
             let window = NSWindow(
                 contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],

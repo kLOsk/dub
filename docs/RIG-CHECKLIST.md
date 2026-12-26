@@ -331,6 +331,24 @@ record swap, clicks and bounds on every build; the ear still judges the sound.
 - [ ] `robot` Deck B back to INT / TC / THRU, also with a loop held → deck A is
       never left silent.
 
+- [ ] `hands` A MIDI controller, plugged in while Dub runs. MAP on, click LOOP,
+      press a pad; click a DUB FX knob, turn a knob → both caps show it, and the
+      word on the pad is the right one: GATE if it lets go, LATCH if it stays in.
+      MAP off → the pad loops and is lit while it does, the knob moves the
+      table's without a jump.
+- [ ] `hands` The first X1 and the F1 as they come (no MIDI mode, Traktor
+      closed) → both named in Preferences ▸ Keys. Every control prints its own
+      name when mapped. A mapped button glows, is bright while on, and goes back
+      when the loop is stopped with a key. F1: the pad that lights is the one
+      pressed, a cue's pad has the cue's colour. A knob left alone moves nothing.
+      Unplug and plug back → plays and lights again.
+- [ ] `hands` The X1 and the F1 with nothing mapped → they play by the tables in
+      the manual (Map mode). Empty sample pads are dark, and so is DUB FX while no
+      deck is one. SHIFT with a cue clears it. The F1's digits: the tempo in the
+      header, `74.` for 174, the last minute counted down, a turned knob's place.
+- [ ] `hands` Hold a siren on a pad and pull the controller's cable → the siren
+      stops. Plug it back → it plays, and its lights are back.
+
 ## 7. Vinyl rip
 
 The loop plays a recorded side (`testdata/rip-baselines/`), whose track

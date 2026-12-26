@@ -147,7 +147,8 @@ vinyl on each turntable, and a mixer with line inputs.
 | **Traktor MK1** | Control vinyl | Tested on recordings, not yet played in the app |
 | **Traktor MK2** | Control vinyl, speed only | Not yet confirmed on a real pressing |
 | **MWM Phase Essential** | Wireless, through its RCA outputs | Beta, measured on the rig, not yet played in the app |
-| **MIDI and HID controllers** | | Planned after 1.0 |
+| **MIDI controllers** | Buttons and knobs, mapped in map mode | Built, not yet tried with a real controller |
+| **HID controllers** | | Planned after 1.0 |
 
 Other class-compliant interfaces should work: pick each deck's channels in
 **Preferences ▸ Audio** ([how to set one up](https://dub-3ccc829c.mintlify.site/hardware#setting-up-your-interface)).

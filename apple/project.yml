@@ -141,6 +141,9 @@ targets:
       - sdk: AudioToolbox.framework
       - sdk: AudioUnit.framework
       - sdk: CoreFoundation.framework
+      - sdk: CoreMIDI.framework
+      - sdk: IOKit.framework
+      - sdk: IOUSBHost.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
     settings:

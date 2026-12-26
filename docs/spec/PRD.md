@@ -647,9 +647,18 @@ User can rebind any action. Key binding profiles saved per-user.
 
 ### 5.6 HID / MIDI controllers
 
-**Out of scope for v1.** Scratch DJs use external mixers, not controllers. The codebase will include the abstraction (`crates/dub-controller/`) so this is additive in v1.x without rework.
+**MIDI is in, by map mode only (Daniel, 2026-12-26).** Turn MAP on, click a control, press a button or turn a knob on the controller. There are no settings and no profiles to pick: the DJ maps the few things they want beside the decks. Any mappable action takes a MIDI button next to its key; the DUB FX table's knobs and the siren's DUB take a MIDI knob, which is what makes that table playable live (§6.3). An endless knob on a pair (next / previous track or playlist, ÷2 / ×2) plays both ways.
 
-When controllers do land (v1.x / v2), they map to the **same** external-mixer mental model: a controller represents a turntable + its mixer channel. The controller's mixer section (faders, EQ) controls the user's *external* mixer if there is one, or — only if the user explicitly enables it — a software mixer. Software mixer is **not** a v1/v2 commitment; it's a v3 question.
+- **Gate or latch is Dub's job to find out.** A button that says "off" when it is let go acts on the press alone; one that stays in says "off" with its next press, so both count. Dub hears which it is while mapping and prints GATE or LATCH; a click on the word changes it. What is held (the siren) sounds while a gate is down, and from one press of a latch to the next.
+- **A knob never jumps.** Where the controller's knob and Dub's stand apart, turning moves Dub's from where it is, and the two meet at the end stop at the latest.
+- **Lights.** Each mapped button is sent its own message back when its state changes (loop on, cue set, key lock on, box in), which most controllers light up by; in MAP mode everything mapped is lit. On and off only: colours are numbered differently by every maker.
+- **What stays out:** pitch, EQ, gain and crossfader have no target to map to (§1), and there is no jog wheel.
+- **Two controllers without MIDI: the first Traktor Kontrol X1 and the F1 (Daniel, 2026-12-26; they own both).** Read straight off USB, with none of Native Instruments' software, whose driver for that X1 ended with Catalina. They come into map mode as any controller does, only that nothing is guessed: Dub knows a button from a knob, prints the control's own name on the cap, lets a mapped button glow while it is off, and gives the F1's pads the colour of what they play. Both start with a map, as the keyboard does: the X1 is the decks (left half A, right half B), the F1 everything that is not a record, and both work DUB FX. The DJ's own goes over it, control by control. The F1's two digits show the tempo of the deck that is playing, its last minute counted down, or the knob in hand. Other HID controllers stay out of scope for v1.
+- CoreMIDI in the Swift shell (`apple/Dub/Midi/`), beside the key map it belongs to; no new dependency. The X1 and F1 are `Kontrol*.swift` there (IOKit HID, IOUSBHost). `crates/dub-controller/` stays the placeholder for whole DJ controllers.
+
+When whole DJ controllers land (v1.x / v2), they map to the **same** external-mixer mental model: a controller represents a turntable + its mixer channel. The controller's mixer section (faders, EQ) controls the user's *external* mixer if there is one, or — only if the user explicitly enables it — a software mixer. Software mixer is **not** a v1/v2 commitment; it's a v3 question.
+
+**One exception, decided and not built: the DDJ-FLX2 as a stand-in for the rig (Daniel, 2026-12-26).** They own one and want to play Dub on it for fun, without turntables. The controller replaces the turntables *and* the mixer; the app looks the same as ever. So: volume, EQ, filter, crossfader and headphone cue are worked out in Dub, and only while such a controller is plugged in; nothing of that mixer is drawn, and none of it can be clicked (§1 stands); no sync, the BEAT SYNC button gets another job; the jog wheels scratch and nudge. It is for practice, not a turn towards controller DJs (§2.1). It comes after the next release, and starts with a drawing of what each control does.
 
 ### 5.7 Debug internal mixer
 
@@ -828,7 +837,7 @@ Hot cues persist per track (`track_cues`, `source='user'`; see [`LIBRARY-SCHEMA.
 - **What goes in.** RECORD is the other deck, inside Dub, whatever it plays, a real record on THRU included. SEND is the rig's own input for a desk that has a send. MIC is the same input with a microphone in it, heard as it is too.
 - **The echo keeps the record's time**, at the platter's real speed; TAP sets it by hand where the record has no tempo. AGAIN has an edge on the dial: under it every echo dies, past it the tape howls until it is turned back.
 - **CHANGE, the record swap.** One press waits for the next beat, holds the last one in the echo and mutes the record. The next one is cued in the headphones on the mixer, as at any other time, and maybe swapped for another (Daniel, 2026-12-25): so the DJ pulls the record's fader down, and its channel opens again once the old record is off (its level gone for a second, or another track loaded). Nothing cued reaches the echo or the springs. A second press lets the echo die away under the new tune, feeds the springs again and leaves the echo switched off. Leaving DUB FX always brings the record back.
-- **By mouse for now.** Knobs are mouse-only until a MIDI controller can be learned on the table, which is what the feature needs to be played live (§1). Switches and buttons take keys in MAP mode.
+- **Played from a controller.** Every knob takes a MIDI knob and every switch and button a key or a MIDI button, in MAP mode (§5.6, 2026-12-26). The mouse works too.
 
 ### 6.4 Sampler / Quick Scratch (see §7 for detail)
 
@@ -852,7 +861,7 @@ See §8 for detail.
 - Apple Developer ID / notarization / auto-update → **v1.1**
 - Stems / AI separation → **never**
 - Video / OBS → **never**
-- Software mixer / internal mixing mode (user-facing) → **never in v1/v2** (philosophy: external mixer is the product). v3 may reconsider for controller-only users.
+- Software mixer / internal mixing mode (user-facing) → **never in v1/v2** (philosophy: external mixer is the product). v3 may reconsider for controller-only users. The one exception is the unseen one behind a DDJ-FLX2 (§5.6).
 - Mouse-driven **performance gestures** (pitch, scratch, crossfade, EQ, gain, cue) → **never** — per §1. Mouse-driven *transport* (panic-play, casual play, position navigation) → **explicitly in v1** (M10.6) and not in conflict with the philosophy.
 - Cloud sync → **v3+**
 
@@ -1572,7 +1581,7 @@ kept for years and was wrong in both places by the time anyone checked.
 | `serde` + `quick-xml` | NML / iTunes XML / rekordbox XML | MIT | |
 | `id3` + `metaflac` | Tag reading + Serato GEOB | MIT/MPL | |
 | `hidapi-rs` | HID (placeholder, v1.x+) | BSD | |
-| `midir` | MIDI (placeholder) | MIT | |
+| CoreMIDI (macOS) | MIDI controllers, in the Swift shell; `midir` was the placeholder until 2026-12-26 | system | |
 
 **Testing-only dependencies** (per §2.2):
 
@@ -1688,7 +1697,7 @@ remaining work only._
 | **M11f** | **Export: rekordbox XML + M3U / M3U8** — ✅ **shipped** | Export a Dub crate and round-trip it through a fresh import with canonical identity, cues, loops, and grids intact. | 3 days |
 | **M12-lexicon** | **Lexicon path documented** — ✅ **shipped** | No code: `LIBRARY-FORMATS.md` documents the Lexicon → rekordbox.xml → Dub path (Lexicon exports; we read the export). | 0.5 day |
 | **M17** | **Sampler + Quick Scratch + Instant Doubles** — ✅ **shipped** | All three trigger systems work per §7. `⌘←→` is fixed until M18's remapping pass; the sampler and Quick Scratch have no keys until map mode. The sampler is the Prep shelf firing, eight slots, auto-gained, on the master deck (§7.1); Quick Scratch is a tag on a tile and a per-deck row of pads, with the tune parked and returned — in time or to the frame (§7.2). | 4–6 days |
-| **M18** | **Polish + Alpha** | Calibration UX, preferences, ~~key remapping~~ (the keyboard lane of map mode ✅ shipped 2026-09-15 — MAP on the status strip, click a control, press the key; MIDI lane later), dark-mode polish, and manual rig checklist are ready for 3–5 trusted DJs. Includes the deferred M16 fine-tuning: siren sound polish (GS1 shots / DS01E tones / SN76477 bank) and the siren Expert panel's home on the box (`UI-BACKLOG.md` §5 F-36 / F-37). | 2–3 weeks |
+| **M18** | **Polish + Alpha** | Calibration UX, preferences, ~~key remapping~~ (the keyboard lane of map mode ✅ shipped 2026-09-15 — MAP on the status strip, click a control, press the key; the MIDI lane ✅ built 2026-12-26, §5.6), dark-mode polish, and manual rig checklist are ready for 3–5 trusted DJs. Includes the deferred M16 fine-tuning: siren sound polish (GS1 shots / DS01E tones / SN76477 bank) and the siren Expert panel's home on the box (`UI-BACKLOG.md` §5 F-36 / F-37). | 2–3 weeks |
 | **M19** | **Beta** | Public opt-in beta on GitHub Releases; feature-frozen for v1.0 with hotfix discipline active. | 2–4 weeks, gated by gig time |
 | **M20** | **v1.0 Stable Release** | §2.2.6 SLOs met, DMG published, README/docs/demo ready. | 3–5 days once SLOs pass |
 

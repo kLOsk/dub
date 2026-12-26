@@ -150,6 +150,7 @@ struct SirenRackGroup: View {
                 : "DUB — DRY: the siren with no echo. Turn it up to take it deeper and slower "
                     + "and bring in its echo. Double-click for DRY.")
             .frame(width: DubLayout.sirenKnobCellWidth)
+            .mappable(.knob(.sirenDub))
     }
 }
 

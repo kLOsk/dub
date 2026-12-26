@@ -633,6 +633,16 @@
   `startOnDeviceQueue`, never on the main thread — the rip's REC did, for
   232 ms in `AudioDeviceStart`.
 
+## USB controllers
+
+- **`IOUSBHost` does not keep a request's buffer alive.** `enqueueIORequest`
+  takes an `NSMutableData` and lets macOS write into it later; one made for a
+  single request is freed first, and the write lands in somebody else's memory.
+  The crash then shows up anywhere (here in an array being released), and only
+  in every other run. Buffers belong to the link, not to the request. Found by
+  running the real X1 with lights changing on every report (2026-12-26): no
+  made-up report could have shown it.
+
 ## Library / SwiftUI
 
 - **A text field taking focus can cost the whole window: password AutoFill
@@ -1338,7 +1348,8 @@
   sub-spec stays in `docs/investigations/` as history.
 
 - **No software mixer / EQ / crossfader, ever** (v1 & v2). The hardware mixer is
-  the product; Dub routes per-deck audio + FX only.
+  the product; Dub routes per-deck audio + FX only. Signed-off exception,
+  not built yet: an unseen one while a DDJ-FLX2 is plugged in (PRD §5.6).
 - **No device / channel picker.** Audio mode is hardware-derived (interface →
   Performance, none → Track Preparation; hot-plug switches live). The dev-only
   overrides are `#if DEBUG`. Surfaces that explain audio should *show* the

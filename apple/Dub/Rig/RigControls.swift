@@ -11,7 +11,8 @@ import DubCore
 import Foundation
 
 /// A knob on the table. The raw value is its name in the artwork's
-/// manifest (`tools/rig-art/scene.js`).
+/// manifest (`tools/rig-art/scene.js`), and in a saved MIDI map: never
+/// rename one.
 enum RigKnob: String, CaseIterable {
     case binStep
     case seaSpeed, seaDepth, seaAgain, seaMix

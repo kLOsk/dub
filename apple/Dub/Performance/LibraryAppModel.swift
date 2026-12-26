@@ -109,10 +109,12 @@ struct LibraryRevealRequest: Equatable {
 
 /// A mapped next / previous track key: move the browser selection one
 /// row, or with Shift held grow or shrink it by one row, as a
-/// Shift-click would. The token makes two presses in a row two changes.
+/// Shift-click would. An endless knob can go several rows at once. The
+/// token makes two presses in a row two changes.
 struct LibraryBrowseRequest: Equatable {
     let next: Bool
     var extend = false
+    var steps = 1
     let token: UUID
 }
 
@@ -339,6 +341,7 @@ enum LibrarySidebarStep: Equatable {
 /// presses in a row two changes.
 struct LibrarySidebarRequest: Equatable {
     let step: LibrarySidebarStep
+    var steps = 1
     let token: UUID
 }
 

@@ -75,7 +75,7 @@ enum PreferencesTab: String, CaseIterable, Identifiable {
         case .fx: return "The dub instruments on the surface."
         case .library: return "The DJ apps whose libraries Dub reads into your one collection."
         case .vinyl: return "Recording records into the library, and naming what you ripped."
-        case .keys: return "What the keyboard fires. Mapped on the live surface, listed here."
+        case .keys: return "What the keyboard and a MIDI controller fire. Mapped on the live surface, listed here."
         case .beta: return "Finished and measured, but not yet played on many rigs. Each switch says how to set it up."
         case .alpha: return "Features that work but aren't finished. They will change; leave them off at a gig."
         }
@@ -88,6 +88,8 @@ struct PreferencesSheet: View {
     /// The key map, for the Keys tab's list — observed so a rebind on
     /// the surface behind the sheet shows up here.
     @ObservedObject private var keymap = DubKeymapStore.shared
+    /// For the Keys tab: which MIDI controllers are plugged in.
+    @ObservedObject private var midi: MidiDesk
     /// For the Matching window, which lives on the library model.
     @ObservedObject private var libraryModel: LibraryAppModel
     @Environment(\.dismiss) private var dismiss
@@ -99,6 +101,7 @@ struct PreferencesSheet: View {
     init(model: WaveformAppModel) {
         self.model = model
         self._libraryModel = ObservedObject(wrappedValue: model.libraryModel)
+        self._midi = ObservedObject(wrappedValue: model.midi)
     }
 
     private static let sidebarWidth: CGFloat = 148
@@ -755,15 +758,21 @@ struct PreferencesSheet: View {
     /// Below that, every other bound action with its cap, and the reset.
     private var keysTab: some View {
         let buttonless = Set(DubKeymap.buttonless)
-        let bound = keymap.resolved.filter {
-            $0.action.isRemappable && !buttonless.contains($0.action)
+        let keyed = keymap.resolved.map(\.action).filter {
+            $0.isRemappable && !buttonless.contains($0)
+        }
+        let bound = keyed + keymap.midiActions.filter {
+            !buttonless.contains($0) && !keyed.contains($0)
         }
         return VStack(alignment: .leading, spacing: DubSpacing.xl) {
             group("How to map") {
                 note("Turn MAP on in the top bar. Every bindable control shows its cap; click one and press the key you want on it — the same key on another control moves it. Escape backs out, ⌫ leaves a control unbound. Dub starts with a full map — the left hand plays deck A, the right hand deck B — and every key in it moves the same way.")
             }
+            group("MIDI controller") {
+                note(midiNote)
+            }
             group("Actions with no button") {
-                note("These have nothing on the surface to click, so map them here: click a cap, then press the key.")
+                note("These have nothing on the surface to click, so map them here: click a cap, then press the key or the MIDI button. An endless knob plays both of a pair, such as next and previous track.")
                     .padding(.bottom, DubSpacing.xs)
                 ForEach(Array(DubKeymap.buttonless.enumerated()), id: \.offset) { index, action in
                     buttonlessRow(action, last: index == DubKeymap.buttonless.count - 1)
@@ -779,14 +788,17 @@ struct PreferencesSheet: View {
                         .foregroundStyle(DubColor.textPlaceholder)
                         .padding(.vertical, DubSpacing.sm)
                 } else {
-                    ForEach(Array(bound.enumerated()), id: \.offset) { index, binding in
+                    ForEach(Array(bound.enumerated()), id: \.offset) { index, action in
                         VStack(alignment: .leading, spacing: 0) {
                             HStack(spacing: DubSpacing.md) {
-                                Text(displayName(binding.action))
+                                Text(displayName(action))
                                     .font(DubFont.body)
                                     .foregroundStyle(DubColor.textPrimary)
                                 Spacer(minLength: DubSpacing.md)
-                                DubKeycap(key: binding.legend, size: .list)
+                                midiCap(action)
+                                if let legend = DubKeymap.legend(for: action) {
+                                    DubKeycap(key: legend, size: .list)
+                                }
                             }
                             .padding(.vertical, DubSpacing.xs)
                             if index < bound.count - 1 { Divider() }
@@ -808,11 +820,25 @@ struct PreferencesSheet: View {
                         ) {
                             Button("Reset", role: .destructive) { keymap.reset() }
                         } message: {
-                            Text("Every key goes back to Dub's own map; what you mapped yourself is forgotten.")
+                            Text("Every key goes back to Dub's own map; what you mapped yourself is forgotten, MIDI too.")
                         }
                 }
                 .padding(.top, DubSpacing.sm)
             }
+        }
+    }
+
+    /// Who is plugged in, and what that is good for.
+    private var midiNote: String {
+        let how = "Map its buttons and knobs the way you map keys: MAP, click a control, press the button or turn the knob. A button's light shows what it does, if the controller lets Dub light it. Dub hears by itself whether a button lets go (GATE) or stays in (LATCH); if it got one wrong, click the word. A Traktor Kontrol X1 (the first one) or F1 comes with a map; yours goes over it."
+        guard !midi.devices.isEmpty else { return "None connected. " + how }
+        return "Connected: \(midi.devices.joined(separator: ", ")). " + how
+    }
+
+    @ViewBuilder
+    private func midiCap(_ action: DubAction) -> some View {
+        ForEach(keymap.midis(for: action), id: \.self) { binding in
+            MidiCap(binding: binding, size: .list, onFlip: { midi.flip(action) })
         }
     }
 
@@ -835,18 +861,12 @@ struct PreferencesSheet: View {
                     }
                 }
                 Spacer(minLength: DubSpacing.md)
+                if !armed { midiCap(action) }
                 Button {
                     model.armFromPreferences(action)
                 } label: {
                     if armed {
-                        Text("PRESS A KEY")
-                            .font(.system(size: 9, weight: .bold))
-                            .tracking(0.6)
-                            .foregroundStyle(DubColor.surface0)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
-                            .background(DubColor.controlAccent)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        DubMapAsk(text: action.mapAsk(hasMidi: !midi.devices.isEmpty).cap, size: .list)
                     } else if let legend {
                         DubKeycap(key: legend, size: .list)
                     } else {
@@ -864,8 +884,8 @@ struct PreferencesSheet: View {
                 }
                 .buttonStyle(.plain)
                 .help(armed
-                      ? "Press the key — Escape cancels, ⌫ unbinds"
-                      : "Click, then press the key for this action")
+                      ? action.mapAsk(hasMidi: !midi.devices.isEmpty).help
+                      : "Click, then press the key for this action, or a button on a MIDI controller")
             }
             .padding(.vertical, DubSpacing.xs)
             if !last { Divider() }
@@ -938,6 +958,8 @@ struct PreferencesSheet: View {
         case .fxTap: return "DUB FX · Tap the tempo"
         case .keyLock(let side): return "Key lock \(side.label)"
         case .tapTempo(let side): return "Tap the BPM \(side.label) · ⇧ ½ · ⌥ 2×"
+        case .knob(.sirenDub): return "Siren · DUB"
+        case .knob(let knob): return "DUB FX · \(knob.label)"
         }
     }
 

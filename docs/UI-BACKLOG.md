@@ -547,9 +547,10 @@ Open:
 
 * **By ear on the rig.** `docs/RIG-CHECKLIST.md` §6. Nothing here has been
   heard on a system yet.
-* **A MIDI controller on the table.** Every knob is mouse-only until then;
-  switches, buttons and the Bass Bin's clicks take keys in MAP mode and have no
-  default keys. MIDI learn belongs in MAP mode too.
+* **A MIDI controller on the table: built 2026-12-26 (PRD §5.6), no real
+  controller has been on it yet.** Every knob maps in MAP mode, beside the
+  switches and buttons. Pads with colours light up in whatever colour their
+  maker gives full velocity; choosing one would be the next step.
 * **How long one beat can carry the room.** Daniel cues the next record in the
   headphones, and maybe a third one (2026-12-25), so CHANGE may hold for a
   minute or more. It holds one beat; a bar may be better. By ear.

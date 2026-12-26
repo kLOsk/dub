@@ -19,12 +19,17 @@
 //  same) and it is what keeps the dispatcher's first-match order from ever
 //  mattering.
 //
-//  ## Only the keyboard lane dispatches
+//  ## MIDI beside the keys
 //
-//  A binding carries a transport so the MIDI and HID lanes slot in
-//  without a migration; the overrides are keyed by action and hold a
-//  key chord today. When the MIDI lane lands it is a second value on the
-//  same override, not a second store.
+//  An action can have a key and a control on a MIDI controller. The two are
+//  kept apart, `dub.keymap.v1` and `dub.midimap.v1`: a key override with no
+//  key in it means "the DJ took the key away", which mapping a pad does not.
+//  The same rule holds in both: one control, one action.
+//
+//  A controller Dub knows (`KontrolMap`) starts with a map as the keyboard
+//  does, from when it is plugged in. That map is by control, not by action:
+//  two controllers may play the same thing. What the DJ maps goes over it,
+//  and `MidiMap.off` holds what is no longer Dub's to give.
 //
 
 import Foundation
@@ -43,7 +48,18 @@ final class DubKeymapStore: ObservableObject {
         var chord: DubKeyChord?
     }
 
+    /// What the DJ did with the controls on controllers.
+    struct MidiMap: Equatable {
+        /// Mapped, by action.
+        var own: [String: MidiBinding] = [:]
+        /// Controls that no longer play what Dub gave them.
+        var off: Set<MidiControl> = []
+        var isEmpty: Bool { own.isEmpty && off.isEmpty }
+    }
+
     private static let key = "dub.keymap.v1"
+    private static let midiKey = "dub.midimap.v1"
+    private static let midiOffKey = "dub.midimap.off.v1"
 
     /// Bumped on every change so views holding legends re-read them.
     @Published private(set) var revision: Int = 0
@@ -54,6 +70,28 @@ final class DubKeymapStore: ObservableObject {
             revision &+= 1
         }
     }
+
+    private(set) var midi = MidiMap() {
+        didSet {
+            readMidi()
+            revision &+= 1
+        }
+    }
+    /// The controllers plugged in: those Dub knows bring a map along.
+    var controllers: [String] = [] {
+        didSet {
+            guard controllers != oldValue else { return }
+            readMidi()
+            revision &+= 1
+        }
+    }
+    /// The one touched last. Where two play the same thing, its name is the
+    /// one to print.
+    var inHand: String? {
+        didSet { if inHand != oldValue { revision &+= 1 } }
+    }
+    /// What every control plays, Dub's map and the DJ's over it.
+    private(set) var midiMap: [MidiControl: MidiTarget] = [:]
 
     /// The resolved table — defaults with overrides applied.
     private(set) var resolved: [DubBinding] = []
@@ -68,7 +106,113 @@ final class DubKeymapStore: ObservableObject {
         {
             overrides = stored
         }
+        if let data = defaults.data(forKey: Self.midiKey),
+           let stored = try? JSONDecoder().decode([String: MidiBinding].self, from: data)
+        {
+            midi.own = stored
+        }
+        if let data = defaults.data(forKey: Self.midiOffKey),
+           let stored = try? JSONDecoder().decode(Set<MidiControl>.self, from: data)
+        {
+            midi.off = stored
+        }
         rebuild()
+        readMidi()
+    }
+
+    // MARK: - MIDI
+
+    /// What plays `action` on a controller, the one to print first.
+    func midi(for action: DubAction) -> MidiBinding? { midis(for: action).first }
+
+    /// All that plays `action`. An endless knob plays both of a pair, and
+    /// Bass Bin's knob both of its clicks.
+    func midis(for action: DubAction) -> [MidiBinding] {
+        midiMap.filter { Self.plays($0.value, action) }
+            .map { MidiBinding(control: $0.key, style: $0.value.style) }
+            .sorted { rank($0, for: action).lexicographicallyPrecedes(rank($1, for: action)) }
+    }
+
+    private static func plays(_ target: MidiTarget, _ action: DubAction) -> Bool {
+        if target.action == action { return true }
+        if let pair = action.turnPair, target.action == pair.right { return !target.style.isButton }
+        if case .fxBin = action { return target.action == .knob(.binStep) }
+        return false
+    }
+
+    /// Lowest first: its own button before the knob of a pair, the
+    /// controller in hand, what the DJ mapped, and then the left one.
+    private func rank(_ binding: MidiBinding, for action: DubAction) -> [Int] {
+        [
+            midiMap[binding.control]?.action == action ? 0 : 1,
+            binding.control.device == inHand ? 0 : 1,
+            midi.own.values.contains(binding) ? 0 : 1,
+            Int(binding.control.number),
+        ]
+    }
+
+    /// Everything a controller plays.
+    var midiActions: [DubAction] {
+        Set(midiMap.values.map(\.action)).sorted { $0.id < $1.id }
+    }
+
+    /// Bind `action` to a control on a controller, taking it away from
+    /// whatever it played before.
+    func bind(_ action: DubAction, to binding: MidiBinding) {
+        guard action.isRemappable else { return }
+        var next = midi
+        next.own = next.own.filter { $0.value.control != binding.control }
+        if KontrolMap.given[binding.control] == MidiTarget(action: action, style: binding.style) {
+            next.own[action.id] = nil
+            next.off.remove(binding.control)
+        } else {
+            next.own[action.id] = binding
+            // It moved here: on this controller it is nowhere else any more.
+            for (control, target) in KontrolMap.given
+            where control == binding.control
+                || control.device == binding.control.device && target.action == action
+            {
+                next.off.insert(control)
+            }
+        }
+        midi = next
+        persistMidi()
+    }
+
+    /// The same control, taken for another kind.
+    func restyle(_ control: MidiControl, _ style: MidiStyle) {
+        guard let id = midi.own.first(where: { $0.value.control == control })?.key else { return }
+        midi.own[id]?.style = style
+        persistMidi()
+    }
+
+    /// The map as it was, after a control that was taken for another.
+    func putBackMidi(_ map: MidiMap) {
+        midi = map
+        persistMidi()
+    }
+
+    private func readMidi() {
+        let own = Dictionary(
+            midi.own.sorted(by: { $0.key < $1.key }).compactMap { id, binding in
+                DubAction(id: id).map { (binding.control, MidiTarget(action: $0, style: binding.style)) }
+            }, uniquingKeysWith: { first, _ in first })
+        midiMap = KontrolMap.given
+            .filter { controllers.contains($0.key.device) && !midi.off.contains($0.key) }
+            .merging(own) { _, own in own }
+    }
+
+    private func persistMidi() {
+        persist(midi.own, isEmpty: midi.own.isEmpty, under: Self.midiKey)
+        persist(midi.off, isEmpty: midi.off.isEmpty, under: Self.midiOffKey)
+    }
+
+    private func persist<Value: Encodable>(_ value: Value, isEmpty: Bool, under key: String) {
+        if isEmpty {
+            defaults.removeObject(forKey: key)
+        } else if let data = try? JSONEncoder().encode(value) {
+            defaults.set(data, forKey: key)
+        }
     }
 
     // MARK: - Editing
@@ -76,7 +220,7 @@ final class DubKeymapStore: ObservableObject {
     /// Bind `action` to `chord`, taking the chord away from whatever held
     /// it. `⌘,` cannot be taken and cannot be rebound.
     func bind(_ action: DubAction, to chord: DubKeyChord) {
-        guard action.isRemappable else { return }
+        guard action.isRemappable, !action.isKnob else { return }
         // `⌘,` cannot be taken either.
         guard !resolved.contains(where: { !$0.action.isRemappable && Self.matches($0, chord) }) else { return }
         var next = overrides
@@ -89,9 +233,18 @@ final class DubKeymapStore: ObservableObject {
         persist()
     }
 
-    /// Leave `action` with no key.
+    /// Leave `action` with nothing on it, key or MIDI.
     func clear(_ action: DubAction) {
         guard action.isRemappable else { return }
+        let gone = Set(midis(for: action).map(\.control))
+        if !gone.isEmpty {
+            var next = midi
+            next.own = next.own.filter { !gone.contains($0.value.control) }
+            next.off.formUnion(gone.filter { KontrolMap.given[$0] != nil })
+            midi = next
+            persistMidi()
+        }
+        guard !action.isKnob else { return }
         var next = overrides
         next[action.id] = Override(chord: nil)
         overrides = next
@@ -102,6 +255,8 @@ final class DubKeymapStore: ObservableObject {
     func reset() {
         overrides = [:]
         persist()
+        midi = MidiMap()
+        persistMidi()
     }
 
     /// Whether the DJ changed `action` from its default.
@@ -110,7 +265,7 @@ final class DubKeymapStore: ObservableObject {
     }
 
     /// Whether anything differs from the defaults — what a reset would undo.
-    var hasOverrides: Bool { !overrides.isEmpty }
+    var hasOverrides: Bool { !overrides.isEmpty || !midi.isEmpty }
 
     // MARK: - Resolution
 
@@ -172,11 +327,5 @@ final class DubKeymapStore: ObservableObject {
         sameKey(binding, Self.binding(binding.action, chord))
     }
 
-    private func persist() {
-        if overrides.isEmpty {
-            defaults.removeObject(forKey: Self.key)
-        } else if let data = try? JSONEncoder().encode(overrides) {
-            defaults.set(data, forKey: Self.key)
-        }
-    }
+    private func persist() { persist(overrides, isEmpty: overrides.isEmpty, under: Self.key) }
 }

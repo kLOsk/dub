@@ -5,7 +5,7 @@
 > that grows stops being read, and an unread status page is how
 > `docs/html/` drifted ten milestones before anyone noticed.
 >
-> Last updated: 2026-12-25 (alpha.5 + main). Everything shipped up to alpha.2, and
+> Last updated: 2026-12-26 (alpha.5 + main). Everything shipped up to alpha.2, and
 > the rig rounds before it, moved to `SHIPPED.md` on 2026-11-15.
 
 ## Where the branch is
@@ -1445,7 +1445,10 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
   key. Not confirmed for the 250MK2 itself: lore.kernel.org (403), the
   djm-fix host (gone) and the ALSA pipermail (bot wall) would not load; the
   January 2021 marc.info pages were not read through. Left: ask Pioneer /
-  AlphaTheta for DVS partner access, or leave it.
+  AlphaTheta for DVS partner access, or leave it. *Daniel asked again
+  2026-12-26: same answer. The door to knock on is AlphaTheta's certification
+  program (`pioneerdj.com/en/landing/alphatheta-certified`), which lists
+  Traktor Pro 3's DVS on their mixers.*
   What is known, from the rig and two write-ups by others:
   - *Seen on the rig, 2026-11-28.* Pioneer's macOS driver shows 8 in /
     8 out and Dub lists the mixer (entry in `devices.toml`, unverified).
@@ -1673,9 +1676,6 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
   there; it belongs with the tracker handling beatless stretches, and has
   to be checked against the Traktor-locked corpus because a second choice
   is a second chance to land on a reggae offbeat. STEADY is not affected.
-- **MIDI.** Map mode's keyboard lane shipped; the MIDI lane is the same
-  mechanism pointed at `dub-controller` once that crate is real — the
-  missing half of Expert FX.
 - **DUB FX (parked behind Alpha):** building the rack pane costs ~120 ms;
   if the switch still bites, keep the built rack alive when switching back.
   Next ideas there: a low-pass side on the Big Knob.
@@ -1738,6 +1738,58 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
    playlist gets a new id, which the slots kept no track of; they do now, and so
    does the playlist on screen.) KEY LOCK stays in
    the top row: over the output meters there is no room for it and STEADY.
+
+4. **MIDI in map mode. Built 2026-12-26, no real controller has touched it.**
+   PRD §5.6. Click a control under MAP, press a button or turn a knob; DUB FX
+   knobs and the siren's DUB map too. Dub works out gate or latch from when the
+   "off" comes (1.5 s), endless knobs from their repeated steps, and lights
+   each mapped button by sending its own message back. `apple/Dub/Midi/`:
+   `MidiPort` is CoreMIDI, `MidiDesk` ties it together, the rest is plain logic
+   under `MidiTests`. Keys and MIDI now go through one door,
+   `ActionDispatch.swift`. Tested against a controller made of software: joins,
+   plays, lights up, leaves. Still to find out on a real one: whether its lights
+   answer, and whether a knob's catch-up feels right.
+   *Daniel's are a Traktor Kontrol X1 (which model is open) and an F1.* From NI's
+   Controller Editor 2.8.2 manual, on this Mac: both speak MIDI only after
+   SHIFT+HOTCUE (X1), SHIFT+both load (MK2) or SHIFT+BROWSE (F1), through NI's
+   background helper. The factory button mode is Toggle, whose state also
+   follows what is sent back, so its light needs no setting; Gate needs *LED
+   On: For MIDI In*. Dub was fitted to that the same day: a button that says off
+   twice with no on between is a latch, a latch that lights itself for a
+   one-shot is put out again, browse knobs that count 0–127 walk the list, and
+   "… Input" / "… Output" are one controller. All from the manual, none of it
+   tried on the hardware.
+   *Both read straight off USB, asked by Daniel and built the same day.* `Kontrol.swift` turns their reports into the events MIDI
+   would have sent, `KontrolLayout.swift` says what is where (from
+   `Opa-/x1-mk1-usb2midi`, `cabl`, `openAV-Ctlra` and `node-traktor-f1`, all
+   permissive; never Mixxx), `KontrolHid` is the F1's port and `KontrolUsb` the
+   X1's, which is not HID. *Daniel's X1 on the Mac the same day (Sonoma, Intel):*
+   it comes up with no configuration set and Dub sets it; it then reports about
+   310 times a second unasked, 24 bytes, first byte 04 or 07; its knobs at rest
+   tremble by 1–3 of 4096 (`Kontrol.tremble` is 12). The first version crashed in
+   8 of 8 stressed runs: `IOUSBHost` does not hold on to the buffer of a request
+   under way, so a buffer made for one request is freed while macOS still writes
+   into it. The three buffers now live as long as the link; 8 of 8 clean. Every one of
+   its 46 controls was then worked by hand against a lit button or a spoken
+   name: names, lights and directions all right. *Daniel's
+   F1, the same way:* 38 of 38, pads in reading order; it is a plain HID device
+   beside anything else that reads it, and speaks only when something moves, so
+   Dub asks it for its state on arrival (a first press was lost without that).
+   The pads' colours are right (Daniel).
+   Open: both through a set. Only one of each kind is taken.
+   *Both come with a map (Daniel asked, same day):* `KontrolMap.swift`, X1 = the
+   decks, F1 = everything that is not a record, both DUB FX with one box to a
+   row / column. It is a layer by control under the DJ's own map
+   (`DubKeymapStore.MidiMap`: `own` over it, `off` = no longer Dub's to give),
+   there only while the controller is plugged in. SHIFT is ⇧. A control whose
+   action could do nothing now is dark (`isThere`). *The F1's two digits*
+   (`KontrolDigits.swift`; bytes from `cabl` and `node-traktor-f1`, which
+   agree): tempo of the master deck, the last 59 s counted down, the knob in
+   hand for 1.2 s. Digits and both maps are right (Daniel).
+
+*After the next release: the DDJ-FLX2* (decided by Daniel 2026-12-26, PRD §5.6).
+Its messages are read off Daniel's own and written down, with what is still open:
+`docs/investigations/DDJ-FLX2.md`.
 
 Also waiting: new README, manual and website pictures (they still show the old
 deck layout and siren box).

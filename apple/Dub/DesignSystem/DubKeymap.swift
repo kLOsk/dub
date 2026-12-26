@@ -29,12 +29,11 @@
 //  keys that did nothing to it". With one table feeding both the
 //  dispatcher and the cap, that class of bug is no longer writable.
 //
-//  ## Why a transport lives on a binding that only ever uses one
+//  ## MIDI is beside this table, not in it
 //
-//  Only `.key` dispatches today. `.midi` and `.hid` are here because
-//  profiles have to span all three, and a binding written without a
-//  transport would need a migration the day the second one lands. It costs
-//  one field now and saves a schema change later.
+//  A pad on a controller plays the same `DubAction`s, from a map of its own
+//  (`DubKeymapStore.midi`, 2026-12-26): it can sit on an action next to the
+//  key, and knobs only ever have the one.
 //
 //  ## Modifiers: part of the key first, an argument second
 //
@@ -125,6 +124,21 @@ enum DubAction: Hashable {
     /// Tap the grid on 2026-11-17, which did the same less well. The id
     /// stays `tempo.tap.*` so keys mapped before keep working.
     case tapTempo(DeckSide)
+    /// A knob on the DUB FX table, or the siren's DUB. A key has nothing to
+    /// turn it with: only a knob on a MIDI controller maps to one.
+    case knob(RigKnob)
+
+    var isKnob: Bool {
+        if case .knob = self { return true }
+        return false
+    }
+
+    /// What sounds for as long as it is held down, and so needs the let-go
+    /// as well as the press.
+    var isHeld: Bool {
+        if case .sirenPreset = self { return true }
+        return false
+    }
 
     /// Whether the key fires again while it is held down, as macOS repeats
     /// it: moving through a list does. Nothing else — a finger resting on
@@ -169,6 +183,7 @@ enum DubAction: Hashable {
         case .fxTap: return "fx.tap"
         case .keyLock(let side): return "keylock.\(side == .a ? "a" : "b")"
         case .tapTempo(let side): return "tempo.tap.\(side == .a ? "a" : "b")"
+        case .knob(let knob): return "knob.\(knob.rawValue)"
         }
     }
 
@@ -245,6 +260,9 @@ enum DubAction: Hashable {
         case (3, "tempo") where parts[1] == "tap":
             guard let d = side(parts[2]) else { return nil }
             self = .tapTempo(d)
+        case (2, "knob"):
+            guard let knob = RigKnob(rawValue: parts[1]) else { return nil }
+            self = .knob(knob)
         default: return nil
         }
     }
@@ -332,8 +350,8 @@ struct DubKeyChord: Codable, Hashable {
     }
 }
 
-/// How a binding arrives. Only `.key` dispatches today — see the file
-/// header for why the other two exist already.
+/// How a binding in the key table arrives. Only `.key` dispatches from it:
+/// MIDI has a map of its own beside it (`DubKeymapStore.midi`).
 enum DubTransport: String, Codable, Hashable {
     case key
     case midi

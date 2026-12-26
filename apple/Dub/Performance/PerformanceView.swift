@@ -47,6 +47,7 @@ struct PerformanceView: View {
     @ObservedObject var model: WaveformAppModel
     /// The map — observed so a rebind re-reads every printed cap.
     @ObservedObject private var keymap = DubKeymapStore.shared
+    @ObservedObject private var midi: MidiDesk
     /// Callback the status-strip gear button hits to open the
     /// Preferences sheet — owned by `MainView`, passed down so
     /// `PerformanceView` itself stays free of sheet bindings.
@@ -77,6 +78,7 @@ struct PerformanceView: View {
         _deckStoreA = ObservedObject(wrappedValue: model.deckStoreA)
         _deckStoreB = ObservedObject(wrappedValue: model.deckStoreB)
         _samplerStore = ObservedObject(wrappedValue: model.samplerStore)
+        _midi = ObservedObject(wrappedValue: model.midi)
     }
 
     /// Map mode in the view tree (M18): `nil` when it is off, so every
@@ -85,7 +87,8 @@ struct PerformanceView: View {
         guard model.mapMode else { return nil }
         return DubMapping(
             armed: model.mapArmed, revision: keymap.revision,
-            arm: { model.armForMapping($0) })
+            arm: { model.armForMapping($0) },
+            hasMidi: !midi.devices.isEmpty, learned: midi.learned, flip: { midi.flip($0) })
     }
 
     var body: some View {
@@ -518,13 +521,7 @@ struct PerformanceView: View {
             letGo: { key in
                 if case .siren(let i) = key { model.letGoSiren(index: i) }
             },
-            turn: { knob, position in
-                if knob == .sirenDub {
-                    model.setSirenDubOnRack(position)
-                } else {
-                    model.rig.turn(knob, to: position)
-                }
-            },
+            turn: { model.turn($0, to: $1) },
             reset: { knob in
                 if knob == .sirenDub { model.setSirenDubOnRack(0) } else { model.rig.reset(knob) }
             },

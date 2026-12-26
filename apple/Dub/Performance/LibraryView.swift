@@ -1380,7 +1380,7 @@ struct LibraryView: View {
         }
         .onChange(of: libraryModel.browseRequest) { request in
             guard let request else { return }
-            browse(next: request.next, extend: request.extend)
+            browse(next: request.next, extend: request.extend, steps: request.steps)
         }
         .onChange(of: libraryModel.matchReference) { _ in
             // The crate follows the playing track.
@@ -1392,7 +1392,7 @@ struct LibraryView: View {
         .onChange(of: libraryModel.sidebarRequest) { request in
             guard let request else { return }
             switch request.step {
-            case .move(let next): walkSidebar(next: next)
+            case .move(let next): walkSidebar(next: next, steps: request.steps)
             case .fold(let open): foldSidebar(open: open)
             }
         }
@@ -3727,7 +3727,7 @@ struct LibraryView: View {
     /// in the order the list shows. With nothing selected it starts at
     /// the top (next) or the bottom (previous); at either end it stays.
     /// Leaves the search field, so Space loads what it lands on.
-    private func browse(next: Bool, extend: Bool = false) {
+    private func browse(next: Bool, extend: Bool = false, steps: Int = 1) {
         if extend, let grown = Self.extendedSelection(
             rowSelection.selectedTrackIds, anchor: rowSelection.selectionAnchorId,
             in: sortedTrackIds, next: next)
@@ -3740,7 +3740,7 @@ struct LibraryView: View {
             return
         }
         guard let target = Self.browseTarget(
-            from: primarySelectedTrackId, in: sortedTrackIds, next: next)
+            from: primarySelectedTrackId, in: sortedTrackIds, next: next, steps: steps)
         else { return }
         searchFocused = false
         completeReveal(target)
@@ -3807,11 +3807,11 @@ struct LibraryView: View {
 
     /// The playlist keys: one row down or up the tree. A folder is a stop
     /// too, so it can be opened from the keys; selecting it lists nothing.
-    private func walkSidebar(next: Bool) {
+    private func walkSidebar(next: Bool, steps: Int = 1) {
         let stops = sidebarStops
         let ids = stops.map(\.source)
         guard let target = Self.browseTarget(
-            from: ids.contains(sidebarSelection) ? sidebarSelection : nil, in: ids, next: next)
+            from: ids.contains(sidebarSelection) ? sidebarSelection : nil, in: ids, next: next, steps: steps)
         else { return }
         selectSidebar(target)
     }
@@ -3849,12 +3849,14 @@ struct LibraryView: View {
     }
 
     /// The row a browse lands on — pure, so it is tested without a view.
-    static func browseTarget<ID: Equatable>(from current: ID?, in ids: [ID], next: Bool) -> ID? {
+    static func browseTarget<ID: Equatable>(
+        from current: ID?, in ids: [ID], next: Bool, steps: Int = 1
+    ) -> ID? {
         guard !ids.isEmpty else { return nil }
         guard let current, let at = ids.firstIndex(of: current) else {
             return next ? ids.first : ids.last
         }
-        let to = next ? min(at + 1, ids.count - 1) : max(at - 1, 0)
+        let to = next ? min(at + steps, ids.count - 1) : max(at - steps, 0)
         return ids[to]
     }
 

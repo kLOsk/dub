@@ -24,6 +24,8 @@ docs/
     BEATMATCH-AID-STILLPOINT.md       binding sub-spec for the shipped Stillpoint
                                       aid — PRD §9.4 is only the summary
     BPM-DETECTOR-V2-INVESTIGATION.md  WAVEFORM-JITTER-CAPTURE.md
+    DDJ-FLX2.md                       every message the controller sends, read
+                                      off a real one; for PRD §5.6
 ```
 
 Outside `docs/`: **`testdata/rip-baselines/README.md`** indexes the three real
