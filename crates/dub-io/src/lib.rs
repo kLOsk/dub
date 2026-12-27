@@ -8,12 +8,15 @@
 //! AAC) land in subsequent milestones, gated by their respective symphonia
 //! feature flags in the workspace `Cargo.toml`.
 
-#![forbid(unsafe_code)]
+// Not `forbid`: `resident.rs` asks the system to keep a song in memory, and
+// is the one module that may.
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 
 mod piece;
+mod resident;
 mod track;
 
 pub use piece::cut_piece;

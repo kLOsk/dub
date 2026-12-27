@@ -44,6 +44,7 @@ mod rip;
 mod rip_resplit;
 mod rip_tune;
 mod scope;
+mod stall_check;
 mod stretch_bench;
 mod take_scan;
 mod thru;
@@ -69,6 +70,7 @@ fn main() -> ExitCode {
         "levels" => input_cmds::levels(&args[2..]),
         "capture" => input_cmds::capture(&args[2..]),
         "loopback" => loopback::run(&args[2..]),
+        "stall-check" => stall_check::run(&args[2..]),
         "rig-coach" => rig_coach::run(&args[2..]),
         "loop-check" => rig_check::run_loop_check(&args[2..]),
         "echo-check" => rig_check::run_echo_check(&args[2..]),
@@ -131,6 +133,10 @@ fn print_help() {
     eprintln!("                    [--input-channels N,M] [--sr SR] [--duration SECS]");
     eprintln!("                                                  record input device to WAV");
     eprintln!("                    --input-channels uses 1-based indices: SL3 deck A = 3,4");
+    eprintln!("  stall-check       [--device NAME] [--rate HZ] [--stall-ms N] [--stalls N]");
+    eprintln!("                    [--reopen N] [--closed-ms N] [--with-input] [--tone]");
+    eprintln!("                    keep the interface waiting on purpose, count what is");
+    eprintln!("                    lost, and time how long opening it again takes");
     eprintln!("  loopback <take>   [--record <wav>] [--device NAME] [--output-device NAME]");
     eprintln!("                    [--output-channels N,M] [--input-channels N,M]");
     eprintln!("                    [--from SECS] [--secs SECS] [--repeat N] [--gain G]");

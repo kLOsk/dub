@@ -67,7 +67,7 @@ crates/
                      joined before drum hits and where it repeats, bass and the rest apart.
                      `WsolaStretcher` (the M14 original) stays for `dub stretch-bench` to compare.
                      `tests/stretch_quality.rs` is the measurement any change answers to.
-  dub-io/            symphonia-based decoders, in-memory track buffers.
+  dub-io/            symphonia-based decoders, in-memory track buffers, held in RAM while on a deck (`resident.rs`).
   dub-encode/        M26 — offline FLAC encode (flacenc) + Vorbis-comment/PICTURE tagging (metaflac)
                      for ripped tracks. Deliberately permissive-only (MP3/LAME deferred).
                      Writes BPM + INITIALKEY (Camelot) too, so a rip keeps its tempo and key
@@ -103,6 +103,7 @@ crates/
   dub-cli/           `dub` binary — smoke / play / capture / levels /
                      timecode-deck / thru / scope / calibrate / analyze /
                      rip / rip-tune / rip-resplit / recognize / export / decode-timecode /
+                     stall-check (keep the interface waiting on purpose, then time the reopening) /
                      loopback (a recorded take out of one pair of the interface, another
                      pair recorded: the turntable with no hands) / rig-coach (the rig
                      checklist read aloud; `make rig`) / loop-check / echo-check /

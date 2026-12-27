@@ -16,6 +16,7 @@ use std::mem;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::{
@@ -436,6 +437,8 @@ fn first_output_stream(device: AudioObjectID) -> Option<AudioObjectID> {
 pub struct AudioOutput {
     audio_unit: AudioUnit,
     callback_count: Arc<AtomicU64>,
+    /// See [`AudioOutput::lost_frames`].
+    lost_frames: Arc<AtomicU64>,
     sample_rate: f32,
     buffer_frames: u32,
     /// Number of output channels currently open on the AU. 2 for the
@@ -624,6 +627,9 @@ impl AudioOutput {
 
         let callback_count = Arc::new(AtomicU64::new(0));
         let cb_count = callback_count.clone();
+        let lost_frames = Arc::new(AtomicU64::new(0));
+        let lost = lost_frames.clone();
+        let mut clock = StreamClock::default();
 
         let mut engine = engine;
         let mut rt = RealtimeContext::new();
@@ -663,6 +669,10 @@ impl AudioOutput {
                 // AtomicU64::fetch_add is wait-free.
                 engine.render(&mut rt, args.data.buffer);
                 cb_count.fetch_add(1, Ordering::Relaxed);
+                lost.fetch_add(
+                    clock.missed(&args.time_stamp, args.num_frames),
+                    Ordering::Relaxed,
+                );
                 Ok(())
             },
         )?;
@@ -672,6 +682,7 @@ impl AudioOutput {
         Ok(Self {
             audio_unit,
             callback_count,
+            lost_frames,
             sample_rate: engine_sr,
             buffer_frames,
             channels: 2,
@@ -761,6 +772,9 @@ impl AudioOutput {
 
         let callback_count = Arc::new(AtomicU64::new(0));
         let cb_count = callback_count.clone();
+        let lost_frames = Arc::new(AtomicU64::new(0));
+        let lost = lost_frames.clone();
+        let mut clock = StreamClock::default();
 
         let mut rt = RealtimeContext::new();
         let num_channels = opts.channels as usize;
@@ -791,6 +805,10 @@ impl AudioOutput {
                 // M5.5.1 tests; AtomicU64::fetch_add is wait-free.
                 engine.render_routed(&mut rt, args.data.buffer, num_channels, &routing);
                 cb_count.fetch_add(1, Ordering::Relaxed);
+                lost.fetch_add(
+                    clock.missed(&args.time_stamp, args.num_frames),
+                    Ordering::Relaxed,
+                );
                 Ok(())
             },
         )?;
@@ -800,6 +818,7 @@ impl AudioOutput {
         Ok(Self {
             audio_unit,
             callback_count,
+            lost_frames,
             sample_rate: target_sr,
             buffer_frames,
             channels: opts.channels,
@@ -841,11 +860,18 @@ impl AudioOutput {
 
         let callback_count = Arc::new(AtomicU64::new(0));
         let cb_count = callback_count.clone();
+        let lost_frames = Arc::new(AtomicU64::new(0));
+        let lost = lost_frames.clone();
+        let mut clock = StreamClock::default();
         let num_channels = opts.channels as usize;
         audio_unit.set_render_callback(
             move |args: render_callback::Args<data::Interleaved<f32>>| {
                 render(args.data.buffer, num_channels);
                 cb_count.fetch_add(1, Ordering::Relaxed);
+                lost.fetch_add(
+                    clock.missed(&args.time_stamp, args.num_frames),
+                    Ordering::Relaxed,
+                );
                 Ok(())
             },
         )?;
@@ -855,6 +881,7 @@ impl AudioOutput {
         Ok(Self {
             audio_unit,
             callback_count,
+            lost_frames,
             sample_rate,
             buffer_frames,
             channels: opts.channels,
@@ -907,6 +934,15 @@ impl AudioOutput {
     #[must_use]
     pub fn callback_count(&self) -> u64 {
         self.callback_count.load(Ordering::Relaxed)
+    }
+
+    /// Frames the device played without us: its clock ran on between two
+    /// callbacks because the Mac was too busy to give Dub its turn. Each is
+    /// a hole in the music, and some interfaces come out of a large one out
+    /// of step with the Mac, sounding broken until they are opened again.
+    #[must_use]
+    pub fn lost_frames(&self) -> u64 {
+        self.lost_frames.load(Ordering::Relaxed)
     }
 
     /// The bound output device's current nominal sample rate (Hz), or
@@ -1913,6 +1949,10 @@ pub struct AudioInput {
     overflow_count: Arc<AtomicU64>,
     /// See [`AudioInput::lost_frames`].
     lost_frames: Arc<AtomicU64>,
+    /// Frames the callbacks were handed.
+    frames: Arc<AtomicU64>,
+    /// See [`AudioInput::openings`].
+    openings: u32,
     sample_rate: f32,
     channels: u32,
     buffer_frames: u32,
@@ -1930,10 +1970,67 @@ impl AudioInput {
 
     /// Open an input device with explicit options.
     ///
+    /// Blocks for a moment after the device has started, to see that it
+    /// brings sound at the speed it is played, and opens it again if not
+    /// (see `in_step`). Everything else on the same device shares its
+    /// clock, so open the input before the output.
+    ///
     /// # Errors
     /// Returns [`AudioError::Device`] if the device cannot be opened,
     /// the requested format cannot be set, the buffer size cannot be
     /// applied, or the input callback cannot be installed.
+    pub fn start_with_options(opts: &InputOptions) -> Result<Self, AudioError> {
+        let mut openings = 1;
+        loop {
+            let started = Instant::now();
+            let mut input = Self::open(opts)?;
+            input.openings = openings;
+            if openings == MOST_OPENINGS || input.comes_in_step() {
+                return Ok(input);
+            }
+            openings += 1;
+            // Its driver has told the time once more by then, and the next
+            // opening starts from a time that is right.
+            std::thread::sleep(CLOCK_TOLD.saturating_sub(started.elapsed()));
+        }
+    }
+
+    /// Watch the stream for a moment. One that has not brought anything yet
+    /// has nothing to judge and passes.
+    fn comes_in_step(&self) -> bool {
+        const LOOK: Duration = Duration::from_millis(5);
+        let opened = Instant::now();
+        while self.callback_count() == 0 {
+            if opened.elapsed() > FIRST_SOUND {
+                return true;
+            }
+            std::thread::sleep(LOOK);
+        }
+        let so_far = || {
+            (
+                self.frames.load(Ordering::Relaxed),
+                self.lost_frames.load(Ordering::Relaxed),
+            )
+        };
+        let (watched, (frames, lost)) = (Instant::now(), so_far());
+        let blocks = f64::from(CLOCK_BLOCKS * self.buffer_frames) / f64::from(self.sample_rate);
+        std::thread::sleep(CLOCK_WATCHED.max(Duration::from_secs_f64(blocks)));
+        let (frames_now, lost_now) = so_far();
+        in_step(
+            frames_now - frames,
+            lost_now - lost,
+            watched.elapsed(),
+            self.sample_rate,
+        )
+    }
+
+    /// How often the device was opened before it ran in step: 1 as a rule.
+    #[must_use]
+    pub fn openings(&self) -> u32 {
+        self.openings
+    }
+
+    /// One opening of [`Self::start_with_options`].
     // Linear HAL setup pipeline: resolve device → set format → set
     // channel map → initialize → set buffer → build N stereo rings →
     // install IOProc → start. Splitting it would just hide the
@@ -1943,7 +2040,7 @@ impl AudioInput {
     // ringbuf creation and validation; the function is still a
     // straight-line setup, not a tangle.
     #[allow(clippy::too_many_lines)]
-    pub fn start_with_options(opts: &InputOptions) -> Result<Self, AudioError> {
+    fn open(opts: &InputOptions) -> Result<Self, AudioError> {
         let device_id = resolve_input_device(opts.device_name.as_deref())?;
         let device_name =
             get_device_name(device_id).unwrap_or_else(|_| format!("<device {device_id}>"));
@@ -2081,7 +2178,9 @@ impl AudioInput {
         let of_count = overflow_count.clone();
         let lost_frames = Arc::new(AtomicU64::new(0));
         let lost = lost_frames.clone();
-        let mut clock = InputClock::default();
+        let mut clock = StreamClock::default();
+        let frames = Arc::new(AtomicU64::new(0));
+        let brought = frames.clone();
 
         // Capture into the closure: the producers (one per pair),
         // the channels-per-frame (= AU's logical interleave width),
@@ -2093,6 +2192,7 @@ impl AudioInput {
         audio_unit
             .set_input_callback(move |args: InputCallbackArgs| {
                 cb_count.fetch_add(1, Ordering::Relaxed);
+                brought.fetch_add(args.num_frames as u64, Ordering::Relaxed);
                 let missed = clock.missed(&args.time_stamp, args.num_frames);
                 if missed > 0 {
                     lost.fetch_add(missed, Ordering::Relaxed);
@@ -2114,6 +2214,8 @@ impl AudioInput {
             callback_count,
             overflow_count,
             lost_frames,
+            frames,
+            openings: 1,
             sample_rate,
             channels,
             buffer_frames,
@@ -2343,14 +2445,13 @@ fn set_input_channel_map(au: &AudioUnit, map: &[i32]) -> Result<(), AudioError> 
     Ok(())
 }
 
-/// Where the input stream's own sample clock should be at the next
-/// callback.
+/// Where a stream's own sample clock should be at the next callback.
 #[derive(Debug, Default)]
-struct InputClock {
+struct StreamClock {
     next: Option<f64>,
 }
 
-impl InputClock {
+impl StreamClock {
     /// Frames that never reached a callback between the last one and this.
     /// A clock that jumps back, or by more than a minute, has started over
     /// (the device changed underneath us) and says nothing. RT-safe.
@@ -2371,6 +2472,36 @@ impl InputClock {
             0
         }
     }
+}
+
+/// An input is opened this often before Dub takes it as it comes.
+const MOST_OPENINGS: u32 = 4;
+/// How long a freshly opened input is watched: at least this, and at least
+/// so many of its buffers.
+const CLOCK_WATCHED: Duration = Duration::from_millis(100);
+const CLOCK_BLOCKS: u32 = 8;
+/// A driver that has brought nothing after this is judged later, by the app.
+const FIRST_SOUND: Duration = Duration::from_millis(500);
+/// An interface tells the Mac the time once per round of its buffer in the
+/// driver, 0.34 s on an SL 3.
+const CLOCK_TOLD: Duration = Duration::from_millis(450);
+
+/// Whether a stream runs at the speed of the sound in it: `frames` arrived
+/// and `lost` were skipped by its clock in `elapsed`.
+///
+/// The SL 3's driver starts its buffer where it last stopped. Stopped just
+/// before the end, it tells the Mac of a full round after a few
+/// milliseconds. The Mac takes the interface to be that much too fast, runs
+/// ahead, and everything written is thrown away until real time has caught
+/// up: 14.5 s without a sound on 2026-12-27, the meters moving.
+fn in_step(frames: u64, lost: u64, elapsed: Duration, sample_rate: f32) -> bool {
+    /// Wide, because a few buffers more or less are the timer's doing.
+    const PACE: std::ops::Range<f64> = 0.5..2.0;
+    const MOST_LOST: f64 = 0.2;
+    let due = elapsed.as_secs_f64() * f64::from(sample_rate);
+    #[allow(clippy::cast_precision_loss)] // a tenth of a second's worth
+    let (frames, lost) = (frames as f64, lost as f64);
+    PACE.contains(&((frames + lost) / due)) && lost < MOST_LOST * due
 }
 
 /// Demultiplex an interleaved-N IOProc frame buffer into per-pair
@@ -2561,7 +2692,7 @@ mod tests {
             t.mFlags = AudioTimeStampFlags::SampleTimeValid;
             t
         }
-        let mut clock = InputClock::default();
+        let mut clock = StreamClock::default();
         assert_eq!(clock.missed(&at(5_000.0), 512), 0, "the first says nothing");
         assert_eq!(clock.missed(&at(5_512.0), 512), 0);
         assert_eq!(clock.missed(&at(7_048.0), 512), 1_024);
@@ -2573,6 +2704,20 @@ mod tests {
         unmarked.mFlags = AudioTimeStampFlags::NothingValid;
         assert_eq!(clock.missed(&unmarked, 512), 0);
         assert_eq!(clock.missed(&at(9_000.0), 512), 0);
+    }
+
+    #[test]
+    fn a_stream_that_runs_away_or_falls_apart_is_out_of_step() {
+        let tenth = Duration::from_millis(100);
+        assert!(in_step(4_800, 0, tenth, 48_000.0));
+        assert!(in_step(3_584, 0, tenth, 48_000.0), "two buffers late");
+        assert!(in_step(4_608, 512, tenth, 48_000.0), "one buffer lost");
+        // The SL 3 on 2026-12-27: 42.7 times too fast, heard or skipped.
+        assert!(!in_step(204_800, 0, tenth, 48_000.0));
+        assert!(!in_step(2_048, 202_752, tenth, 48_000.0));
+        // And after it: at the right speed, half of it thrown away.
+        assert!(!in_step(2_560, 2_560, tenth, 48_000.0));
+        assert!(!in_step(0, 0, tenth, 48_000.0), "it brought nothing");
     }
 
     #[test]

@@ -9,6 +9,16 @@
 
 ## Audio thread (RT-safety)
 
+- **An interface can stay broken after one overload, and nothing in Dub shows
+  it.** 2026-12-27: four skipped cycles on an SL 3 (an old kernel driver with a
+  341 ms ring), then echo and crackle for good while decoder, drift and
+  callback timing were all in order. The one trace is the jump in the stream's
+  own sample clock, so count that and open the device again. Two traps in the
+  reopening: the driver runs on for 0.39 s after the last client closes, so a
+  faster reopen resets nothing; and it seems to restart its ring where it
+  stopped, so the first round is reported early, the Mac runs ahead (42.7 ×
+  real time, once) and drops every block until real time catches up. Compare a
+  new stream's clock with real time before trusting it.
 - **Never drop an `Arc<Track>` or `Box<TimecodeInput>` on the audio thread.**
   Transport changes and mid-stream re-cals bounce the displaced value back
   through a *trash channel* for main-thread disposal (`pending_disposal` +

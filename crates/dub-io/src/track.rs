@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_MP3, CODEC_TYPE_NULL};
@@ -12,6 +12,8 @@ use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey, Tag};
 use symphonia::core::probe::{Hint, ProbeResult};
+
+use crate::resident::{Budget, Resident};
 
 /// Errors that can occur while loading a track.
 #[derive(Debug, thiserror::Error)]
@@ -51,7 +53,7 @@ impl From<SymphoniaError> for LoadError {
 /// it holds real audio. Samples are stored as `f32` **bit patterns in
 /// `AtomicU32`s** so the writer (the decode thread driving
 /// [`StreamingLoad`]) and concurrent readers are race-free in safe
-/// Rust — the crate keeps its `#![forbid(unsafe_code)]`. Relaxed
+/// Rust. Relaxed
 /// per-element loads/stores compile to plain moves on every target we
 /// ship; the watermark's Release/Acquire pair is what orders them.
 ///
@@ -88,6 +90,39 @@ struct StreamingStore {
     total: AtomicUsize,
     /// No more is coming.
     closed: AtomicBool,
+}
+
+/// A track's samples, and what keeps them in memory while they are on a
+/// deck. In this order: the hold goes before the buffer does.
+struct Store {
+    resident: OnceLock<Option<Resident>>,
+    samples: SampleStore,
+}
+
+impl std::ops::Deref for Store {
+    type Target = SampleStore;
+
+    fn deref(&self) -> &SampleStore {
+        &self.samples
+    }
+}
+
+impl From<SampleStore> for Store {
+    fn from(samples: SampleStore) -> Self {
+        Self {
+            resident: OnceLock::new(),
+            samples,
+        }
+    }
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("resident", &matches!(self.resident.get(), Some(Some(_))))
+            .field("samples", &self.samples)
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for SampleStore {
@@ -215,7 +250,7 @@ impl SampleStore {
 /// See PRD §5.3 (M7.5 / library import).
 #[derive(Debug, Clone)]
 pub struct Track {
-    store: Arc<SampleStore>,
+    store: Arc<Store>,
     sample_rate: u32,
     channels: u8,
     bpm: Option<f64>,
@@ -442,7 +477,7 @@ impl Track {
             return None;
         }
         Some(Self {
-            store: Arc::new(SampleStore::Complete(samples.into_boxed_slice())),
+            store: Arc::new(SampleStore::Complete(samples.into_boxed_slice()).into()),
             sample_rate,
             channels,
             bpm: None,
@@ -580,7 +615,7 @@ impl Track {
         }
 
         Ok(Self {
-            store: Arc::new(SampleStore::Complete(samples.into_boxed_slice())),
+            store: Arc::new(SampleStore::Complete(samples.into_boxed_slice()).into()),
             sample_rate,
             channels,
             bpm: None,
@@ -701,7 +736,7 @@ impl Track {
         let decoder =
             symphonia::default::get_codecs().make(&codec_params, &DecoderOptions::default())?;
         let track = Self {
-            store: Arc::new(SampleStore::preallocated(capacity, spare)),
+            store: Arc::new(SampleStore::preallocated(capacity, spare).into()),
             sample_rate,
             channels,
             bpm: None,
@@ -831,10 +866,34 @@ impl Track {
     /// reads through [`Self::frame`], which works for both.
     #[must_use]
     pub fn samples(&self) -> &[f32] {
-        match self.store.as_ref() {
+        match &self.store.samples {
             SampleStore::Complete(buf) => buf,
             SampleStore::Streaming(_) => &[],
         }
+    }
+
+    /// Hold the samples in memory until the last copy of this track goes:
+    /// for one that is on a deck or a pad. Without it macOS moves what has
+    /// not been played yet out to disk when memory is short, and the audio
+    /// thread waits for it.
+    ///
+    /// Where the Mac has no memory to give for it, the track plays all the
+    /// same ([`Self::is_kept_in_memory`]). Not for the audio thread.
+    pub fn keep_in_memory(&self) {
+        let hold = || {
+            let budget = Budget::of_this_mac();
+            match &self.store.samples {
+                SampleStore::Complete(buf) => Resident::hold(buf, budget),
+                SampleStore::Streaming(s) => Resident::hold(&s.buf, budget),
+            }
+        };
+        self.store.resident.get_or_init(hold);
+    }
+
+    /// Whether [`Self::keep_in_memory`] was asked for and granted.
+    #[must_use]
+    pub fn is_kept_in_memory(&self) -> bool {
+        matches!(self.store.resident.get(), Some(Some(_)))
     }
 
     /// Copy the decoded interleaved samples into a fresh `Vec`.
@@ -845,7 +904,7 @@ impl Track {
     /// borrow. O(n) copy — call from a background thread.
     #[must_use]
     pub fn samples_to_vec(&self) -> Vec<f32> {
-        match self.store.as_ref() {
+        match &self.store.samples {
             SampleStore::Complete(buf) => buf.to_vec(),
             SampleStore::Streaming(_) => {
                 let n = self.store.decoded_len();
@@ -929,7 +988,9 @@ impl Track {
         clippy::cast_possible_wrap
     )]
     fn frames_from(&self, first: i64, there: usize, out: &mut [[f32; 2]]) {
-        if let (SampleStore::Complete(buf), 2, true) = (&*self.store, self.channels, first >= 0) {
+        if let (SampleStore::Complete(buf), 2, true) =
+            (&self.store.samples, self.channels, first >= 0)
+        {
             let from = first as usize * 2;
             if let Some(inside) = buf.get(from..from + out.len() * 2) {
                 for (frame, pair) in out.iter_mut().zip(inside.chunks_exact(2)) {
@@ -1036,7 +1097,8 @@ impl StreamingLoad {
 
     /// Decode the remainder of the stream and finalize the track's
     /// length. Call from a background thread — this is the
-    /// O(track-length) part.
+    /// O(track-length) part. A streamed track is one for a deck, so it is
+    /// held in memory from here on ([`Track::keep_in_memory`]).
     ///
     /// # Errors
     ///
@@ -1044,7 +1106,11 @@ impl StreamingLoad {
     /// finalized even on error, so the track stays coherent (it
     /// simply ends at the watermark).
     pub fn finish(mut self) -> Result<(), LoadError> {
-        self.decode_until_samples(usize::MAX)
+        let decoded = self.decode_until_samples(usize::MAX);
+        // Last, so that the deck never waited for it: what was just decoded
+        // is the newest memory there is and in no danger yet.
+        self.track.keep_in_memory();
+        decoded
     }
 
     fn decode_until_samples(&mut self, target_samples: usize) -> Result<(), LoadError> {
@@ -1585,6 +1651,8 @@ mod tests {
         streaming.finish().expect("tail decode");
 
         assert!(track.is_fully_decoded());
+        assert!(track.is_kept_in_memory(), "a deck's track may go to disk");
+        assert!(!one_shot.is_kept_in_memory(), "one that is only analysed");
         assert_eq!(track.decoded_frames(), one_shot.frames());
         for idx in (0..one_shot.frames()).step_by(997) {
             assert_eq!(track.frame(idx), one_shot.frame(idx), "frame {idx}");

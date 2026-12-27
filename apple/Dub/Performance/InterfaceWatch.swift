@@ -13,6 +13,7 @@
 //
 
 import DubCore
+import IOKit
 import SwiftUI
 
 /// The interface a Performance session runs on.
@@ -92,6 +93,100 @@ struct AudioStallWatch {
             input = stream
         }
         return stalled
+    }
+}
+
+/// Notices that the Mac left a hole in the music large enough to put the
+/// interface out of step with it. An SL 3 came out of one on 2026-12-27
+/// sounding like a robot in a stairwell, with everything Dub can measure in
+/// order, and stayed that way until it was opened again. So Dub does that,
+/// once the Mac has breath again: before, the next hole would undo it.
+struct SoundHoleWatch {
+
+    /// Sound lost in one go from which the interface is opened again. The
+    /// four holes that broke the SL 3 were 65 ms each. A single buffer is
+    /// 11 ms, a click nobody should pay for with a second of silence.
+    static let limitSecs: Double = 0.05
+    /// Nothing lost for this long: the Mac has breath again.
+    static let calmSecs: TimeInterval = 1
+    /// And this long when the last repair was less than a minute ago. On a
+    /// Mac that keeps choking, repairs would be most of what is heard.
+    static let calmAfterRepairSecs: TimeInterval = 10
+
+    private var lostSecs: Double?
+    private var holeSecs: Double = 0
+    private var lastHoleAt: TimeInterval = 0
+    private var repairedAt: TimeInterval?
+    /// A stream only just opened may stumble without having played anything
+    /// yet, and opening it again for that would never end.
+    private var settled = false
+
+    /// Only a driver of the old kind needs it. Others get back into step by
+    /// themselves, and for them the repair would be the longer silence.
+    static func needsRepair(_ holeSecs: Double, oldDriver: Bool) -> Bool {
+        oldDriver && holeSecs >= limitSecs
+    }
+
+    /// The hole the Mac has just come out of, once; `nil` otherwise.
+    /// `now` must not count time asleep (`systemUptime`).
+    mutating func hole(_ beat: AudioHeartbeat?, now: TimeInterval) -> Double? {
+        guard let beat, let before = lostSecs, beat.lostSecs >= before else {
+            streamOpened()
+            lostSecs = beat?.lostSecs
+            lastHoleAt = now
+            return nil
+        }
+        if beat.lostSecs > before {
+            lostSecs = beat.lostSecs
+            holeSecs += beat.lostSecs - before
+            lastHoleAt = now
+            return nil
+        }
+        let calm = now - lastHoleAt
+        guard settled else {
+            settled = calm >= Self.calmSecs
+            holeSecs = 0
+            return nil
+        }
+        let repairedLately = repairedAt.map { now - $0 < 60 } ?? false
+        guard holeSecs > 0, calm >= (repairedLately ? Self.calmAfterRepairSecs : Self.calmSecs)
+        else { return nil }
+        defer { holeSecs = 0 }
+        return holeSecs
+    }
+
+    mutating func repairing(now: TimeInterval) { repairedAt = now }
+
+    /// Whatever was lost before is the last stream's.
+    mutating func streamOpened() {
+        let repaired = repairedAt
+        self = SoundHoleWatch()
+        repairedAt = repaired
+    }
+}
+
+/// Audio drivers that run in the kernel, as they all did once. The SL 3 has
+/// one, and keeps its own place in the ring it shares with the Mac.
+enum OldAudioDriver {
+
+    /// Whether one of them drives the device with this UID, which is the
+    /// one the kernel gave it: the driver's class and a number, unless the
+    /// driver chose its own.
+    static func drives(_ uid: String) -> Bool {
+        var engines: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(
+            kIOMainPortDefault, IOServiceMatching("IOAudioEngine"), &engines
+        ) == KERN_SUCCESS else { return false }
+        defer { IOObjectRelease(engines) }
+        while case let engine = IOIteratorNext(engines), engine != 0 {
+            defer { IOObjectRelease(engine) }
+            let id = IORegistryEntryCreateCFProperty(
+                engine, "IOAudioEngineGlobalUniqueID" as CFString, kCFAllocatorDefault, 0
+            )?.takeRetainedValue() as? String
+            let kind = IOObjectCopyClass(engine)?.takeRetainedValue() as String?
+            if id == uid || kind.map({ uid.hasPrefix($0 + ":") }) == true { return true }
+        }
+        return false
     }
 }
 

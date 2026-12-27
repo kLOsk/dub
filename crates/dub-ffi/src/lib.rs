@@ -696,7 +696,10 @@ pub use rip::{
 ///  109. **Colours that do not depend on the mastering.**
 ///       [`DubEngine::peaks_colour_gain`] says how far a deck's music is
 ///       from the loudness the strip's colours are tuned for.
-pub const FFI_VERSION: u32 = 109;
+///  110. **Sound that repairs itself.** [`AudioHeartbeat`] says how much
+///       sound the interface went through without Dub, and a reconnect
+///       waits until its driver has stopped.
+pub const FFI_VERSION: u32 = 110;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -1628,7 +1631,11 @@ impl DubEngine {
         };
         // Closing waits on the driver, so not under the state lock.
         drop(input);
+        let was_open = output.is_some();
         let engine = parked.or_else(|| output.and_then(AudioOutput::into_engine));
+        if was_open {
+            std::thread::sleep(DRIVER_LETS_GO);
+        }
         let result = match engine {
             Some(engine) => open(engine),
             None => Err((EngineError::NotRunning, None)),
@@ -2873,9 +2880,18 @@ impl DubEngine {
         let EngineState::Running(running) = &*state else {
             return None;
         };
+        let output = running.output.as_ref()?;
+        let input = running.input.as_ref();
+        let lost = input
+            .map_or(0, |i| i.lost_frames().load(Ordering::Relaxed))
+            .max(output.lost_frames());
+        #[allow(clippy::cast_precision_loss)] // hours of it fit
+        let lost_secs = lost as f64 / f64::from(output.sample_rate());
         Some(AudioHeartbeat {
-            output: running.output.as_ref()?.callback_count(),
-            input: running.input.as_ref().map(AudioInput::callback_count),
+            output: output.callback_count(),
+            input: input.map(AudioInput::callback_count),
+            lost_secs,
+            openings: input.map_or(1, AudioInput::openings),
         })
     }
 
@@ -3436,6 +3452,8 @@ impl DubEngine {
                  or shorter than one output frame"
             ))
         })?;
+        // A pad may be hit for the first time an hour from now.
+        converted.keep_in_memory();
         let peaks = match compute_offline_peaks(
             converted.samples(),
             converted.sample_rate(),
@@ -5315,12 +5333,20 @@ impl EngineState {
 }
 
 /// [`DubEngine::audio_heartbeat`]: callbacks since the interface was opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct AudioHeartbeat {
     /// The output's.
     pub output: u64,
     /// The input's; `None` in a session without one.
     pub input: Option<u64>,
+    /// Sound the interface went through without Dub since it was opened, in
+    /// seconds: the Mac was too busy to give Dub its turn. An interface can
+    /// come out of a large hole out of step, sounding broken for good;
+    /// [`DubEngine::reconnect_performance`] puts it right. FFI 110.
+    pub lost_secs: f64,
+    /// How often the interface was opened before it ran at the right speed:
+    /// 1 as a rule. FFI 110.
+    pub openings: u32,
 }
 
 /// An interface whose sample rate was changed while Dub plays on it
@@ -7508,6 +7534,11 @@ fn open_deck_inputs(
     AudioInput::start_with_options(&input_opts).map_err(|e| classify_audio_error(e, device_name))
 }
 
+/// A driver plays its buffer to the end after the last app has closed it,
+/// 0.39 s on an SL 3. Opened again before that it never stops, and what was
+/// out of step in it stays so.
+const DRIVER_LETS_GO: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Why a reconnect failed, with the engine to try again with.
 type ReconnectError = (EngineError, Option<Box<Engine>>);
 
@@ -8465,7 +8496,8 @@ mod tests {
         // 105→106: `controller_play`, `controller_plays`.
         // 106→107: `set_echo_hold` gone; a tap on a band's grid is final.
         // 107→108: `renew_next_key`.
-        assert_eq!(FFI_VERSION, 109);
+        // 109→110: `AudioHeartbeat::lost_secs`, `openings`.
+        assert_eq!(FFI_VERSION, 110);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {

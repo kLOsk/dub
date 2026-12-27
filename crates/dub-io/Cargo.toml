@@ -14,6 +14,10 @@ dub-dsp = { workspace = true }
 symphonia = { workspace = true }
 thiserror = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+# `mlock`: a loaded song stays in memory (`resident.rs`).
+libc = { workspace = true }
+
 [dev-dependencies]
 proptest = { workspace = true }
 hound = { workspace = true }

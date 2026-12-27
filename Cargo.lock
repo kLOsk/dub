@@ -791,6 +791,7 @@ version = "1.0.0-alpha.5"
 dependencies = [
  "dub-dsp",
  "hound",
+ "libc",
  "proptest",
  "symphonia",
  "thiserror 1.0.69",

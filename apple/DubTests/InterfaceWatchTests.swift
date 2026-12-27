@@ -36,8 +36,65 @@ final class InterfaceWatchTests: XCTestCase {
         XCTAssertEqual(next(spare), .reconnect(spare), "the spare was not taken")
     }
 
-    private func beat(_ output: UInt64, _ input: UInt64? = nil) -> AudioHeartbeat {
-        AudioHeartbeat(output: output, input: input)
+    private func beat(
+        _ output: UInt64, _ input: UInt64? = nil, lost: Double = 0
+    ) -> AudioHeartbeat {
+        AudioHeartbeat(output: output, input: input, lostSecs: lost, openings: 1)
+    }
+
+    /// Twice a second, as the app asks: how much was lost by then.
+    private func repairs(_ lost: [Double]) -> [Double?] {
+        var watch = SoundHoleWatch()
+        return lost.enumerated().map { i, lost in
+            watch.hole(beat(1, 1, lost: lost), now: Double(i) * 0.5)
+                .flatMap { SoundHoleWatch.needsRepair($0, oldDriver: true) ? $0 : nil }
+        }
+    }
+
+    func testAHoleInTheMusicIsRepairedOnceTheMacIsCalm() {
+        // The four of 2026-12-27, a third of a second apart.
+        let asked = repairs([0, 0, 0, 0.13, 0.26, 0.26, 0.26, 0.26, 0.26])
+        XCTAssertEqual(asked[6] ?? 0, 0.26, accuracy: 1e-9)
+        XCTAssertEqual(asked.compactMap { $0 }.count, 1, "more than once, or while it went on")
+    }
+
+    func testAClickIsNotWorthASecondOfSilence() {
+        XCTAssertTrue(repairs([0, 0, 0, 0.011, 0.011, 0.011, 0.011]).allSatisfy { $0 == nil })
+    }
+
+    func testClicksFarApartDoNotAddUp() {
+        let lost = (0..<60).map { Double($0 / 6) * 0.011 }
+        XCTAssertTrue(repairs(lost).allSatisfy { $0 == nil })
+    }
+
+    func testAnInterfaceThatStumblesComingUpIsLeftAlone() {
+        let asked = repairs([3, 9, 14, 14, 14, 14, 14, 14])
+        XCTAssertTrue(asked.allSatisfy { $0 == nil }, "it would open it for ever")
+    }
+
+    func testAModernDriverIsLeftToRecoverByItself() {
+        XCTAssertFalse(SoundHoleWatch.needsRepair(0.3, oldDriver: false))
+        XCTAssertFalse(OldAudioDriver.drives("BuiltInSpeakerDevice"))
+        XCTAssertFalse(OldAudioDriver.drives(""))
+    }
+
+    func testAMacThatKeepsChokingIsNotRepairedAllTheTime() {
+        var watch = SoundHoleWatch()
+        for t in 0..<3 { _ = watch.hole(beat(1), now: Double(t)) }
+        watch.repairing(now: 3)
+        watch.streamOpened()
+        for t in 5..<8 { _ = watch.hole(beat(1), now: Double(t)) }
+        XCTAssertNil(watch.hole(beat(1, lost: 0.2), now: 20))
+        XCTAssertNil(watch.hole(beat(1, lost: 0.2), now: 22), "straight after the last repair")
+        XCTAssertEqual(watch.hole(beat(1, lost: 0.2), now: 30.5) ?? 0, 0.2, accuracy: 1e-9)
+    }
+
+    func testTheNextInterfaceStartsFromNothing() {
+        var watch = SoundHoleWatch()
+        for i in 0..<4 { _ = watch.hole(beat(1, lost: 1), now: Double(i)) }
+        XCTAssertNil(watch.hole(nil, now: 4))
+        XCTAssertNil(watch.hole(beat(1, lost: 0.5), now: 5))
+        XCTAssertNil(watch.hole(beat(1, lost: 0.5), now: 7))
     }
 
     func testAudioThatRunsIsNeverStalled() {

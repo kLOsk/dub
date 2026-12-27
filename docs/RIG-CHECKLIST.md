@@ -463,6 +463,13 @@ and its import all stay inside the scratch folder.
 - [ ] `hands` The same with a quick slip: out and straight back in. The music is
       back by itself within a few seconds.
 - [ ] `hands` The same, plugged back into another USB port.
+- [ ] `hands` Dub closed, the SL 3's output up on the mixer:
+      `dub stall-check --device "SL 3" --with-input --tone --stalls 1 --stall-ms 40`,
+      then the same with 70, 150 and `--stalls 4 --stall-ms 70`. Listen to the
+      tone after the stall → note from which length it stays rough. It is clean
+      after every "reopened", and none of them takes longer than 3 s.
+- [ ] `hands` A deck playing on the SL 3, then PREP and straight back to PERF,
+      five times → sound within 3 s each time, never the long silence.
 - [ ] `hands` Sleep and wake the Mac with Dub running → both decks are still
       loaded and the sound comes back by itself without artefacts.
 - [ ] `loop` 60 minutes of the takes and scripted presses, then quit →

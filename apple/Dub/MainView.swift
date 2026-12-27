@@ -2294,6 +2294,7 @@ final class WaveformAppModel: ObservableObject {
     /// Its name while it is gone and the decks wait for one.
     @Published private(set) var interfaceLost: String?
     private var stallWatch = AudioStallWatch()
+    private var holeWatch = SoundHoleWatch()
     private var interfaceAskedAt: TimeInterval = 0
     private var deviceProbesInFlight = 0
 
@@ -2316,7 +2317,16 @@ final class WaveformAppModel: ObservableObject {
         guard now - interfaceAskedAt >= (interfaceLost == nil ? 0.5 : 2) else { return }
         interfaceAskedAt = now
         if interfaceLost == nil {
-            guard stallWatch.stalled(engine.audioHeartbeat(), now: now) else { return }
+            let beat = engine.audioHeartbeat()
+            let hole = holeWatch.hole(beat, now: now)
+            var outOfStep = false
+            if let hole {
+                let oldDriver = OldAudioDriver.drives(openInterface?.uid ?? "")
+                outOfStep = SoundHoleWatch.needsRepair(hole, oldDriver: oldDriver)
+                dubLog.error("the Mac was too busy for \(hole * 1_000, format: .fixed(precision: 0), privacy: .public) ms of sound; old driver \(oldDriver, privacy: .public)")
+            }
+            guard outOfStep || stallWatch.stalled(beat, now: now) else { return }
+            if outOfStep { holeWatch.repairing(now: now) }
             holdDecks()
         }
         reevaluateModeForDeviceChange()
@@ -2355,6 +2365,7 @@ final class WaveformAppModel: ObservableObject {
         _ result: Result<Void, Error>, on next: OpenInterface, routing: PerformanceRouting
     ) {
         stallWatch = AudioStallWatch()
+        holeWatch.streamOpened()
         interfaceAskedAt = ProcessInfo.processInfo.systemUptime
         switch result {
         case .success:
@@ -2363,7 +2374,8 @@ final class WaveformAppModel: ObservableObject {
             interfaceLost = nil
             selectedInputUID = next.uid
             showChannels(of: routing)
-            dubLog.notice("interface back: \(next.name, privacy: .public)")
+            let openings = engine.audioHeartbeat()?.openings ?? 1
+            dubLog.notice("interface back: \(next.name, privacy: .public), opened \(openings, privacy: .public)x")
             // Another interface has its own level and channel balance.
             if spare {
                 for (idx, deck) in [deckA, deckB].enumerated() where deck.controlMode == 1 {

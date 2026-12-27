@@ -81,6 +81,24 @@ gate is local-only because GitHub CI has no macOS app job.
 
 **Since alpha.5, on `main`:**
 
+- **Sound that repairs itself (FFI 110, 2026-12-27; built with no
+  SL 3 plugged in, so nothing of it is heard yet).** The Mac was too busy for
+  about a quarter second of sound, and the SL 3 came out of it broken for
+  good: echo, crackle, robot voices, with everything Dub can measure in order.
+  Closing and opening the interface cured it, and then it was silent for 15 s.
+  Four things: a loaded song is held in memory so macOS cannot move it to disk
+  (`Track::keep_in_memory`, a quarter of the Mac's memory at most; the likely
+  cause of the hole, not proven). Output and input count the frames the
+  interface played without us (`AudioHeartbeat.lost_secs`). From 50 ms in one
+  go Dub opens the interface again by itself, once the Mac has been calm for a
+  second (`SoundHoleWatch`), and stays closed for a second first, because the
+  SL 3's driver runs on for 0.39 s. Only for a driver of the old kernel kind
+  (`OldAudioDriver`); the rest find back by themselves and the hole is logged. And a fresh opening is checked against real
+  time and repeated if it runs away (`in_step`), which is what the 15 s were.
+  The track goes on from where it stopped, so the sticker is off by the gap.
+  `dub stall-check` makes the hole on purpose; for 280 ms of it
+  the built-in output counts 283, and is back 1.1 s after closing. Owed: the two items in
+  section 9 of the rig checklist, which also settle the 50 ms.
 - **The waveform's colours are the song's (FFI 109, 2026-12-27; not on the rig
   yet).** They slid off the shape whenever song and interface ran at different
   rates, depended on how loud a record was mastered, and a quiet part came out
