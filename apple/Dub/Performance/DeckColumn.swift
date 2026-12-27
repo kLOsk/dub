@@ -112,15 +112,12 @@ struct ScratchPadState: Equatable, Identifiable {
     var pad: Int
     /// The tagged sample's name; `nil` when no sample answers to the pad.
     var name: String?
-    /// The tagged sample's shape, as its SAMPLES pad draws it; empty
-    /// until the engine has read it.
-    var wave: [Float] = []
     /// `true` while this pad's sample is on the deck.
     var engaged: Bool = false
     /// The key that fires the pad, from the map; `nil` until bound.
     var legend: String?
     /// The tagged sample's file is gone or unreadable: the pad says so
-    /// rather than showing a name with no shape that looks ready.
+    /// rather than showing a name that looks ready.
     var fault: SampleFault?
 
     var id: Int { pad }
@@ -449,7 +446,7 @@ struct DeckColumn<Overview: View>: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(height: 40, alignment: .leading)
+            .frame(height: DubLayout.deckColumnScratchPadHeight, alignment: .leading)
         }
     }
 
@@ -723,10 +720,14 @@ struct DeckColumn<Overview: View>: View {
         }
     }
 
-    /// The key and the sample's own shape — the one its SAMPLES pad draws —
-    /// over its name. The one on the deck is lit in the deck's tint and
-    /// draws the needle across that shape: played in the tint, still to come
-    /// in white.
+    /// The key and the sample's name: what to press and what it does. The
+    /// one on the deck is lit in the deck's tint.
+    ///
+    /// The pads drew their sample's shape too, with the needle across it,
+    /// until 2026-12-27. While one plays the big waveform *is* that sample,
+    /// so the small one said nothing more, and following the needle in it
+    /// cost the window a layout pass a frame. Lower than the hot cues, so
+    /// the two rows do not read as one bank.
     private func scratchPad(_ pad: ScratchPadState) -> some View {
         let tint = DubColor.deckTint(state.side)
         let bound = pad.name != nil
@@ -757,36 +758,23 @@ struct DeckColumn<Overview: View>: View {
     }
 
     private func scratchFace(_ pad: ScratchPadState, tint: Color) -> some View {
-        GeometryReader { geo in
-            let width = geo.size.width - 14
-            let fit = PadNameFit.fit(pad.name ?? "", width: width, oneLine: 13, twoLines: 11)
-            let nameHeight: CGFloat = fit.lines == 2 ? 27 : 17
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 7) {
-                    scratchCap(pad, tint: tint)
-                    if let fault = pad.fault {
+        HStack(spacing: 7) {
+            scratchCap(pad, tint: tint)
+            if let name = pad.name {
+                if let fault = pad.fault {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(name)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(DubColor.textTertiary)
+                            .lineLimit(1)
                         SampleFaultBadge(fault: fault)
-                    } else if !pad.wave.isEmpty {
-                        scratchShape(pad, tint: tint)
                     }
-                    Spacer(minLength: 0)
-                }
-                .frame(height: 46 - nameHeight)
-                if let name = pad.name {
-                    Text(name)
-                        .font(.system(size: fit.size, weight: .semibold))
-                        .foregroundStyle(
-                            pad.fault != nil ? DubColor.textTertiary : DubColor.textPrimary)
-                        .lineLimit(fit.lines)
-                        // Its own height, or two lines a fraction taller
-                        // than their slot come out as one, cut.
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(width: width, height: nameHeight, alignment: .bottomLeading)
+                } else {
+                    PadName(text: name, oneLine: 13, twoLines: 11)
                 }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5)
         }
+        .padding(.horizontal, 7)
     }
 
     @ViewBuilder
@@ -804,25 +792,6 @@ struct DeckColumn<Overview: View>: View {
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .foregroundStyle(DubColor.textPlaceholder)
                 .frame(width: DubKeycap.leadSide)
-        }
-    }
-
-    /// The pad's sample shape. On the deck the needle is drawn across it,
-    /// read off the engine's lock-free position snapshot every frame — the
-    /// source the playhead uses — so it follows a scratch back and forth
-    /// and stands still on a paused deck. Without an engine (snapshots,
-    /// previews) it stands at the start.
-    @ViewBuilder
-    private func scratchShape(_ pad: ScratchPadState, tint: Color) -> some View {
-        if pad.engaged, let liveEngine, let liveDeckIdx {
-            TimelineView(.animation) { _ in
-                let p = liveEngine.positionSnapshot(deckIdx: liveDeckIdx)
-                ScratchShape(
-                    bars: pad.wave, played: p.durationSecs > 0 ? p.elapsedSecs / p.durationSecs : 0,
-                    tint: tint, onDeck: true)
-            }
-        } else {
-            ScratchShape(bars: pad.wave, played: 0, tint: tint, onDeck: pad.engaged)
         }
     }
 
@@ -936,38 +905,5 @@ extension View {
         } else {
             self
         }
-    }
-}
-
-/// A Quick Scratch pad's sample shape: one bar per slice, mirrored about
-/// the middle. On the deck the bars the needle has passed take the deck's
-/// tint and the rest are white; off it they are grey.
-struct ScratchShape: View {
-    let bars: [Float]
-    /// How far the needle is through the sample, `0...1`.
-    var played: Double = 0
-    let tint: Color
-    var onDeck: Bool = false
-
-    var body: some View {
-        Canvas { ctx, size in
-            guard !bars.isEmpty else { return }
-            let step = size.width / CGFloat(bars.count)
-            let needle = min(max(played, 0), 1)
-            for (i, a) in bars.enumerated() {
-                let h = max(1.5, CGFloat(min(max(a, 0), 1)) * size.height)
-                let rect = CGRect(
-                    x: CGFloat(i) * step, y: (size.height - h) / 2,
-                    width: max(1, step - 0.8), height: h)
-                let ink: Color
-                if onDeck {
-                    ink = Double(i) / Double(bars.count) < needle ? tint : DubColor.textPrimary
-                } else {
-                    ink = DubColor.textSecondary
-                }
-                ctx.fill(Path(rect), with: .color(ink))
-            }
-        }
-        .accessibilityHidden(true)
     }
 }

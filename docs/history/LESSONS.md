@@ -469,6 +469,25 @@
   ~1.17 s of visual lag over 240 s. Invisible on same-SR test fixtures. Keep the
   conversion exact and test cross-SR. (See also the M5.2 HAL sample-rate-match
   invariant in `ARCHITECTURE.md`.)
+  **It came back through the colours (found 2026-12-27).** The shape was fixed
+  that time and the colour lookup beside it kept the rounding, with a comment
+  saying the error stays imperceptible: a 44.1 kHz song on a 48 kHz interface
+  (an SL 3, so nearly every song) read its colours 0.54 % too far along, 1.3 s
+  late after four minutes, and since brightness is read there too, music after
+  a stop was painted black. Every colour tuned by eye until then was judged on
+  it. Two streams off one signal are related by a *ratio of chunks* (8), never
+  by way of a sample rate; and when one consumer of a wrong unit is fixed, look
+  for the others.
+- **Colour thresholds need the programme level taken out first.** Fixed offsets
+  on log-loudness bands turned a record mastered 12 dB lower grey on 40 % of
+  its strip. `dub_peaks::colour_gain` measures the level, the shader adds it in
+  the log domain. Same for a quiet passage inside a song: lift the bands alike
+  until the strongest clears its threshold, and never let anything that sounds
+  fall under a floor brightness. Daniel: "quiet sections didn't show".
+- **Place a column by the middle of its audio, on one scale.** Two regions, each
+  spread over its own whole number of columns, put music to come 3 ms early
+  against its own grid lines and made it hop at the play line. `StripAxis` is
+  the one mapping now, for the waveform and everything drawn over it.
 - **Render off the main thread.** `MTKView` hops every `draw(_:)` back to the
   main runloop, so any SwiftUI body re-eval or library FFI stalls the next
   vsync ("tap a folder, the waveform jumps"). The fix: a `CAMetalLayer`-backed
@@ -1254,6 +1273,15 @@
   the six that really had changed hid a test asserting a distinction the code
   had deliberately dropped (`SourceControlView.overridden`) and a frame too
   narrow for its own content.
+- **A snapshot test that crashes is a picture that differs.** On the Intel
+  Mac's GPU, swift-snapshot-testing's perceptual compare can segfault inside
+  Metal Performance Shaders (`ThresholdImageProcessorKernel`) instead of
+  reporting the difference. xcodebuild restarts, prints "0 failures" for the
+  last launch and names the test only under *Failing tests*, and a
+  `SNAPSHOT_TESTING_RECORD=failed` run dies the same way **before saving**, so
+  the old baseline stays. Trust the exit code, look for "Restarting", and
+  re-record those tests by name with `=all`, which compares nothing
+  (2026-12-27).
 - **An untracked regression gate is not a gate.** The baselines were gitignored
   for months, so no review ever saw them and nobody noticed eight were wrong.
   They are tracked now; `project.yml` excludes them from the DubTests

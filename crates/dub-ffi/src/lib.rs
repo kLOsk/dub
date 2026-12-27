@@ -693,7 +693,10 @@ pub use rip::{
 ///       has the record swap.
 ///  108. **Keys heard again.** [`DubLibrary::renew_next_key`] hears one song
 ///       whose key an older detector named.
-pub const FFI_VERSION: u32 = 108;
+///  109. **Colours that do not depend on the mastering.**
+///       [`DubEngine::peaks_colour_gain`] says how far a deck's music is
+///       from the loudness the strip's colours are tuned for.
+pub const FFI_VERSION: u32 = 109;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -994,6 +997,9 @@ struct FilePeaks {
     /// uses this to compute `chunk_duration_secs` (the time-axis
     /// scale factor), so a per-source rate is correct.
     sample_rate: u32,
+    /// How much to turn the music up for the strip's colours
+    /// ([`dub_peaks::colour_gain`]), measured once when the peaks land.
+    colour_gain: f32,
     samples_per_broadband_chunk: u32,
     samples_per_band_chunk: u32,
     samples_per_onset_chunk: u32,
@@ -4994,6 +5000,40 @@ impl DubEngine {
         f64::from(source.samples_per_broadband_chunk()) / f64::from(sr)
     }
 
+    /// How much to turn `deck_idx`'s music up before judging the colours
+    /// of its strip, as a linear gain: records are mastered at very
+    /// different levels, and the same hit must not change colour for it.
+    /// The strip's height is not to be scaled by it.
+    ///
+    /// A loaded track's is measured once, over the whole track. A THRU
+    /// deck's follows its last half minute. `1.0` where there is nothing
+    /// to judge by yet.
+    #[must_use]
+    pub fn peaks_colour_gain(&self, deck_idx: u64) -> f32 {
+        let state = lock_state(&self.state);
+        let Some(source) = state
+            .as_running()
+            .and_then(|running| peak_source_for(running, deck_idx))
+        else {
+            return 1.0;
+        };
+        match source {
+            PeakSource::File(f) => f.colour_gain,
+            PeakSource::Live {
+                stream,
+                sample_rate,
+                ..
+            } => {
+                let per_chunk = stream.samples_per_chunk();
+                let recent = 30 * *sample_rate as usize / per_chunk.max(1);
+                stream
+                    .buffer()
+                    .colour_gain(recent, *sample_rate, per_chunk)
+                    .unwrap_or(1.0)
+            }
+        }
+    }
+
     /// Fetch new [`PeakChunk`]s captured since `start_idx`,
     /// serialised as a raw byte buffer suitable for direct upload
     /// to a `MTLBuffer`. The Swift side reinterprets each 12-byte
@@ -6775,6 +6815,9 @@ fn background_analyze_and_install(
         }
     };
 
+    let colour_gain =
+        dub_peaks::colour_gain(&broadband, sample_rate, samples_per_broadband_chunk).unwrap_or(1.0);
+
     {
         let mut guard = lock_state(&state);
         let EngineState::Running(running) = &mut *guard else {
@@ -6784,6 +6827,7 @@ fn background_analyze_and_install(
             return;
         };
         let peaks = PeakSource::File(FilePeaks {
+            colour_gain,
             broadband,
             bands,
             onset,
@@ -7301,6 +7345,12 @@ fn analysis_target<'a>(
 /// lines belong to the parked tune.
 fn file_peaks_without_grid(p: OfflinePeaks) -> FilePeaks {
     FilePeaks {
+        colour_gain: dub_peaks::colour_gain(
+            &p.broadband,
+            p.sample_rate,
+            p.samples_per_broadband_chunk,
+        )
+        .unwrap_or(1.0),
         broadband: p.broadband,
         bands: p.bands,
         onset: p.onset,
@@ -8415,7 +8465,7 @@ mod tests {
         // 105→106: `controller_play`, `controller_plays`.
         // 106→107: `set_echo_hold` gone; a tap on a band's grid is final.
         // 107→108: `renew_next_key`.
-        assert_eq!(FFI_VERSION, 108);
+        assert_eq!(FFI_VERSION, 109);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {
@@ -9131,6 +9181,7 @@ mod tests {
             onset: Vec::new(),
             filtered: Vec::new(),
             sample_rate: 44_100,
+            colour_gain: 1.0,
             samples_per_broadband_chunk: 512,
             samples_per_band_chunk: 512,
             samples_per_onset_chunk: 512,
@@ -9185,6 +9236,7 @@ mod tests {
             onset: Vec::new(),
             filtered: Vec::new(),
             sample_rate: 44_100,
+            colour_gain: 1.0,
             samples_per_broadband_chunk: 64,
             samples_per_band_chunk: 512,
             samples_per_onset_chunk: 512,

@@ -67,24 +67,14 @@
 //  Height comes from the broadband `PeakChunk` min/max — the envelope
 //  is the geometry, the colour is the fragment.
 //
-//  Geometry (per-pixel-column max aggregation, the Mixxx primitive):
-//  each region (past / future) is one triangle strip of `2 ×
-//  chunksVisible` vertices where `chunksVisible` is the **drawn
-//  column count** (≈ region pixels along the time axis). For every
-//  drawn column the vertex stage loops over `chunksPerColumn`
-//  consecutive raw chunks and emits the max envelope + max
-//  per-band-group. This is the same operation Mixxx's
-//  `WaveformRendererRGB::draw` performs CPU-side; doing it in the
-//  vertex shader keeps the data path zero-copy. With 1 drawn column
-//  per drawable pixel the trapezoidal slices are ≥ 1 px tall, so the
-//  amplitude variance between adjacent raw chunks no longer creates
-//  the "pin-stripe / venetian-blind" comb pattern the un-aggregated
-//  version produced at high zoom.
+//  Geometry: one triangle strip of `2 × columns` vertices, from the
+//  oldest slice on screen to the newest. Every drawn column is the
+//  loudest of `chunksPerColumn` raw chunks (the max a pixel column needs
+//  so it does not comb), and lies where the middle of its audio belongs
+//  on the time axis (`StripAxis`), the same scale the grid lines use.
 //
-//  Vertical NDC layout (PRD §9.1 — vertical performance default):
-//      Past region:   y ∈ [+0.5, +1.0]   (top 25 %)
-//      Playhead line: y =  +0.5          (drawn as a SwiftUI overlay)
-//      Future region: y ∈ [-1.0, +0.5)   (bottom 75 %)
+//  Vertical layout (PRD §9.1 — the Performance default): the play line
+//  at y = +0.5, what has played above it, what is coming below.
 //
 //  Horizontal layout (Prep mode, M10.8) flips time onto the x-axis;
 //  the renderer flags this via `Uniforms.orientation` and the vertex
@@ -98,60 +88,40 @@ using namespace metal;
 /// `WaveformRenderer.WaveformUniforms` exactly — `memcpy`'d each
 /// frame from the host with no padding adjustment.
 struct Uniforms {
-    /// Ring offset of the oldest visible broadband (and filtered)
-    /// chunk for this region.
-    uint chunkOffset;
-    /// Number of broadband chunks in this region's draw.
-    uint chunksVisible;
-    /// > 0 ⇒ this is the past-region draw; == 0 ⇒ future region.
-    uint chunksAbovePlayhead;
+    /// The first drawn column's first chunk, on the track's own index:
+    /// below zero in the lead-in.
+    int firstChunk;
+    /// Drawn columns in the strip.
+    uint columns;
+    /// Raw chunks folded into one drawn column. ≥ 1.
+    uint chunksPerColumn;
+    /// Raw chunks per colour slot: a ratio of the two decimators, so it
+    /// is the same whatever rate the track or the interface runs at.
+    uint chunksPerBand;
+    /// How many chunks and colour slots there are. A column outside
+    /// `[0, peaksLen)` is empty groove and draws as silence whatever its
+    /// ring slot holds: the ring is never cleared between sources, so
+    /// those slots keep the last track's peaks, or THRU's.
+    uint peaksLen;
+    uint bandsLen;
+    /// The middle of the first column, in chunks from the play line, and
+    /// how far a chunk is in clip space.
+    float firstColumnCentre;
+    float ndcPerChunk;
     /// Amplitude scale in NDC. 0.95 leaves a small gutter so peaks
     /// don't kiss the deck-column edge.
     float yScale;
-    /// Audio samples per broadband chunk (for the band-ring lookup).
-    uint samplesPerPeakChunk;
-    /// Ring offset of the oldest visible band chunk for this region.
-    uint bandChunkOffset;
-    /// Audio samples per band chunk.
-    uint samplesPerBandChunk;
-    /// Power-of-two band-ring capacity. The vertex shader does
-    /// `(idx & (capacity - 1))` to wrap.
-    uint bandCapacity;
+    /// The natural log of the gain that brings this music to the level
+    /// the colours are tuned for (`dub_peaks::colour_gain`).
+    float colourLift;
     /// 0 = vertical (time→y), 1 = horizontal (time→x).
     uint orientation;
-    /// Raw broadband chunks aggregated into one drawn column. ≥ 1.
-    /// The vertex shader reads this many consecutive chunks starting
-    /// at `chunkOffset + chunkInWindow * chunksPerColumn` and emits
-    /// the max envelope + max per-band-group for that range.
-    uint chunksPerColumn;
-    /// Band-slot phase offset, in samples, of the visible region's
-    /// first peak chunk inside its containing band chunk. The shader
-    /// uses this to compute the correct band slot for every column,
-    /// not just the first one. See the doc comment on the host-side
-    /// `WaveformUniforms.bandStartPhaseSamples` for the off-by-one
-    /// bug it closes.
-    uint bandStartPhaseSamples;
-    /// Sub-chunk geometry shift in NDC for this region. Added to
-    /// every vertex's `timeNDC` so the displayed waveform position
-    /// advances by the *continuous* playhead delta per frame even
-    /// though the chunk indexing snaps to integer-pair boundaries.
-    /// See the host-side `WaveformUniforms.subChunkOffsetNDC` doc
-    /// for the smoothness rationale.
-    float subChunkOffsetNDC;
-    /// Fraction of this region's NDC span that holds content (`1.0`
-    /// normally; < 1.0 only near a track edge on a track too long for
-    /// the empty-groove zero-pad). The filled columns render at native
-    /// density anchored at the playhead; the rest stays background.
-    /// See the host-side `WaveformUniforms.regionFillFrac` doc.
-    float regionFillFrac;
-    /// The track's chunk index of this region's first raw chunk — below
-    /// zero in the lead-in — and how many chunks the track has. A column
-    /// outside `[0, peaksLen)` is empty groove and draws as silence
-    /// whatever its ring slot holds: the ring is never cleared between
-    /// sources, so those slots keep the last track's peaks, or THRU's.
-    int firstGlobalChunk;
-    uint peaksLen;
 };
+
+/// Ring sizes, `WaveformRenderer.chunkCapacity` / `bandChunkCapacity`.
+/// Powers of two, so the mask also wraps an index below zero.
+constant uint chunkRingMask = 1048576u - 1u;
+constant uint bandRingMask = 131072u - 1u;
 
 /// Whether a chunk index is on the track.
 static inline bool chunkOnTrack(int global, uint len) {
@@ -191,7 +161,36 @@ struct VertexOut {
     float peak;
 };
 
-/// Vertex shader. Two vertices per chunk at the chunk's time-centre:
+/// The loudest sample either side of zero in the column starting at
+/// `first`, as `(above, below)`. Chunks off the track count as silence.
+static inline float2 columnPeak(int first, constant Uniforms& u, constant PeakChunk* chunks) {
+    float2 peak = float2(0.0);
+    for (int i = 0; i < int(u.chunksPerColumn); ++i) {
+        if (!chunkOnTrack(first + i, u.peaksLen)) { continue; }
+        const PeakChunk pc = chunks[uint(first + i) & chunkRingMask];
+        peak = max(peak, float2(pc.maxSample, fabs(pc.minSample)));
+    }
+    return peak;
+}
+
+/// How far across the lane a sample value reaches.
+///
+/// The ends of the range are bent, the middle is as decoded. Quiet: a
+/// break or a fade at a twentieth of full scale was a thread of a few
+/// pixels, so small values are lifted (0.05 draws as 0.10; silence stays
+/// silence). Loud: a limited master sits at full scale almost everywhere
+/// and drew as a solid block, so above the knee it closes in on the
+/// gutter instead. Same for every song, whatever its level.
+static inline float laneReach(float sample, float ceiling) {
+    const float lifted = sample + 0.10 * max(1.0 - sample, 0.0) * sample / (sample + 0.04);
+    const float knee = 0.55;
+    if (lifted <= knee) { return lifted; }
+    const float range = ceiling - knee;
+    const float over = lifted - knee;
+    return min(knee + range * (over / (over + range)), 1.0);
+}
+
+/// Vertex shader. Two vertices per column at the middle of its audio:
 /// even `vid` = `-min` edge, odd `vid` = `+max` edge. Triangle strip
 /// topology stitches them into a continuous envelope.
 vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
@@ -199,258 +198,60 @@ vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
                                 constant PeakChunk* chunks     [[buffer(1)]],
                                 constant BandPeakChunk* bands  [[buffer(2)]]) {
     VertexOut out;
+    const int column = int(vid >> 1u);
+    const bool isMaxEdge = (vid & 1u) == 1u;
+    const int agg = int(u.chunksPerColumn);
+    const int first = u.firstChunk + column * agg;
 
-    const uint chunkInWindow = vid >> 1u;
-    const bool isMaxEdge     = (vid & 1u) == 1u;
+    // Each column holds ~3 ms of audio, so neighbours differ wildly and
+    // the outline reads as sticks of different heights. A ¼ ½ ¼ average
+    // over the neighbours joins them into one shape and keeps the hits.
+    const float2 envelope = 0.25 * columnPeak(first - agg, u, chunks)
+                          + 0.50 * columnPeak(first, u, chunks)
+                          + 0.25 * columnPeak(first + agg, u, chunks);
+    out.peak = max(envelope.x, envelope.y);
 
-    // Visibility guard. The renderer caps the draw count to
-    // `2 × chunksVisible`, but a one-off layout race could oversend
-    // vertices; collapse them onto the clear colour so they don't
-    // streak.
-    if (u.chunksVisible == 0u || chunkInWindow >= u.chunksVisible) {
-        out.position = float4(0, 0, 0, 0);
-        out.bands    = float3(0);
-        out.subBass  = 0.0;
-        out.peak     = 0.0;
-        return out;
-    }
-
-    // Per-drawn-column max aggregation. We span `chunksPerColumn`
-    // consecutive raw chunks (the broadband ring and the band ring
-    // are both addressed at this cadence) and take the per-band
-    // max + the broadband min/max envelope across the run. This is
-    // the operation Mixxx's CPU renderer performs once per pixel
-    // column and is the difference between a smooth filled
-    // envelope and a sub-pixel comb pattern when the trapezoidal
-    // strip's row height drops below 1 px.
-    const uint colStart = u.chunkOffset + chunkInWindow * u.chunksPerColumn;
-    const uint nAgg     = max(u.chunksPerColumn, 1u);
-    // The same column on the track's own index, for telling the track
-    // from the empty groove either side of it.
-    const int colGlobal = u.firstGlobalChunk + int(chunkInWindow * u.chunksPerColumn);
-
-    // **3-tap horizontal envelope smoothing (M11d.5 follow-up).**
+    // The colour slot whose analysis window is centred nearest the middle
+    // of the column. Slot k listens to two slots' worth of samples from
+    // its own start, so its centre is at `(k + 1) × chunksPerBand`.
     //
-    // The raw `max(chunk.maxSample / |chunk.minSample|)` aggregate
-    // jumps wildly between adjacent drawn columns because each
-    // column samples only ~ 2.9 ms of audio at 44.1 kHz × 64-
-    // sample peak chunks × 2 chunks/column. Music's true envelope
-    // is a continuous curve, so the eye reads our raw envelope as
-    // "tiny vertical sticks of different heights" instead of one
-    // smooth wave shape — the Mixxx-style look that fails the
-    // Serato side-by-side test.
-    //
-    // Fix: emit each column's amplitude as a weighted average of
-    // (column N-1, column N, column N+1) with weights (¼, ½, ¼).
-    // This is the cheapest possible spline approximation that
-    // still preserves transient peaks (because the centre weight
-    // dominates and the neighbours, being smaller, only soften
-    // the silhouette into the adjacent column instead of erasing
-    // the peak entirely). Boundary columns clamp to the centre's
-    // own value via `chunkInWindow > 0` / `< chunksVisible - 1`
-    // tests so we don't leak past the visible region.
-    //
-    // The kernel runs on the post-aggregation envelope so each
-    // tap is the same `nAgg`-chunk max we already trust. Cost is
-    // 2× extra `nAgg`-chunk loops per drawn vertex — negligible
-    // on Apple Silicon (the vertex shader is currently bandwidth-
-    // bound, not ALU-bound).
-    float maxPos  = 0.0;
-    float maxNeg  = 0.0;
-    {
-        float centrePos = 0.0;
-        float centreNeg = 0.0;
-        for (uint i = 0u; i < nAgg; ++i) {
-            if (!chunkOnTrack(colGlobal + int(i), u.peaksLen)) { continue; }
-            const PeakChunk pc = chunks[(colStart + i) & (1048576u - 1u)];
-            centrePos = max(centrePos, pc.maxSample);
-            centreNeg = max(centreNeg, fabs(pc.minSample));
-        }
-
-        float leftPos  = centrePos;
-        float leftNeg  = centreNeg;
-        if (chunkInWindow > 0u) {
-            const uint leftStart = colStart - u.chunksPerColumn;
-            leftPos = 0.0;
-            leftNeg = 0.0;
-            for (uint i = 0u; i < nAgg; ++i) {
-                if (!chunkOnTrack(colGlobal - int(u.chunksPerColumn) + int(i), u.peaksLen)) {
-                    continue;
-                }
-                const PeakChunk pc = chunks[(leftStart + i) & (1048576u - 1u)];
-                leftPos = max(leftPos, pc.maxSample);
-                leftNeg = max(leftNeg, fabs(pc.minSample));
-            }
-        }
-
-        float rightPos = centrePos;
-        float rightNeg = centreNeg;
-        if (chunkInWindow + 1u < u.chunksVisible) {
-            const uint rightStart = colStart + u.chunksPerColumn;
-            rightPos = 0.0;
-            rightNeg = 0.0;
-            for (uint i = 0u; i < nAgg; ++i) {
-                if (!chunkOnTrack(colGlobal + int(u.chunksPerColumn) + int(i), u.peaksLen)) {
-                    continue;
-                }
-                const PeakChunk pc = chunks[(rightStart + i) & (1048576u - 1u)];
-                rightPos = max(rightPos, pc.maxSample);
-                rightNeg = max(rightNeg, fabs(pc.minSample));
-            }
-        }
-
-        maxPos = 0.25 * leftPos + 0.5 * centrePos + 0.25 * rightPos;
-        maxNeg = 0.25 * leftNeg + 0.5 * centreNeg + 0.25 * rightNeg;
-    }
-
-    // Per-column band lookup with phase-correct slot indexing.
-    //
-    // **The bug this closes.** The band ring is cadenced at one
-    // slot per `samplesPerBandChunk` (512 at 44.1/48 kHz), an
-    // order of magnitude coarser than the broadband peak ring
-    // (64 samples). The host's `bandChunkOffset` points at the
-    // band slot that *contains* the visible region's first peak
-    // chunk, but that first peak chunk is generally **not** band-
-    // chunk-aligned — it sits some `bandStartPhaseSamples` into
-    // its band slot. The previous formula
-    //
-    //   bandIdx = bandChunkOffset + localSampleIdx
-    //                                / samplesPerBandChunk
-    //
-    // ignored that phase, so for any column whose local sample
-    // offset pushed past the next band-chunk boundary inside the
-    // region (which is `samplesPerBandChunk − bandStartPhase
-    // Samples` samples away, not `samplesPerBandChunk`), the
-    // shader read the band slot *one earlier* than the slot that
-    // actually contained that column's audio.
-    //
-    // As the playhead advanced, `bandStartPhaseSamples` cycled
-    // frame to frame, which moved the boundary column back and
-    // forth across every visible transient — the same audio
-    // position alternated between reading its correct band slot
-    // and the slot before it. Those two slots have different
-    // spectral content on any sharp transient, so the column's
-    // colour flipped at frame rate (most visibly purple ↔
-    // light-blue on hi-hats and cymbals, where the `b5` presence
-    // band feeds both `mid` and `high`).
-    //
-    // **The fix.** Add the phase offset before the integer
-    // division so each column's band slot lookup is computed
-    // against the same band-chunk grid the host used to place
-    // the region:
-    //
-    //   bandIdx = bandChunkOffset
-    //           + (bandStartPhaseSamples + localSampleIdx)
-    //             / samplesPerBandChunk
-    //
-    // With this, a specific audio chunk always lands in the same
-    // band slot regardless of where the playhead sits relative to
-    // band-chunk boundaries, and the flicker goes away without
-    // any smoothing kernel disturbing the colour palette. The
-    // amplitude path above is unaffected.
-    const uint localBaseChunk = chunkInWindow * u.chunksPerColumn;
-    const uint localSampleIdx = localBaseChunk * u.samplesPerPeakChunk;
-    const uint bandIdx = u.bandChunkOffset
-        + (u.bandStartPhaseSamples + localSampleIdx) / u.samplesPerBandChunk;
-    const BandPeakChunk bc = bands[bandIdx & (u.bandCapacity - 1u)];
-    // Off the track there is no colour either.
-    const float onTrack =
-        (chunkOnTrack(colGlobal, u.peaksLen)
-         || chunkOnTrack(colGlobal + int(nAgg) - 1, u.peaksLen)) ? 1.0 : 0.0;
-    const float maxSubBass = onTrack * bc.b0;
-    const float maxBass    = onTrack * max(bc.b0, bc.b1);
-    const float maxMid     = onTrack * max(max(max(bc.b2, bc.b3), bc.b4), bc.b5 * 0.92);
-    const float maxHigh    = onTrack * max(max(bc.b5 * 0.35, bc.b6), bc.b7);
-
-    out.bands = float3(maxBass, maxMid, maxHigh);
-    out.subBass = maxSubBass;
-    out.peak = max(maxPos, maxNeg);
-
-    // Amplitude edge. `pc.minSample` is signed and ≤ 0 for normal
-    // music; the envelope's lower edge is `pc.minSample`, the
-    // upper edge `pc.maxSample`. The visual envelope is symmetric
-    // around 0 (M10.5b convention), so we flip `minSample`'s sign
-    // here and let the strip topology fill the trapezoid.
-    const float amp = isMaxEdge ? maxPos : -maxNeg;
-    // Soft-knee amplitude companding (M12e dogfood). A brick-wall-
-    // limited master has |sample| ≈ 1.0 almost everywhere, so the old
-    // linear `amp * yScale` pinned the envelope flat against the frame
-    // and the whole strip read as a solid colour block. Instead: leave
-    // magnitudes below `knee` linear (quiet material keeps full vertical
-    // detail), and above it compress asymptotically toward `ceiling`
-    // (= yScale, the existing gutter) so loud peaks bunch *softly* just
-    // under the frame with a visible gradient rather than a hard clip.
-    // The map is C¹-continuous at the knee (unit slope both sides), so
-    // there is no kink where it engages. Tunable: raise `knee` for a
-    // punchier look, lower it for a flatter/compressed one.
-    const float knee = 0.55;
-    const float ceiling = u.yScale;
-    const float mag = fabs(amp);
-    float companded = mag;
-    if (mag > knee) {
-        const float range = ceiling - knee;
-        const float over = mag - knee;
-        companded = knee + range * (over / (over + range));
-    }
-    const float ampNDC = clamp(sign(amp) * companded, -1.0, 1.0);
-
-    // Time-axis NDC. Past region maps `chunkInWindow ∈ [0, K)` to
-    // `y ∈ [+1.0, +0.5]` (oldest at top, newest at the playhead).
-    // Future region maps `chunkInWindow ∈ [0, K)` to `y ∈ [+0.5, -1.0]`
-    // (oldest just under the playhead, newest at the bottom).
-    //
-    // `regionFillFrac` (= 1.0 normally) anchors the filled columns at
-    // the playhead (y = +0.5) and scales the span so content keeps its
-    // native density when the region is starved near a track edge —
-    // the unfilled remainder falls outside [−1, 1] / the region and
-    // shows as background, instead of the few available chunks being
-    // stretched across the whole region (the long-track lead-in warp).
-    const float frac = (u.chunksVisible > 1u)
-        ? float(chunkInWindow) / float(u.chunksVisible - 1u)
-        : 0.0;
-    float timeNDC;
-    if (u.chunksAbovePlayhead > 0u) {
-        // Past: playhead at +0.5, older columns step up toward +1.0.
-        timeNDC = 0.5 + 0.5 * u.regionFillFrac * (1.0 - frac);
+    // Counted in chunks, not samples: this went through the *interface's*
+    // sample rate once, and rounding a 44.1 kHz track's chunk to 70 of
+    // its 48 kHz samples read the colour 0.5 % too far along — 1.3 s
+    // late, four minutes into a song (found 2026-12-27).
+    const int perBand = max(int(u.chunksPerBand), 1);
+    const int twice = 2 * first + agg - perBand;
+    const int slot = min(twice > 0 ? twice / (2 * perBand) : 0, int(u.bandsLen) - 1);
+    // Off either end the nearest slot stands in: those columns have no
+    // height, and a colour of their own would only bleed into the first
+    // or last one that has.
+    if (slot >= 0) {
+        const BandPeakChunk bc = bands[uint(slot) & bandRingMask];
+        out.bands = float3(max(bc.b0, bc.b1),
+                           max(max(max(bc.b2, bc.b3), bc.b4), bc.b5 * 0.92),
+                           max(max(bc.b5 * 0.35, bc.b6), bc.b7));
+        out.subBass = bc.b0;
     } else {
-        // Future: playhead at +0.5, later columns step down toward -1.0.
-        timeNDC = 0.5 - 1.5 * u.regionFillFrac * frac;
+        out.bands = float3(0.0);
+        out.subBass = 0.0;
     }
 
-    // Add the sub-chunk geometry shift so the displayed waveform
-    // moves continuously between integer-chunk snap positions. This
-    // is the "make 60 fps actually look like 60 fps" fix. See the
-    // host-side `WaveformUniforms.subChunkOffsetNDC` doc for the
-    // full derivation. Sign-wise: past content needs to move toward
-    // +y (older direction) as the playhead advances continuously,
-    // and so does future content (toward +y, toward the playhead),
-    // so both regions get the same additive shift. The horizontal
-    // path below mirrors `timeNDC` into `xNDC = -timeNDC`, which
-    // turns `+y` into `-x` (leftward) — the correct scroll direction
-    // for the Prep-mode horizontal layout.
-    timeNDC += u.subChunkOffsetNDC;
+    const float ampNDC = isMaxEdge
+        ? laneReach(envelope.x, u.yScale) : -laneReach(envelope.y, u.yScale);
+    const float timeNDC =
+        0.5 - (u.firstColumnCentre + float(column * agg)) * u.ndcPerChunk;
 
-    // Vertical (default) puts time on y, amplitude on x.
-    // Horizontal swaps the two — the playhead lives at x = -0.5
-    // (= NDC 25 % from the left) for the same chunkInWindow-=-0
-    // start. The amplitude axis flips sign in horizontal so the
-    // `+max` edge sits *above* the time axis (positive y) and
-    // `-min` *below*, matching the eye's "up is louder" intuition.
-    if (u.orientation == 0u) {
-        out.position = float4(ampNDC, timeNDC, 0.0, 1.0);
-    } else {
-        // Horizontal: rotate 90° clockwise. Time runs left → right,
-        // playhead at x = -0.5 (mirrors the vertical "top = past"
-        // semantic: left = past, right = future).
-        const float xNDC = -timeNDC;
-        out.position = float4(xNDC, ampNDC, 0.0, 1.0);
-    }
+    // Vertical (default) puts time on y, amplitude on x, the play line at
+    // y = +0.5. Horizontal turns it by 90°: the past on the left, the
+    // play line at x = -0.5, the `+max` edge up.
+    out.position = u.orientation == 0u
+        ? float4(ampNDC, timeNDC, 0.0, 1.0)
+        : float4(-timeNDC, ampNDC, 0.0, 1.0);
     return out;
 }
 
-/// Fragment shader. Uses the perceptual band loudness values as
-/// perceptual values. Brightness comes from the column's loudest
-/// band; hue comes from a **calibrated** low/mid/high comparison.
+/// Fragment shader. Brightness comes from the column's loudest band; hue
+/// comes from a **calibrated** low/mid/high comparison.
 ///
 /// The calibration is not cosmetic. `dub-spectral`'s RMS-over-log-
 /// magnitude bands are structurally bass-heavy: on "Potential
@@ -459,19 +260,22 @@ vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
 /// colour in the same region, so the renderer must whiten the
 /// groups before deciding hue. The bias/gain below is a compressed-
 /// domain equal-loudness correction for this analysis path.
-fragment float4 waveformFragment(VertexOut in [[stage_in]]) {
-    const float bass = max(in.bands.x, 0.0);
-    const float mid  = max(in.bands.y, 0.0);
-    const float high = max(in.bands.z, 0.0);
-
-    const float3 raw = float3(bass, mid, high);
+fragment float4 waveformFragment(VertexOut in [[stage_in]],
+                                 constant Uniforms& u [[buffer(0)]]) {
+    // The bands arrive as `ln(1 + λ·|X|)`. Taking the 1 out leaves a true
+    // logarithm, where turning the music up is an addition: every record
+    // is brought to one level here, so how it was mastered no longer
+    // decides its colours (`colourLift`).
+    const float3 raw = log(max(exp(max(in.bands, 0.0)) - 1.0, 1e-3)) + u.colourLift;
     const float rawMax = max(max(raw.x, raw.y), raw.z);
+    const float peak = in.peak * exp(u.colourLift);
 
-    // Compressed-loudness scale: silence sits near 0; strong music
-    // in this analysis path lands around 8-12. Keep gate and brightness in
-    // that same domain instead of pretending the values are linear.
-    const float gate = smoothstep(0.02, 0.12, rawMax);
-    const float brightness = smoothstep(0.4, 11.5, rawMax) * gate;
+    // Strong music lands around 8-12, a quiet break around 4-6. Anything
+    // that sounds is drawn at least at `quietFloor`: a waveform the DJ
+    // cannot see is not there.
+    const float quietFloor = 0.42;
+    const float brightness = mix(quietFloor, 1.0, smoothstep(3.0, 11.0, rawMax))
+        * smoothstep(-2.0, 1.0, rawMax);
 
     // Serato-faithful anchors. After moving the 1.5-3.3 kHz
     // presence band (`b5`) into mid, guitars/strings and many vocal
@@ -490,7 +294,13 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]]) {
     // can win instead of just tinting red.
     const float3 bandBias = float3(9.45, 7.75, 5.75);
     const float3 bandGain = float3(1.00, 0.82, 1.00);
-    float3 calibrated = max((raw - bandBias) * bandGain, float3(0.0));
+    float3 over = raw - bandBias;
+    // A passage below every threshold used to come out colourless. It is
+    // the same music with the fader down: lift all three alike until the
+    // strongest stands `quietChroma` clear, and it keeps its colours.
+    const float quietChroma = 1.0;
+    over += max(quietChroma - max(max(over.x, over.y), over.z), 0.0);
+    float3 calibrated = max(over * bandGain, float3(0.0));
 
     // Loud, short columns with real low-band content are usually
     // kicks. Give those a modest low-band push so kick transients
@@ -499,37 +309,17 @@ fragment float4 waveformFragment(VertexOut in [[stage_in]]) {
     // this because their broadband peak is low and their low band
     // is weak.
     const float kickPush =
-        smoothstep(0.18, 0.42, in.peak) * smoothstep(0.25, 1.10, calibrated.x);
+        smoothstep(0.18, 0.42, peak) * smoothstep(0.25, 1.10, calibrated.x);
     calibrated.x *= mix(1.0, 1.35, kickPush);
     calibrated.y *= mix(1.0, 0.78, kickPush);
     const float chromaMax = max(max(calibrated.x, calibrated.y), calibrated.z);
-    float3 hue;
-    if (chromaMax > 0.03) {
-        const float3 weights = pow(saturate(calibrated / chromaMax), float3(1.45));
-        float3 mixRgb = weights.x * lowColor
-                      + weights.y * midColor
-                      + weights.z * highColor;
-        const float mixMax = max(max(mixRgb.r, mixRgb.g), mixRgb.b);
-        hue = mixRgb / max(mixMax, 1e-6);
-    } else {
-        hue = float3(1.0);
-    }
+    const float3 weights = pow(saturate(calibrated / max(chromaMax, 1e-6)), float3(1.45));
+    const float3 mixRgb = weights.x * lowColor
+                        + weights.y * midColor
+                        + weights.z * highColor;
+    const float3 hue = mixRgb / max(max(max(mixRgb.r, mixRgb.g), mixRgb.b), 1e-6);
 
-    // Serato's greyed details are quiet sub-bass/rumble columns,
-    // not quiet midrange instruments. The broadband peak says
-    // "quiet"; `subBass / rawMax` says "mostly below ≈ 80 Hz".
-    // Requiring both keeps green guitar/string notes alive while
-    // letting barely-audible low bed material recede.
-    const float quiet = 1.0 - smoothstep(0.08, 0.20, in.peak);
-    const float subFocus = smoothstep(0.62, 0.90, in.subBass / max(rawMax, 1e-6));
-    const float audibleMidTop = smoothstep(0.20, 0.85, max(calibrated.y, calibrated.z));
-    const float quietGrey = quiet * subFocus * (1.0 - 0.70 * audibleMidTop);
-    hue = mix(hue, float3(0.56), quietGrey);
-    const float finalBrightness = brightness * mix(0.30, 1.0, 1.0 - quietGrey);
-
-    const float3 rgb = saturate(hue * finalBrightness);
-
-    return float4(rgb, 1.0);
+    return float4(saturate(hue * brightness), 1.0);
 }
 
 // MARK: - Beat grid (B-24 Metal pass)

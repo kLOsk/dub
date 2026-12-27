@@ -251,6 +251,30 @@ impl PeakBuffer {
         }
     }
 
+    /// [`crate::colour_gain`] over the newest `recent` chunks, without
+    /// copying them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal `RwLock` is poisoned. See
+    /// [`Self::push_chunks`] for why this is the correct
+    /// surface for that condition.
+    #[must_use]
+    pub fn colour_gain(
+        &self,
+        recent: usize,
+        sample_rate: u32,
+        samples_per_chunk: usize,
+    ) -> Option<f32> {
+        let guard = self
+            .inner
+            .chunks
+            .read()
+            .expect("PeakBuffer poisoned; a producer panicked mid-write");
+        let from = guard.len().saturating_sub(recent);
+        crate::colour_gain(&guard[from..], sample_rate, samples_per_chunk)
+    }
+
     // ---- Per-band capture (M9.5b) ----------------------------------------
 
     /// Lock-free length query for the per-band side. Returns `0` if

@@ -236,8 +236,7 @@ final class PerformanceSnapshotTests: XCTestCase {
                 ScratchPadState(
                     pad: 0, name: "Horn", legend: side == .a ? "A" : "H", fault: .missing("horn.wav")),
                 ScratchPadState(
-                    pad: 1, name: "Rewind!", wave: DeckColumnState.waveFixture(1),
-                    legend: side == .a ? "S" : "J"),
+                    pad: 1, name: "Rewind!", legend: side == .a ? "S" : "J"),
                 ScratchPadState(pad: 2, legend: side == .a ? "D" : "K"),
                 ScratchPadState(pad: 3),
             ],
@@ -290,7 +289,7 @@ final class PerformanceSnapshotTests: XCTestCase {
         state.cues = (0..<8).map { CueSlotState(index: $0, legend: $0 < 5 ? "\($0 + 1)" : nil) }
         state.scratch[1].engaged = true
         snap(deckBg(columnFixture(state)),
-             width: 540, height: 436, named: "deck-column-quick-scratch")
+             width: 540, height: 414, named: "deck-column-quick-scratch")
     }
 
     /// The column at the width a 1792 pt window actually gives it —
@@ -298,14 +297,14 @@ final class PerformanceSnapshotTests: XCTestCase {
     /// The echo thrown: ECHO OUT lit, and as wide as it always is.
     func test_deckColumn_echoOut() {
         snap(deckBg(columnFixture(Self.columnState(echoEngaged: true))),
-             width: 540, height: 436, named: "deck-column-echo-out")
+             width: 540, height: 414, named: "deck-column-echo-out")
     }
 
     /// A THRU deck: no track, the record's tempo in the BPM slot. Heard
     /// and not yet confirmed, it reads dim.
     func test_deckColumn_thruTentative() {
         snap(deckBg(columnFixture(Self.thruColumnState(ThruTempoReadout(bpm: 133.4)))),
-             width: 540, height: 436, named: "deck-column-thru-tentative")
+             width: 540, height: 414, named: "deck-column-thru-tentative")
     }
 
     /// Tapped: solid, and the label says TAP in the deck's colour — the
@@ -313,7 +312,7 @@ final class PerformanceSnapshotTests: XCTestCase {
     func test_deckColumn_thruTapped() {
         snap(deckBg(columnFixture(Self.thruColumnState(
             ThruTempoReadout(bpm: 66.7, tapped: true, locked: true)))),
-             width: 540, height: 436, named: "deck-column-thru-tapped")
+             width: 540, height: 414, named: "deck-column-thru-tapped")
     }
 
     /// Needle up on THRU: waiting for a record, not "No track loaded";
@@ -321,7 +320,7 @@ final class PerformanceSnapshotTests: XCTestCase {
     func test_deckColumn_thruWaiting() {
         snap(deckBg(columnFixture(Self.thruColumnState(
             ThruTempoReadout(bpm: nil), hasRecord: false))),
-             width: 540, height: 436, named: "deck-column-thru-waiting")
+             width: 540, height: 414, named: "deck-column-thru-waiting")
     }
 
     /// A drum & bass record read at two-thirds, put right from the BPM's
@@ -329,12 +328,12 @@ final class PerformanceSnapshotTests: XCTestCase {
     func test_deckColumn_thruScaled() {
         snap(deckBg(columnFixture(Self.thruColumnState(
             ThruTempoReadout(bpm: 174.9, locked: true, scale: 1.5)))),
-             width: 540, height: 436, named: "deck-column-thru-scaled")
+             width: 540, height: 414, named: "deck-column-thru-scaled")
     }
 
     func test_deckColumn_wideWindow() {
         snap(deckBg(columnFixture(Self.columnState(loopBeats: 2))),
-             width: 540, height: 436, named: "deck-column-wide")
+             width: 540, height: 414, named: "deck-column-wide")
     }
 
     /// The suggested track shares the artist's line: it is cut short before
@@ -353,13 +352,13 @@ final class PerformanceSnapshotTests: XCTestCase {
         header.sourceControl = .timecode
         let track = "Baddadan (extended mix) (feat. IRah, Flowdan) · Chase & Status"
         state.header = DeckColumnHeader(header, suggestion: track)
-        snap(deckBg(columnFixture(state)), width: 540, height: 436, named: "deck-column-suggestion")
+        snap(deckBg(columnFixture(state)), width: 540, height: 414, named: "deck-column-suggestion")
         snap(deckBg(columnFixture(state)),
-             width: DubLayout.performanceDeckColumnMinWidth, height: 436,
+             width: DubLayout.performanceDeckColumnMinWidth, height: 414,
              named: "deck-column-suggestion-floor")
         state.header.trackArtist = "Oppidan, Cutty Ranks, Chase & Status, Bou, IRah, Flowdan & Trigga"
         snap(deckBg(columnFixture(state)),
-             width: DubLayout.performanceDeckColumnMinWidth, height: 436,
+             width: DubLayout.performanceDeckColumnMinWidth, height: 414,
              named: "deck-column-suggestion-long-artist")
     }
 
@@ -369,7 +368,7 @@ final class PerformanceSnapshotTests: XCTestCase {
         var state = Self.columnState()
         state.cuesFrom = "traktor"
         snap(deckBg(columnFixture(state)),
-             width: DubLayout.performanceDeckColumnMinWidth, height: 436,
+             width: DubLayout.performanceDeckColumnMinWidth, height: 414,
              named: "deck-column-imported-cues")
     }
 
@@ -377,7 +376,7 @@ final class PerformanceSnapshotTests: XCTestCase {
     /// the arrangement a 960 pt window produces.
     func test_deckColumn_atItsFloor() {
         snap(deckBg(columnFixture(Self.columnState())),
-             width: DubLayout.performanceDeckColumnMinWidth, height: 436,
+             width: DubLayout.performanceDeckColumnMinWidth, height: 414,
              named: "deck-column-floor")
     }
 
@@ -386,7 +385,7 @@ final class PerformanceSnapshotTests: XCTestCase {
     /// deck A, so the numbers sit beside the strip on both.
     func test_deckColumn_deckB_wideWindow() {
         snap(deckBg(columnFixture(Self.columnState(side: .b, loopBeats: 2))),
-             width: 540, height: 436, named: "deck-column-b-wide")
+             width: 540, height: 414, named: "deck-column-b-wide")
     }
 
     /// Deck B, nothing loaded, echo engaged — the empty state has to
@@ -398,7 +397,7 @@ final class PerformanceSnapshotTests: XCTestCase {
         state.hasTrack = false
         state.isPlaying = false
         snap(deckBg(columnFixture(state)),
-             width: 540, height: 436, named: "deck-column-b-no-track")
+             width: 540, height: 414, named: "deck-column-b-no-track")
     }
 
     // MARK: - Global rack bar
@@ -480,7 +479,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             var state = DeckColumnState.loadedFixture(side: side)
             state.controllerPlays = plays
             state.fxAvailable = fx
-            snap(deckBg(columnFixture(state)), width: 641, height: 436, named: "deck-column-controller-\(name)")
+            snap(deckBg(columnFixture(state)), width: 641, height: 414, named: "deck-column-controller-\(name)")
         }
         snap(deckBg(ControllerDeckSwitch(fx: true)), width: 90, height: 30, named: "controller-switch-fx-table")
     }
@@ -490,10 +489,10 @@ final class PerformanceSnapshotTests: XCTestCase {
     func test_deckColumn_full() {
         for side in [DeckSide.a, .b] {
             snap(deckBg(columnFixture(.loadedFixture(side: side))),
-                 width: 641, height: 436, named: "deck-column-full-\(side == .a ? "a" : "b")")
+                 width: 641, height: 414, named: "deck-column-full-\(side == .a ? "a" : "b")")
         }
         snap(deckBg(columnFixture(.loadedFixture(side: .a))),
-             width: DubLayout.performanceDeckColumnMinWidth, height: 436,
+             width: DubLayout.performanceDeckColumnMinWidth, height: 414,
              named: "deck-column-full-floor")
     }
 
@@ -503,7 +502,7 @@ final class PerformanceSnapshotTests: XCTestCase {
         var state = DeckColumnState.loadedFixture(side: .a)
         state.loopEngaged = false
         state.cueHit = CueHit(index: 1, held: true)
-        snap(deckBg(columnFixture(state)), width: 641, height: 436, named: "deck-column-cue-lit")
+        snap(deckBg(columnFixture(state)), width: 641, height: 414, named: "deck-column-cue-lit")
     }
 
     /// Over the strip, at its cap and at its floor: a locked grid, a moving

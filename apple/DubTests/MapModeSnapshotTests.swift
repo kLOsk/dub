@@ -77,7 +77,7 @@ final class MapModeSnapshotTests: XCTestCase {
                 state: .loadedFixture(side: .a)
             ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                 .environment(\.dubMapping, mapping),
-            width: 641, height: 436, named: "deck-column-map-armed")
+            width: 641, height: 414, named: "deck-column-map-armed")
     }
 
     /// Map mode with a MIDI controller plugged in: a pad on LOOP, its cap
@@ -92,7 +92,7 @@ final class MapModeSnapshotTests: XCTestCase {
                     state: .loadedFixture(side: .a)
                 ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                     .environment(\.dubMapping, mapping),
-                width: 641, height: 436, named: "deck-column-map-midi")
+                width: 641, height: 414, named: "deck-column-map-midi")
         }
     }
 
@@ -156,7 +156,7 @@ final class MapModeSnapshotTests: XCTestCase {
                     state: .loadedFixture(side: .a)
                 ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                     .environment(\.dubMapping, mapping),
-                width: 641, height: 436, named: "deck-column-map-x1")
+                width: 641, height: 414, named: "deck-column-map-x1")
         }
     }
 
@@ -170,7 +170,7 @@ final class MapModeSnapshotTests: XCTestCase {
                     state: .loadedFixture(side: .b)
                 ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                     .environment(\.dubMapping, mapping),
-                width: 641, height: 436, named: "deck-column-map-x1-given")
+                width: 641, height: 414, named: "deck-column-map-x1-given")
             DubKeymapStore.shared.controllers = [KontrolLayout.f1.device]
             snap(
                 GlobalRackBar(state: .fixture(focus: .a))

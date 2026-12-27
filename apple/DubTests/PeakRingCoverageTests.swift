@@ -123,23 +123,56 @@ final class PeakRingCoverageTests: XCTestCase {
     /// A THRU deck has no playhead: its window is the newest chunks, not
     /// the record's first second.
     func testALiveDeckIngestsAtTheNewestChunk() {
-        let budget = UInt64(WaveformRenderer.maxChunksIngestPerFrame)
-        let len = budget * 40
         let live = WaveformRenderer.ingestWindow(
-            playheadSecs: 0, chunkDurSecs: 1.0 / 750, len: len, liveEdge: true)
-        XCTAssertEqual(live, (len - budget)..<len)
+            playhead: 0, behind: 400, ahead: 1_300, len: 330_000, liveEdge: true)
+        XCTAssertEqual(live.upperBound, 330_000)
+        XCTAssertGreaterThanOrEqual(live.count, 2 * WaveformRenderer.minIngestReach)
         let short = WaveformRenderer.ingestWindow(
-            playheadSecs: 0, chunkDurSecs: 1.0 / 750, len: 10, liveEdge: true)
+            playhead: 0, behind: 400, ahead: 1_300, len: 10, liveEdge: true)
         XCTAssertEqual(short, 0..<10)
     }
 
-    /// A loaded track still centres on its playhead.
+    /// A loaded track centres on its playhead.
     func testALoadedDeckIngestsAroundThePlayhead() {
-        let budget = UInt64(WaveformRenderer.maxChunksIngestPerFrame)
-        let len = budget * 40
         let window = WaveformRenderer.ingestWindow(
-            playheadSecs: Double(budget * 10) / 750, chunkDurSecs: 1.0 / 750,
-            len: len, liveEdge: false)
-        XCTAssertEqual(window, (budget * 10 - budget / 2)..<(budget * 10 + budget / 2))
+            playhead: 80_000.7, behind: 400, ahead: 1_300, len: 330_000, liveEdge: false)
+        let reach = UInt64(WaveformRenderer.minIngestReach)
+        XCTAssertLessThanOrEqual(window.lowerBound, 80_000 - reach)
+        XCTAssertGreaterThanOrEqual(window.upperBound, 80_000 + reach)
+        XCTAssertLessThan(window.count, 10_000)
+    }
+
+    /// Everything a strip shows is fetched, however tall it is: at 0.25× a
+    /// 2 000 px strip shows 6 000 chunks ahead, and a fixed 4 096 left its
+    /// bottom third with the last song's peaks.
+    func testATallStripAtTheWidestZoomIsFetchedWhole() {
+        for pixels in [872, 1_365, 1_600, 2_000, 2_880] {
+            for rate in [0.92, 1.0, 1.08, 1.5] {
+                let axis = StripAxis(
+                    playheadChunk: 100_000.4, chunksPerPixel: 4 * rate,
+                    timeAxisPixels: pixels, chunksPerColumn: 4)
+                let window = WaveformRenderer.ingestWindow(
+                    playhead: axis.playheadChunk, behind: axis.chunksBehind,
+                    ahead: axis.chunksAhead, len: 1_000_000, liveEdge: false)
+                let first = axis.firstColumnChunk - Int64(axis.chunksPerColumn)
+                let last = axis.firstColumnChunk
+                    + Int64((axis.columns + 1) * axis.chunksPerColumn)
+                XCTAssertLessThanOrEqual(Int64(window.lowerBound), first)
+                XCTAssertGreaterThanOrEqual(Int64(window.upperBound), last)
+            }
+        }
+    }
+
+    /// Off either end of the track the window stays on it.
+    func testAPlayheadOffTheTrackAsksForNothingThatIsNotThere() {
+        for playhead in [-9_000.0, 0, 50_000, 61_000, .infinity, -.infinity] {
+            let window = WaveformRenderer.ingestWindow(
+                playhead: playhead, behind: 400, ahead: 1_300, len: 50_000, liveEdge: false)
+            XCTAssertLessThanOrEqual(window.upperBound, 50_000)
+            XCTAssertFalse(window.isEmpty)
+        }
+        XCTAssertTrue(
+            WaveformRenderer.ingestWindow(
+                playhead: 5, behind: 400, ahead: 1_300, len: 0, liveEdge: false).isEmpty)
     }
 }

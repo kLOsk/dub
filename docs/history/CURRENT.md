@@ -69,8 +69,7 @@ gate is local-only because GitHub CI has no macOS app job.
   one quiet notice pointing at the tab.
 - **A sample pad says when its file is gone (2026-11-16).** A SAMPLES
   tile or Quick Scratch pad whose file is missing or unreadable wears a
-  red **MISSING** / **UNREADABLE** badge where its shape would be (it
-  read as still loading); Quick Scratch refuses it rather than parking
+  red **MISSING** / **UNREADABLE** badge (it read as still loading); Quick Scratch refuses it rather than parking
   the tune for silence. **Rename…** on either pad's right-click names
   the slot (`SampleSlot.name`, persisted; a new file drops the name).
 - **C-30, the poll's Swift-side allocations, have a baseline**
@@ -82,6 +81,25 @@ gate is local-only because GitHub CI has no macOS app job.
 
 **Since alpha.5, on `main`:**
 
+- **The waveform's colours are the song's (FFI 109, 2026-12-27; not on the rig
+  yet).** They slid off the shape whenever song and interface ran at different
+  rates, depended on how loud a record was mastered, and a quiet part came out
+  black or grey. Fixed at the root: colours are counted in the track's own
+  chunks, `peaks_colour_gain` takes the mastering level out, and quiet music
+  keeps its colours, a floor brightness and a little more height (0.05 of full
+  scale draws as 0.10; the loud end is as before). One axis for strip, grid,
+  cues and loop (`StripAxis`), so nothing hops at the play line. A strip taller
+  than 1365 px at 0.25× is fetched whole, and a mouse drag moves the music
+  exactly as far as the pointer. Colour constants were *not* retuned: Daniel
+  looks first. `quietGrey` is gone with the reason for it.
+- **The FLX2's crossfader cuts** (2026-12-27, Daniel: "never transition"). It
+  had a ramp over the last 5 % at each end, 23 ms of fade under their own hand;
+  now a channel is open or shut, with a gap between the two so a resting fader
+  does not flutter. Cuts are placed to the sample at the hand's time plus the
+  wheels' look-back (9 ms at 256 frames), where they used to land on the next
+  block, and two inside one block swallowed each other.
+- **Quick Scratch pads are a key and a name** (2026-12-27): their little
+  waveform is gone and the row is 34 pt, so the deck column is 414 pt (was 436).
 - **Wrong cables play, and a rip says what it missed (FFI 101, 2026-12-24;
   review items 10 to 12, same branch, not on the rig yet).** *Cables:* left and
   right swapped, or one side reversed, turned the carrier backward and the deck

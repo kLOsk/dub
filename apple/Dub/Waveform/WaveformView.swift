@@ -25,7 +25,9 @@ import DubCore
 ///
 /// `false` — beat grid renders in Metal inside `WaveformRenderer`
 /// (production default since M11d.5 round 6). `true` re-enables
-/// the legacy SwiftUI `Canvas` overlay for A/B comparison only.
+/// the legacy SwiftUI `Canvas` overlay for A/B comparison only. It still
+/// works out the strip's old two-region geometry; the renderer's is
+/// `StripAxis` since 2026-12-27.
 private let beatGridOverlayEnabled = false
 
 /// M10.5s vinyl-style scratch callbacks for the zoomed waveform.
@@ -261,12 +263,14 @@ struct WaveformView: View {
         in size: CGSize,
         handler: WaveformScrubHandler
     ) -> some View {
-        // The same axis the renderer draws: a pixel is a slice of the
+        // The same axis the renderer draws: a point is a slice of the
         // room's time, so at +5 % it is a little more of the track.
         // Without the rate here a mouse scratch would move the stylus
-        // a different distance than the waveform under it.
-        let secsPerPixel = Double(WaveformRenderer.secsPerPixel(
-            sampleRate: engine.sampleRate())) * timeAxisZoom
+        // a different distance than the waveform under it. It came from
+        // the interface's sample rate once and fell 8 % short of the
+        // picture at 48 kHz (2026-12-27).
+        let secsPerPoint = WaveformRenderer.secsPerPoint(
+            timeAxisZoom: timeAxisZoom, displayScale: Double(displayScale))
         Color.clear
             .contentShape(Rectangle())
             .gesture(
@@ -296,7 +300,7 @@ struct WaveformView: View {
                             // forward rate.
                             deltaPx = value.startLocation.x - value.location.x
                         }
-                        let offsetSecs = Double(deltaPx) * secsPerPixel
+                        let offsetSecs = Double(deltaPx) * secsPerPoint
                             * (platterRate ?? WaveformRenderer.drawnAxisRate(deckIdx: deckIdx))
                         // `onBegan` is idempotent on the host side
                         // (the model's `scratchBegin` ignores

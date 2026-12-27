@@ -111,7 +111,8 @@ struct SampleCut: Equatable {
     // MARK: What is on show
 
     var secsPerPoint: Double {
-        WaveformRenderer.referenceSecsPerPixel * Self.zooms[zoomIndex] * Double(scale)
+        WaveformRenderer.secsPerPoint(
+            timeAxisZoom: Self.zooms[zoomIndex], displayScale: Double(scale))
     }
 
     var windowSecs: Double { Double(width) * secsPerPoint }

@@ -42,114 +42,21 @@ import simd
 
 import DubCore
 
-/// CPU-side mirror of `Shaders.metal`'s `Uniforms` struct. Field
-/// order, type, and padding match exactly so we `memcpy` it into
-/// the uniforms buffer with no per-frame allocation.
-///
-/// Fifteen 4-byte fields = 60 bytes total. Padded out to 64 bytes by
-/// the per-region stride below (see `uniformStridePerRegion`).
-private struct WaveformUniforms {
-    /// First *raw* broadband chunk for this region (ring offset).
-    /// The shader multiplies `chunkInWindow × chunksPerColumn` and
-    /// adds this base to address its aggregation window.
-    var chunkOffset: UInt32
-    /// Number of *drawn columns* in this region's strip. Each
-    /// drawn column emits 2 vertices and aggregates
-    /// `chunksPerColumn` raw chunks under the hood.
-    var chunksVisible: UInt32
-    /// `> 0` ⇒ past region draw; `0` ⇒ future region draw. Mirrors
-    /// `chunksAbove` on the host so the shader can pick the right
-    /// time-→-NDC mapping without an extra flag.
-    var chunksAbovePlayhead: UInt32
-    var yScale: Float
-    var samplesPerPeakChunk: UInt32
-    /// First *raw* band chunk for this region (ring offset).
-    var bandChunkOffset: UInt32
-    var samplesPerBandChunk: UInt32
-    var bandCapacity: UInt32
-    /// 0 = vertical (PRD §9.1 default), 1 = horizontal (Prep mode).
-    var orientation: UInt32
-    /// Raw broadband chunks aggregated into one drawn column. ≥ 1.
-    /// Set to `chunksPerPixel` (= 2) so each drawn column maps to
-    /// exactly one drawable pixel along the time axis — the
-    /// trapezoidal strip slices are then ≥ 1 px tall and don't
-    /// stair-step into a sub-pixel comb pattern.
+/// CPU-side mirror of `Shaders.metal`'s `Uniforms` struct (the fields are
+/// explained there). Field order, type, and padding match exactly so we
+/// `memcpy` it into the uniforms buffer with no per-frame allocation.
+struct WaveformUniforms {
+    var firstChunk: Int32
+    var columns: UInt32
     var chunksPerColumn: UInt32
-    /// **Band-slot phase offset, in samples**, of the visible
-    /// region's first peak chunk relative to its containing band
-    /// chunk's left edge. Computed as
-    /// `(pastFirstGlobalChunk × samplesPerPeakChunk) mod
-    /// samplesPerBandChunk` (the Euclidean-mod variant for
-    /// negative empty-groove indices).
-    ///
-    /// The shader uses this to compute the correct band slot for
-    /// any column inside the region:
-    ///
-    ///   bandIdx = bandChunkOffset
-    ///           + (bandStartPhaseSamples + localSampleIdx)
-    ///             / samplesPerBandChunk
-    ///
-    /// Without this field, columns past the first
-    /// `(samplesPerBandChunk − bandStartPhaseSamples) /
-    /// samplesPerPeakChunk` boundary inside the visible region
-    /// read the band slot *one earlier* than the one that actually
-    /// contains them, which on consecutive frames produced the
-    /// visible colour flicker on transients — the same audio
-    /// position alternated between two band slots whose
-    /// dominant-band ratios differed.
-    var bandStartPhaseSamples: UInt32
-    /// **Sub-chunk geometry shift, in NDC units**, that slides the
-    /// entire region's vertices to compensate for the chunk-pair
-    /// snap of `playheadChunkSigned`.
-    ///
-    /// **Motivation.** The data ring is addressed by integer peak-
-    /// chunk indices, and `playheadChunkSigned` is pair-snapped so
-    /// the column-to-chunk pair stays stable across frames (needed
-    /// for stable peak-amplitude aggregation). The natural side
-    /// effect is that the displayed playhead moves in integer-chunk
-    /// jumps of 0/2/4/... per frame, and at 60 fps + 44.1 kHz the
-    /// per-frame jump alternates 10 → 12 → 10 → 12 chunks (5/6
-    /// columns each). The eye reads that 5/6-column-per-frame
-    /// stepped motion as a low-refresh-rate scroll even though
-    /// the Metal pipeline runs at the full display refresh.
-    ///
-    /// **What this offset does.** The host computes the *continuous*
-    /// playhead chunk (`pos.playheadSecsUnclamped / peakDur`) and
-    /// subtracts the snapped integer playhead, yielding a fractional
-    /// ε ∈ [0, chunksPerColumn). Converted into NDC for this region
-    /// (using its own `chunksVisible`/`NDC span` ratio so past and
-    /// future shift by the same physical amount), this offset is
-    /// added to every vertex's `timeNDC` in the shader. Net effect:
-    /// the data still snaps to integer-chunk positions inside the
-    /// ring (so colours and amplitude are stable, see the bandStart
-    /// PhaseSamples field for the colour story) but the *visible*
-    /// position of every chunk is rendered at its true continuous
-    /// playhead-relative location. Per-frame visual advance becomes
-    /// the constant continuous rate (~5.75 logical pixels at 60 fps
-    /// + 44.1 kHz on a Retina deck column) instead of alternating
-    /// 5 ↔ 6 logical-pixel jumps, which is what the eye wants for
-    /// "smooth at display refresh rate" scrolling.
-    var subChunkOffsetNDC: Float
-    /// **Fraction of this region's NDC span that actually holds
-    /// content** — `1.0` in the common case. Below `1.0` only when the
-    /// playhead is close enough to a track edge that the region has
-    /// fewer chunks than its pixel budget *and* the empty-groove
-    /// zero-pad doesn't fit (tracks longer than the ring, > ~25 min).
-    /// The shader anchors the filled columns at the playhead at native
-    /// density and leaves the unfilled remainder as background, instead
-    /// of stretching the few available chunks across the whole region
-    /// (which warped + wobbled the lead-in on long tracks). `1.0`
-    /// reproduces the original full-span mapping exactly.
-    var regionFillFrac: Float
-    /// The track's own chunk index of this region's first raw chunk
-    /// (negative in the lead-in), and the track's chunk count. The shader
-    /// draws a column outside `[0, peaksLen)` as silence whatever its
-    /// ring slot holds — `reset()` does not clear the ring, so the slots
-    /// either side of a track keep the last source's peaks: the "ghost
-    /// waveform" before a track's start and after its end (Daniel,
-    /// 2026-12-06).
-    var firstGlobalChunk: Int32
+    var chunksPerBand: UInt32
     var peaksLen: UInt32
+    var bandsLen: UInt32
+    var firstColumnCentre: Float
+    var ndcPerChunk: Float
+    var yScale: Float
+    var colourLift: Float
+    var orientation: UInt32
 }
 
 /// Renderer orientation. Vertical is the Performance-mode default
@@ -301,7 +208,7 @@ private struct BandPeakChunkLayout {
 /// for, and what to fetch to cover a window. Pure, so it tests.
 ///
 /// **Why this exists.** Every frame the renderer keeps a window of
-/// `maxChunksIngestPerFrame` chunks around the playhead in the ring.
+/// `ingestWindow`'s chunks around the playhead in the ring.
 /// It used to re-copy the *whole* window — across the FFI, into a
 /// `Data`, into the `MTLBuffer` — whenever the playhead crossed a
 /// chunk. A colour-band chunk is 512 samples, ~11 ms, so that was
@@ -567,12 +474,12 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
 
     // MARK: Configuration
 
-    /// Maximum broadband / band chunks copied from the engine into
-    /// the GPU ring per draw call. A whole-track ingest after
-    /// `reset()` was blocking scrub clicks for hundreds of ms on
-    /// load / jump; the visible column only needs the neighbourhood
-    /// around the playhead anyway.
-    static let maxChunksIngestPerFrame: Int = 8192
+    /// Broadband / band chunks kept in the GPU ring on each side of the
+    /// playhead, at least: enough that a scrub or a pull-back finds its
+    /// picture there. A whole-track ingest after `reset()` was blocking
+    /// scrub clicks for hundreds of ms on load / jump. A strip that shows
+    /// more than this gets what it shows (`ingestWindow`).
+    static let minIngestReach: Int = 4096
 
     /// Power-of-two number of broadband chunks the GPU ring buffer
     /// can hold. 2^20 ≈ 23 min of audio at 48 kHz / 64-sample
@@ -612,11 +519,6 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
     /// Fraction of the deck column reserved for the *past* region
     /// (above the playhead per PRD §9.1).
     static let pastRegionFraction: Double = 0.25
-
-    /// Raw broadband chunks per drawable pixel along the time axis.
-    /// ~2.67 ms / px at 48 kHz / 64-sample chunks → a typical
-    /// ~640 px-tall deck column shows ≈ 1.7 s of audio.
-    nonisolated private static let chunksPerPixel: Double = 2.0
 
     /// Raw chunks aggregated into one drawn column. Set equal to
     /// `chunksPerPixel` so the geometry emits one trapezoidal
@@ -787,17 +689,12 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
     /// pattern. 4 samples is cheap on Apple Silicon.
     nonisolated public static let sampleCount: Int = 4
 
-    /// Audio seconds represented by one pixel along the time axis,
-    /// given the engine's current sample rate. Mirror of the
-    /// renderer's `chunksPerPixel × samplesPerPeakChunk / sampleRate`
-    /// formula so a click-scrub gesture lands on the same chunk
-    /// the user clicked.
-    nonisolated public static func secsPerPixel(
-        sampleRate: UInt32,
-        samplesPerPeakChunk: UInt32 = defaultSamplesPerPeakChunk
+    /// Room-seconds per *point* of the strip: what a mouse has to know to
+    /// keep the waveform under it. A point is `displayScale` pixels.
+    nonisolated public static func secsPerPoint(
+        timeAxisZoom: Double, displayScale: Double
     ) -> Double {
-        let sr = max(1.0, Double(sampleRate))
-        return chunksPerPixel * Double(samplesPerPeakChunk) / sr
+        referenceSecsPerPixel * timeAxisZoom * max(1, displayScale)
     }
 
     /// Room-seconds per drawable pixel at `timeAxisZoom == 1` — the
@@ -851,14 +748,6 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         return timeAxisZoom * rate * (referenceSecsPerPixel / peakDurSecs)
     }
 
-    /// Byte stride between the past-region and future-region
-    /// uniform slots inside one per-frame uniform buffer. The
-    /// `Uniforms` struct itself is 52 bytes naturally; we round to
-    /// 64 to satisfy the 32-byte `setVertexBuffer(offset:)`
-    /// constant-buffer alignment Metal guarantees on every Apple
-    /// GPU family.
-    nonisolated public static let uniformStridePerRegion: Int = 64
-
     // MARK: Dependencies
 
     let device: MTLDevice
@@ -907,9 +796,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
     /// writing into a uniform buffer the GPU is still reading.
     private let inflightSemaphore = DispatchSemaphore(value: maxFramesInFlight)
 
-    /// Triple-buffered uniforms — one slot per inflight frame, two
-    /// regions (past + future) packed per buffer at offsets 0 and
-    /// `uniformStridePerRegion`.
+    /// Triple-buffered uniforms — one per inflight frame.
     private var uniformBuffers: [MTLBuffer] = []
     private var uniformIndex: Int = 0
 
@@ -949,22 +836,15 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
     /// ring + cadence cache and re-ingests from chunk 0.
     private var lastSeenPeaksGeneration: UInt64 = 0
 
-    /// Cached chunk cadences (samples per chunk). Read once on the
-    /// first non-empty poll; broadband / band lookup ratio in the
-    /// shader depends on these.
-    ///
-    /// **Unit warning**: peak chunks are originally cadenced in
-    /// **track** frames (e.g. 64 frames at 44.1 kHz). When the
-    /// engine SR ≠ track SR, `round(peakDurSecs × engineSR)`
-    /// introduces a ~0.5 %-per-chunk systematic error that
-    /// compounds over the track length. We avoid that by using
-    /// `peakChunkDurationSecs` (f64, exact) directly for the
-    /// cumulative `elapsed_secs → playhead_chunk` mapping. The
-    /// integer fields below are kept only for the band cross-ref
-    /// math, which sees small visible-region chunk indices where
-    /// the rounded error stays imperceptible.
-    private var samplesPerPeakChunk: UInt32 = 64
-    private var samplesPerBandChunk: UInt32 = 512
+    /// Raw chunks per colour slot. From the two decimators' own cadences,
+    /// never through a sample rate: the interface's is not the track's.
+    private var chunksPerBand: UInt32 = 8
+
+    /// How far to turn this music up before its colours are judged
+    /// (`peaksColourGain`). A track's is fixed; a THRU deck's follows the
+    /// record, eased so the colours never step.
+    private var colourGain: Float = 1
+    private var colourGainReadAt: CFTimeInterval = 0
 
     /// Real-time duration of one broadband peak chunk in seconds —
     /// the **exact** value as reported by the engine. The
@@ -1167,8 +1047,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         self.beatGridVertexCapacities = Array(
             repeating: 0, count: WaveformRenderer.maxFramesInFlight)
 
-        let uniformStride = WaveformRenderer.uniformStridePerRegion
-        let uniformBytesPerBuffer = uniformStride * 2
+        let uniformBytesPerBuffer = MemoryLayout<WaveformUniforms>.stride
         var uniforms: [MTLBuffer] = []
         for idx in 0..<WaveformRenderer.maxFramesInFlight {
             guard let buf = device.makeBuffer(
@@ -1467,8 +1346,9 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         lastSeenPeaksLen = 0
         lastSeenBandPeaksLen = 0
         lastSeenPeaksGeneration = 0
-        samplesPerPeakChunk = 64
-        samplesPerBandChunk = 512
+        chunksPerBand = 8
+        colourGain = 1
+        colourGainReadAt = 0
         peakChunkDurationSecs = 0.0
         beatGridFetchCooldown = 0
         beatGridState.withLock { state in
@@ -1683,23 +1563,16 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         if let held = heldSecs.withLock({ $0 }) {
             pos.playheadSecsUnclamped = held
         }
-        // A deck with no track (THRU, a rip capture) has no playhead: the
-        // strip draws the newest chunk, so that is where the ring must be.
-        ingestNewChunks(
-            playheadSecs: pos.playheadSecsUnclamped, liveEdge: !pos.hasTrack,
-            bufferIndex: uniformIndex)
-        ingestNewBandChunks(
-            playheadSecs: pos.playheadSecsUnclamped, liveEdge: !pos.hasTrack,
-            bufferIndex: uniformIndex)
 
-        // 2. Compute the visible window.
-        //
-        // Piecewise layout: the time axis is whichever drawable
-        // dimension time flows along. Vertical → height; Horizontal
-        // → width. The playhead lives at 25 % from the leading edge
-        // (top in vertical, left in horizontal) with a past region
-        // covering 25 % of the axis and a future region the
-        // remaining 75 %.
+        let peaksLenGlobal = engine.peaksLen(deckIdx: deckIdx)
+        if peaksLenGlobal > 0, lastSeenPeaksLen == 0 {
+            captureChunkCadences()
+        }
+        updateColourGain(hasTrack: pos.hasTrack)
+
+        // The visible window. The time axis is whichever drawable
+        // dimension time flows along: vertical → height, horizontal →
+        // width. The play line lies a quarter of the way in.
         let timeAxisPixels: Int
         switch appearance.orientation {
         case .vertical:
@@ -1707,15 +1580,6 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         case .horizontal:
             timeAxisPixels = max(1, Int(drawableSize.width))
         }
-        let pastPixels =
-            max(1, Int((Double(timeAxisPixels) * WaveformRenderer.pastRegionFraction).rounded()))
-        let futurePixels =
-            max(0, Int((Double(timeAxisPixels)
-                * (1.0 - WaveformRenderer.pastRegionFraction)).rounded()))
-        // Zoom: each drawn column spans `effectivePixelsPerDrawnColumn`
-        // drawable pixels along the time axis. Performance mode uses
-        // the base `pixelsPerDrawnColumn` (= 2); prep mode divides
-        // by `timeAxisZoom` (1.2) so ~20 % more audio is visible.
         // The axis is in room-seconds, so the deck's pitch and the
         // track's sample rate both fold into the zoom here — see
         // `effectiveTimeAxisZoom`.
@@ -1733,75 +1597,20 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             timeAxisZoom: axisZoom, restZoom: restZoom, holding: drawnAggregation)
         drawnAggregation = heldAgg
         let agg = Int(heldAgg)
-        let pixelsPerDrawnColumn = Double(agg) / max(0.05, axisZoom)
-        let drawnAbovePixels = max(
-            0, Int((Double(pastPixels) / pixelsPerDrawnColumn).rounded(.down)))
-        let drawnBelowPixels = max(
-            0, Int((Double(futurePixels) / pixelsPerDrawnColumn).rounded(.down)))
 
-        // Playhead chunk + chunks past it. In File mode this is
-        // computed off the *unclamped* playhead seconds so a hard
-        // mouse-scratch can push the playhead into the empty-groove
-        // region before `t = 0` or after `t = duration_secs` and
-        // the bars slide past the playhead naturally (PRD §9.6
-        // "Empty-groove rendering at track edges"). The variable
-        // is signed so that the ring-offset math below stays
-        // well-defined on negative global chunk indices.
-        let peaksLenGlobal = engine.peaksLen(deckIdx: deckIdx)
-        let hasFuture = pos.hasTrack
-
-        let playheadChunkSigned: Int64
-        if hasFuture {
-            if peakChunkDurationSecs > 0 {
-                // **Pair-aligned chunk index.** The fragment shader
-                // colours each drawn column from the per-band max
-                // over `chunksPerColumn` (= 2) consecutive raw
-                // chunks anchored at `chunkOffset`. `chunkOffset`
-                // is derived directly from `playheadChunkSigned`
-                // (via `pastFirstGlobalSigned`), so its **parity**
-                // tracks `playheadChunkSigned`'s parity.
-                //
-                // Audio-frame cadence at 60 fps + 44.1 kHz / 64-
-                // sample broadband chunks lands the playhead-chunk
-                // advance around 11.4 chunks/frame on average,
-                // alternating roughly 11 → 12 → 11 → 12 across
-                // frames. With agg = 2 this flips the parity of
-                // `chunkOffset` every other frame, which in turn
-                // re-pairs every transient chunk K with `K-1` or
-                // `K+1` alternately. The neighbor chunk dominates
-                // the mid / high band max for that column, so a
-                // sharp kick whose mid/high tails decay across
-                // ±1 chunk flickers between a low+mid mix (orange/
-                // yellow) and a pure low (red) at frame rate.
-                //
-                // The fix is to round `playheadChunkSigned` down
-                // to the nearest multiple of `chunksPerColumn`.
-                // The visible playhead position then advances in
-                // 2-chunk steps (≈ 2.9 ms at 44.1 kHz = 2 drawable
-                // px = 1 logical px on Retina, well below the
-                // perceptual motion threshold at 60 fps) but each
-                // transient chunk is always paired with the same
-                // neighbor, so the column's band aggregate is
-                // stable across frames and the colour stops
-                // flickering.
-                //
-                // `floor` semantics (not "round to nearest even")
-                // are essential: the existing chunk-ring math
-                // downstream uses `floor`-style indexing too, and
-                // the empty-groove negative-chunk path (PRD §9.6)
-                // relies on the unchanged floor monotonicity.
-                let chunkFRaw =
-                    (pos.playheadSecsUnclamped / peakChunkDurationSecs).rounded(.down)
-                let aggD = Double(agg)
-                let chunkFSnapped = (chunkFRaw / aggD).rounded(.down) * aggD
-                playheadChunkSigned = Int64(max(-Double(Int64.max / 2),
-                                                min(Double(Int64.max / 2), chunkFSnapped)))
-            } else {
-                playheadChunkSigned = peaksLenGlobal == 0 ? 0 : Int64(peaksLenGlobal &- 1)
-            }
-        } else {
-            playheadChunkSigned = peaksLenGlobal == 0 ? 0 : Int64(peaksLenGlobal &- 1)
-        }
+        // A track is drawn around its *unclamped* playhead, so a hard
+        // scratch can push it off either end and the strip slides past
+        // into the empty groove (PRD §9.6). A deck with no track (THRU, a
+        // rip capture) has no playhead: what it has just heard lies at
+        // the play line, and nothing is known beyond it.
+        let playheadChunk = pos.hasTrack && peakChunkDurationSecs > 0
+            ? pos.playheadSecsUnclamped / peakChunkDurationSecs
+            : Double(peaksLenGlobal)
+        let axis = StripAxis(
+            playheadChunk: playheadChunk, chunksPerPixel: axisZoom,
+            timeAxisPixels: timeAxisPixels, chunksPerColumn: agg)
+        ingestNewChunks(axis: axis, liveEdge: !pos.hasTrack, bufferIndex: uniformIndex)
+        ingestNewBandChunks(axis: axis, liveEdge: !pos.hasTrack, bufferIndex: uniformIndex)
 
         // The off-main render thread cannot safely write to a
         // `@MainActor`-isolated `ObservableObject` without a
@@ -1818,67 +1627,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
                 hasTrack: pos.hasTrack)
         }
 
-        // Legacy unsigned variant for code paths that only ever
-        // address inside `[0, peaksLen)` (e.g. the
-        // chunksAvailableBehind / Ahead fall-back). Clamped here
-        // so the legacy paths never see a negative chunk index.
-        let playheadChunkClamped: UInt64
-        if playheadChunkSigned <= 0 {
-            playheadChunkClamped = 0
-        } else if UInt64(playheadChunkSigned) >= peaksLenGlobal && peaksLenGlobal > 0 {
-            playheadChunkClamped = peaksLenGlobal &- 1
-        } else {
-            playheadChunkClamped = UInt64(playheadChunkSigned)
-        }
-
-        let chunksAvailableBehind: Int
-        let chunksAvailableAhead: Int
-        if peaksLenGlobal == 0 {
-            chunksAvailableBehind = 0
-            chunksAvailableAhead = 0
-        } else {
-            chunksAvailableBehind =
-                min(Int(playheadChunkClamped) + 1, WaveformRenderer.chunkCapacity)
-            if hasFuture {
-                chunksAvailableAhead = min(
-                    Int(peaksLenGlobal &- 1 &- playheadChunkClamped),
-                    WaveformRenderer.chunkCapacity)
-            } else {
-                chunksAvailableAhead = 0
-            }
-        }
-
-        // Empty groove (PRD §9.6): the past and future regions draw
-        // their full pixel extent however close the playhead is to a
-        // track edge — and past it — so the lead-in before a track's
-        // first frame and the run-out after its last scroll by like a
-        // real platter's, and the regions never collapse. The columns
-        // off the track are silence because the shader says so
-        // (`WaveformUniforms.firstGlobalChunk` / `peaksLen`), not
-        // because their ring slots happen to be zero: `reset()` does not
-        // clear the ring, and those slots keep the last source's peaks.
-        // That also frees this of the ring's size — a track longer than
-        // the ring (~25 min) used to fall back to collapsing at its
-        // edges rather than risk a wrapped column drawing real data.
-        let drawnAboveFull = max(0, drawnAbovePixels)
-        let drawnBelowFull = max(0, drawnBelowPixels)
-        let zeroPadFits = hasFuture && peaksLenGlobal > 0
-
-        let drawnAbove: Int
-        let drawnBelow: Int
-        if zeroPadFits {
-            drawnAbove = drawnAboveFull
-            drawnBelow = drawnBelowFull
-        } else {
-            drawnAbove = max(0, min(drawnAbovePixels, chunksAvailableBehind / agg))
-            drawnBelow = max(0, min(drawnBelowPixels, chunksAvailableAhead / agg))
-        }
-        // Raw chunk count behind the playhead — needed to derive
-        // the past region's `chunkOffset`. The future region starts
-        // at `playheadChunk + 1` regardless of aggregation, so no
-        // analogous quantity is needed there.
-        let rawAbove = drawnAbove * agg
-        let hasContent = peaksLenGlobal > 0 && (drawnAbove + drawnBelow) > 0
+        let hasContent = peaksLenGlobal > 0
 
         // Acquire next drawable + manually build the render-pass
         // descriptor. `CAMetalLayer` (unlike `MTKView`) doesn't
@@ -1905,165 +1654,28 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             passDescriptor.colorAttachments[0].storeAction = .store
         }
 
-        // Per-region chunk + band offsets. The shader's vertex
-        // stage addresses raw chunks as `chunkOffset + chunkInWindow
-        // × chunksPerColumn`, so `chunkOffset` is in *raw* units
-        // here. The signed-Int64 arithmetic + Euclidean modulo keeps the
-        // ring offset well-defined for negative global chunk indices
-        // (playhead before the start of the file) and overshoot indices
-        // (playhead past the end); what those slots hold does not
-        // matter, the shader draws columns off the track as silence.
-        let capacitySigned = Int64(WaveformRenderer.chunkCapacity)
-        let bandCapacitySigned = Int64(WaveformRenderer.bandChunkCapacity)
-        let bandPerSampleSigned = max(Int64(samplesPerBandChunk), 1)
-        let samplesPerPeakSigned = Int64(samplesPerPeakChunk)
-
-        func euclideanMod(_ value: Int64, _ modulus: Int64) -> Int {
-            let raw = value % modulus
-            return Int(raw < 0 ? raw + modulus : raw)
-        }
-
-        let pastFirstGlobalSigned: Int64 =
-            (playheadChunkSigned &+ 1) &- Int64(rawAbove)
-        let pastFirstRingOffset =
-            euclideanMod(pastFirstGlobalSigned, capacitySigned)
-        let futureFirstGlobalSigned: Int64 = playheadChunkSigned &+ 1
-        let futureFirstRingOffset =
-            euclideanMod(futureFirstGlobalSigned, capacitySigned)
-
-        let pastFirstSampleSigned =
-            pastFirstGlobalSigned &* samplesPerPeakSigned
-        // Signed `/` rounds toward zero, but we need floor for the
-        // band index so a negative `pastFirstSampleSigned` maps to
-        // the band chunk *containing* it (the slot the ring would
-        // hold if the band stream extended into negative time).
-        // Without the floor adjustment we'd round toward 0 and
-        // sample one slot *closer* to 0 than the broadband region
-        // does, breaking the band ↔ broadband alignment by one
-        // chunk on the very first column of the empty-groove
-        // region.
-        let pastFirstBandGlobalSigned: Int64 = {
-            let q = pastFirstSampleSigned / bandPerSampleSigned
-            let r = pastFirstSampleSigned % bandPerSampleSigned
-            return (r < 0) ? (q - 1) : q
-        }()
-        let pastFirstBandRingOffset =
-            euclideanMod(pastFirstBandGlobalSigned, bandCapacitySigned)
-        let futureFirstSampleSigned =
-            futureFirstGlobalSigned &* samplesPerPeakSigned
-        let futureFirstBandGlobalSigned: Int64 = {
-            let q = futureFirstSampleSigned / bandPerSampleSigned
-            let r = futureFirstSampleSigned % bandPerSampleSigned
-            return (r < 0) ? (q - 1) : q
-        }()
-        let futureFirstBandRingOffset =
-            euclideanMod(futureFirstBandGlobalSigned, bandCapacitySigned)
-
-        // Band-slot phase offset (samples) for each region. This
-        // is the misalignment between the region's first peak-
-        // chunk-aligned sample and its containing band chunk's
-        // left edge. The shader uses it to correctly compute the
-        // band slot for every column in the region (vs. only the
-        // first one). See the doc comment on
-        // `WaveformUniforms.bandStartPhaseSamples` for the bug
-        // this closes — without this offset, columns past the
-        // first internal band-chunk boundary read one band slot
-        // earlier than they should, and the off-by-one alternates
-        // frame-to-frame as `pastFirstSampleSigned mod
-        // samplesPerBandChunk` cycles. That alternation was the
-        // root cause of the per-frame colour flicker on
-        // transients (e.g. purple ↔ light-blue on hats).
-        //
-        // Euclidean mod so negative empty-groove starts (PRD §9.6)
-        // map to a positive offset inside `[0, samplesPerBandChunk)`.
-        let pastBandPhase =
-            euclideanMod(pastFirstSampleSigned, bandPerSampleSigned)
-        let futureBandPhase =
-            euclideanMod(futureFirstSampleSigned, bandPerSampleSigned)
-
-        // Sub-chunk geometry shift. The pair-snap (above) keeps the
-        // column-to-chunk-pair mapping stable across frames, which
-        // means the playhead's displayed position advances in
-        // integer multiples of `chunksPerColumn` peak chunks per
-        // frame. On a 44.1 kHz track at 60 fps the per-frame advance
-        // alternates between 10 and 12 peak chunks (5 and 6 columns,
-        // ~5 and 6 logical pixels on Retina), which the eye perceives
-        // as low-rate stepped motion regardless of the actual draw
-        // refresh rate. The fix here is to render the data at its
-        // chunk-quantized position (preserves stable colours and
-        // amplitude) *and* shift the entire region's geometry by
-        // the sub-chunk fraction of the continuous playhead so each
-        // displayed frame lands at exactly the continuous true
-        // position. See `WaveformUniforms.subChunkOffsetNDC`.
-        //
-        // ε is the continuous-vs-snap residual in *peak chunks*,
-        // always ≥ 0 because the snap rounds down. Bounded above by
-        // `chunksPerColumn`. We translate ε into NDC per region by
-        // multiplying by that region's NDC-per-chunk factor; the
-        // factors differ between past (0.5 NDC span) and future
-        // (1.5 NDC span) but the *physical* shift in drawable pixels
-        // works out the same as long as the past/future column
-        // counts respect the 0.25/0.75 PRD §9.1 split.
-        //
-        // We use the continuous playhead (`pos.playheadSecsUn
-        // clamped / peakChunkDurationSecs`) here, not any post-snap
-        // value. That keeps ε in lockstep with the audio engine's
-        // actual playback position so the visual scroll velocity
-        // matches the audio's playback velocity exactly, even when
-        // the engine's rate is non-1.0× (e.g. timecode scratch,
-        // hi-tempo / lo-tempo dial). The Float cast at the end is
-        // intentional — the resulting NDC offset is well within
-        // single-precision range (≤ 2 NDC units worst case at very
-        // narrow deck columns) and uniforms are Float-typed.
-        let continuousChunkF =
-            pos.playheadSecsUnclamped / peakChunkDurationSecs
-        let epsChunks = max(0.0, continuousChunkF - Double(playheadChunkSigned))
-        let pastChunksDenom = max(Double(drawnAbove - 1) * Double(agg), 1.0)
-        let futureChunksDenom = max(Double(drawnBelow - 1) * Double(agg), 1.0)
-
-        // Region fill fraction (see `WaveformUniforms.regionFillFrac`).
-        // `drawnAbove`/`drawnBelow` are clamped at or below their pixel
-        // budgets, so this is `1.0` unless the playhead is near a track
-        // edge on a track too long for the empty-groove zero-pad — the
-        // only case that warped. At `1.0` the scaling below and the
-        // shader mapping reduce to the original full-span behaviour.
-        let pastFillFrac =
-            drawnAbovePixels > 0 ? Float(drawnAbove) / Float(drawnAbovePixels) : 1.0
-        let futureFillFrac =
-            drawnBelowPixels > 0 ? Float(drawnBelow) / Float(drawnBelowPixels) : 1.0
-
-        // The sub-chunk slide is an NDC distance, so it must shrink in
-        // step with the compressed region or the lead-in wobbles.
-        let pastSubChunkOffsetNDC = Float(epsChunks * 0.5 / pastChunksDenom) * pastFillFrac
-        let futureSubChunkOffsetNDC = Float(epsChunks * 1.5 / futureChunksDenom) * futureFillFrac
-
-        // Per-frame trace event — every quantity the grid math
-        // depends on, in one record. Subscribe via Instruments
-        // (Logging template, subsystem `com.klos.dub.waveform`).
-        // Two consecutive frames whose `drawnAbove`/`drawnBelow`
-        // differ point at a layout-driven jitter; two whose
-        // `peakDur` differs point at a load-track / source-swap
-        // race; two whose `eps` jumps but `snap` did not point at
-        // audio-thread playhead non-monotonicity.
+        // Per-frame trace event — every quantity the strip's geometry
+        // depends on, in one record. Subscribe via Instruments (Logging
+        // template, subsystem `com.klos.dub.waveform`). Two consecutive
+        // frames whose `ndcPerChunk` differs point at a layout or zoom
+        // change; two whose `peakDur` differs at a load-track / source-swap
+        // race; a playhead that jumps at the audio thread.
         os_signpost(.event, log: traceLog, name: "grid",
                     signpostID: traceID,
                     """
                     playhead=%.6f pubSecs=%.6f elapsedNs=%llu rate=%.4f \
-                    peakDur=%.6f contChunkF=%.4f \
-                    snap=%lld eps=%.4f ndcPast=%.6f ndcFuture=%.6f \
-                    drawnAbove=%d drawnBelow=%d peaksLen=%llu hasTrack=%d
+                    peakDur=%.6f chunk=%.4f firstColumn=%lld columns=%d \
+                    ndcPerChunk=%.8f peaksLen=%llu hasTrack=%d
                     """,
                     pos.playheadSecsUnclamped,
                     pos.debugPublishSecs,
                     pos.debugElapsedNs,
                     pos.debugAdvanceRate,
                     peakChunkDurationSecs,
-                    continuousChunkF,
-                    playheadChunkSigned,
-                    epsChunks,
-                    pastSubChunkOffsetNDC,
-                    futureSubChunkOffsetNDC,
-                    drawnAbove, drawnBelow,
+                    axis.playheadChunk,
+                    axis.firstColumnChunk,
+                    axis.columns,
+                    axis.ndcPerChunk,
                     peaksLenGlobal,
                     pos.hasTrack ? 1 : 0)
 
@@ -2084,56 +1696,26 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
                 deck: deckIdx, targetNs: targetNs, hasTrack: pos.hasTrack,
                 playheadSecs: pos.playheadSecsUnclamped, rate: pos.debugAdvanceRate,
                 secsPerPixel: secsPerPixel, aggregation: agg, nextBeatPixels: nextBeatPixels,
-                drawnAbove: drawnAbove, drawnBelow: drawnBelow)
+                drawnAbove: Int(axis.chunksBehind) / agg,
+                drawnBelow: Int(axis.chunksAhead) / agg)
         }
         #endif
 
-        // 3. Fill both region slots in the per-frame uniform buffer.
-        //
-        // Past draw sets `chunksAbovePlayhead = chunksAbove` (> 0).
-        // Future draw sets `chunksAbovePlayhead = 0`. The shader
-        // picks the right time-axis mapping from this flag.
-        let pastUniforms = WaveformUniforms(
-            chunkOffset: UInt32(pastFirstRingOffset),
-            chunksVisible: UInt32(drawnAbove),
-            chunksAbovePlayhead: UInt32(drawnAbove),
-            yScale: WaveformRenderer.scaledYScale(appearance.displayGain),
-            samplesPerPeakChunk: samplesPerPeakChunk,
-            bandChunkOffset: UInt32(pastFirstBandRingOffset),
-            samplesPerBandChunk: samplesPerBandChunk,
-            bandCapacity: UInt32(WaveformRenderer.bandChunkCapacity),
-            orientation: appearance.orientation.rawValue,
-            chunksPerColumn: UInt32(agg),
-            bandStartPhaseSamples: UInt32(pastBandPhase),
-            subChunkOffsetNDC: pastSubChunkOffsetNDC,
-            regionFillFrac: pastFillFrac,
-            firstGlobalChunk: Int32(clamping: pastFirstGlobalSigned),
-            peaksLen: UInt32(clamping: peaksLenGlobal))
-        let futureUniforms = WaveformUniforms(
-            chunkOffset: UInt32(futureFirstRingOffset),
-            chunksVisible: UInt32(drawnBelow),
-            chunksAbovePlayhead: 0,
-            yScale: WaveformRenderer.scaledYScale(appearance.displayGain),
-            samplesPerPeakChunk: samplesPerPeakChunk,
-            bandChunkOffset: UInt32(futureFirstBandRingOffset),
-            samplesPerBandChunk: samplesPerBandChunk,
-            bandCapacity: UInt32(WaveformRenderer.bandChunkCapacity),
-            orientation: appearance.orientation.rawValue,
-            chunksPerColumn: UInt32(agg),
-            bandStartPhaseSamples: UInt32(futureBandPhase),
-            subChunkOffsetNDC: futureSubChunkOffsetNDC,
-            regionFillFrac: futureFillFrac,
-            firstGlobalChunk: Int32(clamping: futureFirstGlobalSigned),
-            peaksLen: UInt32(clamping: peaksLenGlobal))
+        // 3. Fill the per-frame uniform buffer.
         let uniformBuffer = uniformBuffers[uniformIndex]
-        let uniformStride = WaveformRenderer.uniformStridePerRegion
-        let bufBase = uniformBuffer.contents()
-        bufBase.withMemoryRebound(to: WaveformUniforms.self, capacity: 1) { ptr in
-            ptr.pointee = pastUniforms
-        }
-        bufBase.advanced(by: uniformStride).withMemoryRebound(
-            to: WaveformUniforms.self, capacity: 1) { ptr in
-            ptr.pointee = futureUniforms
+        uniformBuffer.contents().withMemoryRebound(to: WaveformUniforms.self, capacity: 1) {
+            $0.pointee = WaveformUniforms(
+                firstChunk: Int32(clamping: axis.firstColumnChunk),
+                columns: UInt32(axis.columns),
+                chunksPerColumn: UInt32(agg),
+                chunksPerBand: chunksPerBand,
+                peaksLen: UInt32(clamping: min(peaksLenGlobal, lastSeenPeaksLen)),
+                bandsLen: UInt32(clamping: lastSeenBandPeaksLen),
+                firstColumnCentre: Float(axis.firstColumnCentre),
+                ndcPerChunk: Float(axis.ndcPerChunk),
+                yScale: WaveformRenderer.scaledYScale(appearance.displayGain),
+                colourLift: log(colourGain),
+                orientation: appearance.orientation.rawValue)
         }
 
         // 4. Record one render pass.
@@ -2156,24 +1738,14 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         encoder.label = "dub.waveform.pass"
         encoder.setRenderPipelineState(waveformPipeline)
         if hasContent {
+            encoder.setVertexBuffer(uniformBuffer, offset: 0, index: 0)
             encoder.setVertexBuffer(
                 chunksBuffers[uniformIndex], offset: 0, index: 1)
             encoder.setVertexBuffer(
                 bandChunksBuffers[uniformIndex], offset: 0, index: 2)
-
-            if drawnAbove > 0 {
-                encoder.setVertexBuffer(uniformBuffer, offset: 0, index: 0)
-                encoder.drawPrimitives(
-                    type: .triangleStrip, vertexStart: 0,
-                    vertexCount: 2 * drawnAbove)
-            }
-            if drawnBelow > 0 {
-                encoder.setVertexBuffer(
-                    uniformBuffer, offset: uniformStride, index: 0)
-                encoder.drawPrimitives(
-                    type: .triangleStrip, vertexStart: 0,
-                    vertexCount: 2 * drawnBelow)
-            }
+            encoder.setFragmentBuffer(uniformBuffer, offset: 0, index: 0)
+            encoder.drawPrimitives(
+                type: .triangleStrip, vertexStart: 0, vertexCount: 2 * axis.columns)
         }
 
         // Beats and hot cues share the beat-grid pass (one pipeline,
@@ -2209,16 +1781,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
                 loopBounds: loopBounds,
                 predicted: predicted,
                 ghost: predicted == nil ? nil : thruGhost,
-                chunksPerColumn: agg,
-                snappedChunkF: Double(playheadChunkSigned),
-                drawnAbove: drawnAbove,
-                // A THRU deck draws no waveform below the playhead — there
-                // is nothing there yet — so `drawnBelow` is 0 and the grid
-                // pass returned before drawing a line. The prediction gets
-                // the region's full geometry instead (rig, 2026-11-14).
-                drawnBelow: pos.hasTrack ? drawnBelow : drawnBelowFull,
-                pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
-                futureSubChunkOffsetNDC: pos.hasTrack ? futureSubChunkOffsetNDC : 0,
+                axis: axis,
                 bufferIndex: uniformIndex)
         }
 
@@ -2328,49 +1891,52 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         return newChunkCount
     }
 
-    /// The chunks one frame wants in the ring: `maxChunksIngestPerFrame`
-    /// of them centred on the playhead — or, for a deck with no track
-    /// (`liveEdge`), the newest ones. A THRU deck's playhead stays at 0
-    /// while its strip draws the latest chunk; centring on 0 left the ring
-    /// holding the record's first second and the strip black from then on
-    /// (rig, 2026-11-14).
+    /// The chunks one frame wants in the ring: everything the strip shows
+    /// before and after the playhead, and never less than `minIngestReach`
+    /// each way — or, for a deck with no track (`liveEdge`), the newest
+    /// ones. A THRU deck's playhead stays at 0 while its strip draws the
+    /// latest chunk; centring on 0 left the ring holding the record's first
+    /// second and the strip black from then on (rig, 2026-11-14).
+    ///
+    /// The reach was a fixed 4096 once. At the widest zoom a strip taller
+    /// than 1365 pixels shows more than that, and its bottom drew whatever
+    /// the ring still held, the last song's end included.
     static func ingestWindow(
-        playheadSecs: Double, chunkDurSecs: Double, len: UInt64, liveEdge: Bool
+        playhead: Double, behind: Double, ahead: Double, len: UInt64, liveEdge: Bool
     ) -> Range<UInt64> {
-        let budget = UInt64(maxChunksIngestPerFrame)
-        if liveEdge {
-            return (len > budget ? len - budget : 0)..<len
+        guard len > 0 else { return 0..<0 }
+        // The columns overfill the strip by one at each end, and each asks
+        // its neighbours for their height.
+        let margin = 64
+        func reach(_ shown: Double) -> UInt64 {
+            UInt64(max(minIngestReach, Int(min(max(shown, 0), 1e7)) + margin))
         }
-        let phChunk: UInt64 = {
-            guard chunkDurSecs > 0, len > 0 else { return 0 }
-            let raw = (playheadSecs / chunkDurSecs).rounded(.down)
-            return UInt64(max(0.0, min(Double(len - 1), raw)))
-        }()
-        let half = budget / 2
-        let start = phChunk > half ? phChunk - half : 0
-        return start..<max(start, min(len, start + budget))
+        let back = reach(behind)
+        let on = reach(ahead)
+        if liveEdge {
+            return (len > back + on ? len - back - on : 0)..<len
+        }
+        let at = UInt64(max(0, min(Double(len - 1), playhead.rounded(.down))))
+        return (at > back ? at - back : 0)..<min(len, at + on)
     }
 
     /// Keep a playhead-centred window of broadband peaks in the ring.
-    /// Bounded to [`maxChunksIngestPerFrame`] so load / seek / scrub
-    /// stays responsive while the column scrolls. Fetches only what
-    /// this buffer does not already hold — see `PeakRingCoverage`.
-    private func ingestNewChunks(playheadSecs: Double, liveEdge: Bool, bufferIndex: Int) {
+    /// Bounded by what the strip shows, so load / seek / scrub stays
+    /// responsive while the column scrolls. Fetches only what this buffer
+    /// does not already hold — see `PeakRingCoverage`.
+    private func ingestNewChunks(axis: StripAxis, liveEdge: Bool, bufferIndex: Int) {
         let currentLen = engine.peaksLen(deckIdx: deckIdx)
         if currentLen == 0 {
             lastSeenPeaksLen = 0
             broadbandCoverage[bufferIndex] = PeakRingCoverage()
             return
         }
-        if lastSeenPeaksLen == 0 {
-            captureChunkCadences()
-        }
 
         broadbandCoverage[bufferIndex] = Self.ingestDelta(
             held: broadbandCoverage[bufferIndex],
             window: Self.ingestWindow(
-                playheadSecs: playheadSecs, chunkDurSecs: peakChunkDurationSecs,
-                len: currentLen, liveEdge: liveEdge),
+                playhead: axis.playheadChunk, behind: axis.chunksBehind,
+                ahead: axis.chunksAhead, len: currentLen, liveEdge: liveEdge),
             peaksLen: currentLen,
             capacity: UInt64(WaveformRenderer.chunkCapacity)
         ) { range in
@@ -2450,7 +2016,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
 
     /// Playhead-centred band peak ingest; mirrors [`ingestNewChunks`].
     /// Triple-buffered against `bandChunksBuffers[bufferIndex]`.
-    private func ingestNewBandChunks(playheadSecs: Double, liveEdge: Bool, bufferIndex: Int) {
+    private func ingestNewBandChunks(axis: StripAxis, liveEdge: Bool, bufferIndex: Int) {
         let currentLen = engine.bandPeaksLen(deckIdx: deckIdx)
         if currentLen == 0 {
             lastSeenBandPeaksLen = 0
@@ -2458,12 +2024,12 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             return
         }
 
-        let bandDur = engine.bandPeaksChunkDurationSecs(deckIdx: deckIdx)
+        let perBand = Double(chunksPerBand)
         bandCoverage[bufferIndex] = Self.ingestDelta(
             held: bandCoverage[bufferIndex],
             window: Self.ingestWindow(
-                playheadSecs: playheadSecs, chunkDurSecs: bandDur,
-                len: currentLen, liveEdge: liveEdge),
+                playhead: axis.playheadChunk / perBand, behind: axis.chunksBehind / perBand,
+                ahead: axis.chunksAhead / perBand, len: currentLen, liveEdge: liveEdge),
             peaksLen: currentLen,
             capacity: UInt64(WaveformRenderer.bandChunkCapacity)
         ) { range in
@@ -2476,29 +2042,35 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
 
     /// Snapshot the engine's reported broadband + band chunk cadences
     /// on the first non-empty poll. Cached so subsequent draws skip
-    /// the FFI cost. Falls back to the M9 / M9.5b defaults
-    /// (64 / 512) if the engine returns 0 for either accessor.
+    /// the FFI cost.
     private func captureChunkCadences() {
-        let sr = engine.sampleRate()
-        if sr == 0 {
-            return
-        }
-        let srD = Double(sr)
         let peakDur = engine.peaksChunkDurationSecs(deckIdx: deckIdx)
         let bandDur = engine.bandPeaksChunkDurationSecs(deckIdx: deckIdx)
         if peakDur > 0 {
             peakChunkDurationSecs = peakDur
-            let samples = Int((peakDur * srD).rounded())
-            if samples > 0 {
-                samplesPerPeakChunk = UInt32(samples)
-            }
         }
-        if bandDur > 0 {
-            let samples = Int((bandDur * srD).rounded())
-            if samples > 0 {
-                samplesPerBandChunk = UInt32(samples)
-            }
-        }
+        chunksPerBand = Self.chunksPerBand(peakDurSecs: peakDur, bandDurSecs: bandDur)
+    }
+
+    /// Raw chunks to a colour slot. Both cadences count samples of the
+    /// same signal, so the ratio is a whole number and nothing accumulates
+    /// along the track.
+    static func chunksPerBand(peakDurSecs: Double, bandDurSecs: Double) -> UInt32 {
+        guard peakDurSecs > 0, bandDurSecs.isFinite, bandDurSecs > 0 else { return 8 }
+        return UInt32(min(max((bandDurSecs / peakDurSecs).rounded(), 1), 4096))
+    }
+
+    /// Keep `colourGain` current: read once for a track, twice a second
+    /// for a THRU deck, whose own gain moves towards what it says.
+    private func updateColourGain(hasTrack: Bool) {
+        let now = CACurrentMediaTime()
+        let first = colourGainReadAt == 0
+        guard first ? peakChunkDurationSecs > 0 : !hasTrack && now - colourGainReadAt > 0.5
+        else { return }
+        colourGainReadAt = now
+        let wanted = engine.peaksColourGain(deckIdx: deckIdx)
+        guard wanted.isFinite, wanted > 0 else { return }
+        colourGain = first ? wanted : colourGain * pow(wanted / colourGain, 0.25)
     }
 
     // MARK: - Beat grid (B-24 Metal pass)
@@ -2555,42 +2127,6 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             // a draw is in flight), so it is safe to always call.
             redrawRef.withLock { $0 }?()
         }
-    }
-
-    /// Map a beat's track-time to the same NDC the waveform vertex
-    /// shader uses. Shared by the Metal tick pass; mirrors the
-    /// attempt-3 formulas in `WaveformView.drawBeatGrid`.
-    private static func beatTimeNDC(
-        beatSecs: Double,
-        peakDur: Double,
-        chunksPerColumn: Double,
-        snappedChunkF: Double,
-        drawnAbove: Int,
-        drawnBelow: Int,
-        pastSubChunkOffsetNDC: Float,
-        futureSubChunkOffsetNDC: Float
-    ) -> Double {
-        let beatChunkF = beatSecs / peakDur
-        let chunksFromSnapped = beatChunkF - snappedChunkF
-        // The past region's last column sits at `chunksFromSnapped =
-        // 0` and the future region's first at `= chunksPerColumn`, so
-        // the seam between them is at half a column. This was the
-        // literal `1.0` — correct only while the aggregation was
-        // pinned at 2, and half a column too early at every wider
-        // zoom, which would put beats near the playhead on the wrong
-        // side of the seam.
-        let inFuture = chunksFromSnapped > chunksPerColumn / 2.0
-        if inFuture {
-            let chunkInWindow = chunksFromSnapped / chunksPerColumn
-            let denom = max(Double(drawnBelow - 1), 1.0)
-            let frac = chunkInWindow / denom
-            return Double(0.5 - 1.5 * frac) + Double(futureSubChunkOffsetNDC)
-        }
-        let chunkInWindow =
-            Double(drawnAbove - 1) + chunksFromSnapped / chunksPerColumn
-        let denom = max(Double(drawnAbove - 1), 1.0)
-        let frac = chunkInWindow / denom
-        return Double(1.0 - 0.5 * frac) + Double(pastSubChunkOffsetNDC)
     }
 
     /// The downbeat's colour. One amber on both decks — mirror of
@@ -2786,34 +2322,22 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         loopBounds: (Double, Double)?,
         predicted: PredictedBeats?,
         ghost: ThruGhost?,
-        chunksPerColumn: Int,
-        snappedChunkF: Double,
-        drawnAbove: Int,
-        drawnBelow: Int,
-        pastSubChunkOffsetNDC: Float,
-        futureSubChunkOffsetNDC: Float,
+        axis: StripAxis,
         bufferIndex: Int
     ) {
         let peakDur = peakChunkDurationSecs
-        guard peakDur > 0, drawnAbove >= 2, drawnBelow >= 2 else { return }
+        guard peakDur > 0 else { return }
 
-        // `chunksPerColumn` is the waveform's own, handed in. This used
-        // to work it out again from the zoom the DJ set — but the
-        // waveform works it out from that zoom *times* the platter's rate
-        // and the track's sample rate (`effectiveTimeAxisZoom`), and the
-        // two round to different columns as soon as the product crosses
-        // a whole step: at 0.5× on a 48 kHz track, or with a steadied
-        // record's rate a few percent off. The lines were then laid on a
-        // scale twice the waveform's and ran across it at twice its
-        // speed ("the grid goes crazy", Daniel, 2026-11-20).
-        let pastFirstChunkSigned =
-            Int64(snappedChunkF) + 1 - Int64(drawnAbove * chunksPerColumn)
-        let futureLastChunkSigned =
-            Int64(snappedChunkF) + Int64(drawnBelow * chunksPerColumn)
-        let visibleStart =
-            Double(pastFirstChunkSigned - Int64(chunksPerColumn)) * peakDur
-        let visibleEnd =
-            Double(futureLastChunkSigned + Int64(chunksPerColumn)) * peakDur
+        // The waveform's own axis, handed in, so the lines cannot lie on
+        // another scale than the music. This used to work the scale out
+        // again from the zoom the DJ set, and the two came apart as soon
+        // as the platter's rate or the track's sample rate rounded to
+        // another column ("the grid goes crazy", Daniel, 2026-11-20).
+        func place(_ secs: Double) -> Double { axis.ndc(chunk: secs / peakDur) }
+
+        let overfill = Double(axis.chunksPerColumn)
+        let visibleStart = (axis.playheadChunk - axis.chunksBehind - overfill) * peakDur
+        let visibleEnd = (axis.playheadChunk + axis.chunksAhead + overfill) * peakDur
 
         let timeAxisPixels: Float
         switch appearance.orientation {
@@ -2889,18 +2413,8 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         // the visible window so a loop longer than the window still
         // tints the whole strip without a pathologically large quad.
         if let (loopInSecs, loopOutSecs) = loopBounds {
-            let inNDC = Self.beatTimeNDC(
-                beatSecs: loopInSecs, peakDur: peakDur,
-                chunksPerColumn: Double(chunksPerColumn), snappedChunkF: snappedChunkF,
-                drawnAbove: drawnAbove, drawnBelow: drawnBelow,
-                pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
-                futureSubChunkOffsetNDC: futureSubChunkOffsetNDC)
-            let outNDC = Self.beatTimeNDC(
-                beatSecs: loopOutSecs, peakDur: peakDur,
-                chunksPerColumn: Double(chunksPerColumn), snappedChunkF: snappedChunkF,
-                drawnAbove: drawnAbove, drawnBelow: drawnBelow,
-                pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
-                futureSubChunkOffsetNDC: futureSubChunkOffsetNDC)
+            let inNDC = place(loopInSecs)
+            let outNDC = place(loopOutSecs)
             let low = max(Float(min(inNDC, outNDC)), -1.05)
             let high = min(Float(max(inNDC, outNDC)), 1.05)
             if high > low {
@@ -2956,11 +2470,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             case .horizontal: crossAxisPixels = max(1, Float(drawableSize.height))
             }
             let slantNDC = Self.leadInGrooveSlant * crossAxisPixels * pxToNDC
-            // Seconds per time-axis NDC unit. Past and future share one
-            // pixel density (25 % / 75 % of the axis for `drawnAbove` /
-            // `drawnBelow` columns); the future side is read here.
-            let secsPerNDC =
-                Double(max(drawnBelow - 1, 1)) * Double(chunksPerColumn) * peakDur / 1.5
+            let secsPerNDC = peakDur / axis.ndcPerChunk
             let spacingSecs = Double(Self.leadInGrooveSpacingPx * pxToNDC) * secsPerNDC
             let grooveQuadHalfNDC = (Self.leadInGrooveVisibleHalfPx + 1.0) * pxToNDC
             let grooveVisibleHalfNDC = Self.leadInGrooveVisibleHalfPx * pxToNDC
@@ -2970,13 +2480,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
                 visibleStart: visibleStart, spacingSecs: spacingSecs,
                 maxLines: Self.leadInGrooveMaxLines
             ) { secs in
-                let t0 = Float(
-                    Self.beatTimeNDC(
-                        beatSecs: secs, peakDur: peakDur,
-                        chunksPerColumn: Double(chunksPerColumn), snappedChunkF: snappedChunkF,
-                        drawnAbove: drawnAbove, drawnBelow: drawnBelow,
-                        pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
-                        futureSubChunkOffsetNDC: futureSubChunkOffsetNDC))
+                let t0 = Float(place(secs))
                 // Earlier track time is larger time-axis NDC on both sides
                 // of the playhead, so `+ slant` leans each line further
                 // into the lead-in, away from the music.
@@ -3000,21 +2504,18 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         // repeated down the empty future region, one faint column per
         // drawn column, fading with distance.
         if let ghost {
-            let columnHalfNDC = Float(0.75 / Double(max(drawnBelow - 1, 1)))
-            for c in 0..<drawnBelow {
-                let chunk = snappedChunkF + Double((c + 1) * chunksPerColumn)
-                guard let amp = ghost.amplitude(atChunk: chunk, span: chunksPerColumn) else {
-                    continue
-                }
+            let agg = axis.chunksPerColumn
+            let columnHalfNDC = Float(Double(agg) * axis.ndcPerChunk / 2)
+            for c in 0..<axis.columns {
+                let first = Double(axis.firstColumnChunk) + Double(c * agg)
+                guard first >= axis.playheadChunk,
+                      let amp = ghost.amplitude(atChunk: first, span: agg)
+                else { continue }
                 let height = min(1, amp * appearance.displayGain)
                 guard height > 0.01 else { continue }
-                let timeNDC = Float(Self.beatTimeNDC(
-                    beatSecs: chunk * peakDur, peakDur: peakDur,
-                    chunksPerColumn: Double(chunksPerColumn), snappedChunkF: snappedChunkF,
-                    drawnAbove: drawnAbove, drawnBelow: drawnBelow,
-                    pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
-                    futureSubChunkOffsetNDC: futureSubChunkOffsetNDC))
-                let fade = 1 - Float(c) / Float(max(drawnBelow, 1))
+                let timeNDC = Float(axis.ndc(chunk: first + Double(agg) / 2))
+                let fade = Float(
+                    max(0, 1 - (first - axis.playheadChunk) / axis.chunksAhead))
                 Self.appendCrossAxisStrip(
                     vertices: &beatGridScratchVertices,
                     orientation: appearance.orientation,
@@ -3028,16 +2529,11 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         }
 
         if let predicted {
-            let nowSecs = snappedChunkF * peakDur
+            let nowSecs = axis.playheadChunk * peakDur
             let dashes = 7
             let step = 2.0 / Float(dashes)
             for beat in predicted.beats(from: visibleStart, to: visibleEnd) {
-                let timeNDC = Float(Self.beatTimeNDC(
-                    beatSecs: beat, peakDur: peakDur,
-                    chunksPerColumn: Double(chunksPerColumn), snappedChunkF: snappedChunkF,
-                    drawnAbove: drawnAbove, drawnBelow: drawnBelow,
-                    pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
-                    futureSubChunkOffsetNDC: futureSubChunkOffsetNDC))
+                let timeNDC = Float(place(beat))
                 // The tapped 1: a solid bar line, as on a track's grid.
                 if predicted.isOne(beat) {
                     Self.appendBeatLineQuad(
@@ -3072,15 +2568,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             for idx in startIdx..<beats.beats.count {
                 let beat = beats.beats[idx]
                 if beat > visibleEnd { break }
-                let timeNDC = Self.beatTimeNDC(
-                    beatSecs: beat,
-                    peakDur: peakDur,
-                    chunksPerColumn: Double(chunksPerColumn),
-                    snappedChunkF: snappedChunkF,
-                    drawnAbove: drawnAbove,
-                    drawnBelow: drawnBelow,
-                    pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
-                    futureSubChunkOffsetNDC: futureSubChunkOffsetNDC)
+                let timeNDC = place(beat)
                 let isDownbeat = Self.isGridDownbeat(
                     index: idx, beatsPerBar: beats.beatsPerBar, barPhase: beats.barPhase)
                 if isDownbeat {
@@ -3110,13 +2598,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
                 beats: beats.beats, beatsPerBar: beats.beatsPerBar, barPhase: beats.barPhase,
                 peakDur: peakDur, visibleStart: visibleStart, visibleEnd: visibleEnd
             ) { secs, isDownbeat in
-                let timeNDC = Float(
-                    Self.beatTimeNDC(
-                        beatSecs: secs, peakDur: peakDur,
-                        chunksPerColumn: Double(chunksPerColumn), snappedChunkF: snappedChunkF,
-                        drawnAbove: drawnAbove, drawnBelow: drawnBelow,
-                        pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
-                        futureSubChunkOffsetNDC: futureSubChunkOffsetNDC))
+                let timeNDC = Float(place(secs))
                 if isDownbeat {
                     Self.appendBeatLineQuad(
                         vertices: &beatGridScratchVertices,
@@ -3168,16 +2650,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             where marker.secs.isFinite && marker.secs >= visibleStart
                 && marker.secs <= visibleEnd
             {
-                let timeNDC = Float(
-                    Self.beatTimeNDC(
-                        beatSecs: marker.secs,
-                        peakDur: peakDur,
-                        chunksPerColumn: Double(chunksPerColumn),
-                        snappedChunkF: snappedChunkF,
-                        drawnAbove: drawnAbove,
-                        drawnBelow: drawnBelow,
-                        pastSubChunkOffsetNDC: pastSubChunkOffsetNDC,
-                        futureSubChunkOffsetNDC: futureSubChunkOffsetNDC))
+                let timeNDC = Float(place(marker.secs))
                 // Halo, then stem — two calls rather than a loop over a
                 // literal pair, which allocated per cue per frame.
                 Self.appendBeatLineQuad(

@@ -400,7 +400,6 @@ struct PerformanceView: View {
                 return ScratchPadState(
                     pad: pad,
                     name: slot.flatMap { model.sampleBank.label($0) },
-                    wave: slot.flatMap { model.sampleWaves[$0] } ?? [],
                     engaged: deck.quickScratch?.pad == pad,
                     legend: DubKeymap.legend(for: .quickScratch(side, pad)),
                     fault: slot.flatMap { model.sampleFaults[$0] })
@@ -766,7 +765,7 @@ struct PerformanceView: View {
         guard let url = model.sampleBank.slot(index) else { return }
         let alert = NSAlert()
         alert.messageText = "Name sample \(index + 1)"
-        alert.informativeText = SampleBank.label(for: url)
+        alert.informativeText = url.lastPathComponent
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))

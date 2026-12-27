@@ -202,9 +202,11 @@ struct SampleBank: Equatable {
     }
 
     /// Display name for a slot — the filename, which is what a DJ
-    /// recognises. Full path is the tooltip's job.
+    /// recognises, without its ending: a pad is narrow, and ".flac" on
+    /// every one of them told nobody anything (2026-12-27). Full path is
+    /// the tooltip's job.
     static func label(for url: URL) -> String {
-        url.lastPathComponent
+        url.deletingPathExtension().lastPathComponent
     }
 }
 

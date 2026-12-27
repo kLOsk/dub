@@ -97,11 +97,11 @@ final class SampleBankTests: XCTestCase {
         let folder = try XCTUnwrap(Bundle.main.url(forResource: "Samples", withExtension: nil))
         let bank = SampleBank.starter(in: folder)
         XCTAssertEqual(bank.loaded.count, SampleBank.count)
-        XCTAssertEqual(bank.label(0), "Ahh.flac")
+        XCTAssertEqual(bank.label(0), "Ahh")
         for pad in 0..<SampleBank.quickScratchCount {
             XCTAssertEqual(bank.quickScratchSlot(pad: pad), pad)
         }
-        XCTAssertEqual(bank.label(3), "Bass.flac")
+        XCTAssertEqual(bank.label(3), "Bass")
         XCTAssertNil(bank.quickScratchTag(4), "nobody scratches a siren by default")
     }
 
@@ -110,19 +110,19 @@ final class SampleBankTests: XCTestCase {
     }
 
     func testLabelIsTheFilename() {
-        XCTAssertEqual(SampleBank.label(for: horn), "horn.wav")
+        XCTAssertEqual(SampleBank.label(for: horn), "horn")
     }
 
     // MARK: - Names
 
     func testARenamedSlotReadsAsItsNameAndBlankGoesBack() {
         var bank = SampleBank(urls: [horn])
-        XCTAssertEqual(bank.label(0), "horn.wav")
+        XCTAssertEqual(bank.label(0), "horn")
         bank.rename(0, to: "  AIR HORN ")
         XCTAssertEqual(bank.label(0), "AIR HORN")
         XCTAssertEqual(bank.customName(0), "AIR HORN")
         bank.rename(0, to: "   ")
-        XCTAssertEqual(bank.label(0), "horn.wav")
+        XCTAssertEqual(bank.label(0), "horn")
         XCTAssertNil(bank.customName(0))
     }
 
@@ -139,7 +139,7 @@ final class SampleBankTests: XCTestCase {
         bank.setQuickScratch(2, for: 0)
         bank.rename(0, to: "AIR HORN")
         bank.load(stab, into: 0)
-        XCTAssertEqual(bank.label(0), "stab.aiff")
+        XCTAssertEqual(bank.label(0), "stab")
         XCTAssertEqual(bank.quickScratchTag(0), 2)
     }
 

@@ -765,8 +765,10 @@ enum DubLayout {
     /// which here is the full column width rather than 26 pt of it.
     static let deckColumnOverviewHeight: CGFloat = 56
 
-    /// A Quick Scratch pad: its key and its sample's shape over the name.
-    static let deckColumnScratchPadHeight: CGFloat = 56
+    /// A Quick Scratch pad: its key and its sample's name, lower than a hot
+    /// cue. Not lower still: the signal panel shares the column's height
+    /// and needs 414 pt of it for its scope.
+    static let deckColumnScratchPadHeight: CGFloat = 34
 
     /// The deck column's last row: the loop, and ECHO OUT at its end.
     static let deckColumnLoopHeight: CGFloat = 40

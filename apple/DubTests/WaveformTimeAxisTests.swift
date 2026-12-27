@@ -98,6 +98,44 @@ final class WaveformTimeAxisTests: XCTestCase {
             accuracy: 1e-6)
     }
 
+    /// The mouse holds on to the music: a point of drag is worth what a
+    /// point of the strip shows, on any display and at any zoom. Read
+    /// against the geometry itself, not the formula beside it.
+    func testADragIsWorthWhatTheStripShows() {
+        for scale in [1.0, 2.0] {
+            for zoom in WaveformZoom.steps {
+                for sampleRate in [44_100.0, 48_000] {
+                    let dur = peakDur(sampleRate)
+                    let axis = StripAxis(
+                        playheadChunk: 10_000,
+                        chunksPerPixel: WaveformRenderer.effectiveTimeAxisZoom(
+                            timeAxisZoom: zoom, platterRate: 1, peakDurSecs: dur),
+                        timeAxisPixels: 872, chunksPerColumn: 2)
+                    let dragged = 100 * WaveformRenderer.secsPerPoint(
+                        timeAxisZoom: zoom, displayScale: scale)
+                    let moved = (axis.ndc(chunk: 10_000)
+                        - axis.ndc(chunk: 10_000 + dragged / dur)) * 872 / 2 / scale
+                    XCTAssertEqual(moved, 100, accuracy: 1e-6, "zoom \(zoom) at \(scale)x")
+                }
+            }
+        }
+    }
+
+    /// The colour's place on the track is a ratio of the two decimators
+    /// and nothing else. It went through the interface's sample rate once,
+    /// which rounded a 44.1 kHz song's 8 to 7.957 on an SL 3.
+    func testColoursAreCountedInTheTracksOwnChunks() {
+        for sampleRate in [44_100.0, 48_000, 88_200, 96_000] {
+            XCTAssertEqual(
+                WaveformRenderer.chunksPerBand(
+                    peakDurSecs: 64 / sampleRate, bandDurSecs: 512 / sampleRate), 8)
+        }
+        for bad in [(0.0, 0.0), (0.001, .nan), (-1, 0.01), (0.001, .infinity)] {
+            XCTAssertEqual(
+                WaveformRenderer.chunksPerBand(peakDurSecs: bad.0, bandDurSecs: bad.1), 8)
+        }
+    }
+
     /// Every rung still scales the axis proportionally — the ladder's
     /// labels stay honest with the rate folded in.
     func testEveryZoomRungStillScalesTheAxis() {
