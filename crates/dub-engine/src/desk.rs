@@ -12,14 +12,20 @@
 
 use dub_dsp::{Isolator, Limiter, SweepFilter};
 
-/// How much of the crossfader's way at either end closes the far channel.
-/// Everywhere between, both are open: a scratch mixer's curve.
-const CUT_IN: f32 = 0.05;
-/// The last hair of its way counts as the end.
-const CLOSED: f32 = 0.004;
+/// The crossfader cuts and never fades (Daniel, 2026-12-27): this much of its
+/// way off an end the far channel is open, all of it, and so are both from
+/// there on. It had a ramp here, a twentieth of the way long, which a hand
+/// takes 20 ms over: that is a fade.
+const OPENS: f32 = 0.015;
+/// Back within this much of the end it is shut. The two are apart so that a
+/// fader resting between them does not flutter.
+const SHUTS: f32 = 0.010;
+/// Cuts on their way to the sound. A fader says something new once in a
+/// millisecond at most, and they wait for some ten.
+const CUTS: usize = 32;
 
-/// How fast a fader and the crossfader are followed, as time constants. The
-/// crossfader's is as short as it can be without a click.
+/// How fast a fader is followed, and how long a cut takes, as time
+/// constants. The cut's is as short as it can be without a click.
 const FADER_SECS: f32 = 0.004;
 const CROSS_SECS: f32 = 0.0008;
 
@@ -90,17 +96,25 @@ impl Strip {
     }
 }
 
+/// Which channels the crossfader lets through, and from when on.
+#[derive(Debug, Clone, Copy, Default)]
+struct Cut {
+    at: f64,
+    open: [bool; 2],
+}
+
 #[derive(Debug)]
 pub(crate) struct Desk {
     pub(crate) strips: [Strip; 2],
+    /// Where the crossfader stands, which the sound reaches with the last
+    /// of the `waiting` cuts.
+    open: [bool; 2],
+    cuts: [Cut; CUTS],
+    waiting: usize,
+    sample_rate: f64,
     room_in_phones: bool,
     room_phones: Ride,
     limiters: [Limiter; 2],
-}
-
-/// The channel gain with the crossfader `away` from this channel's end.
-fn cross_gain(away: f32) -> f32 {
-    ((1.0 - CLOSED - away) / CUT_IN).clamp(0.0, 1.0)
 }
 
 impl Desk {
@@ -108,17 +122,55 @@ impl Desk {
     pub(crate) fn new(sample_rate: f32) -> Self {
         Self {
             strips: [Strip::new(sample_rate), Strip::new(sample_rate)],
+            open: [true; 2],
+            cuts: [Cut::default(); CUTS],
+            waiting: 0,
+            sample_rate: f64::from(sample_rate),
             room_in_phones: false,
             room_phones: Ride::new(0.0, FADER_SECS, sample_rate),
             limiters: [Limiter::new(sample_rate), Limiter::new(sample_rate)],
         }
     }
 
-    /// 0 is all the way over to deck A.
-    pub(crate) fn set_crossfader(&mut self, at: f32) {
-        let at = at.clamp(0.0, 1.0);
-        self.strips[0].cross.to = cross_gain(at);
-        self.strips[1].cross.to = cross_gain(1.0 - at);
+    /// The crossfader stands at `at`, 0 all the way over to deck A. If that
+    /// opens or shuts a channel, it is heard at `when`, on the clock
+    /// [`Self::mix`] is given.
+    pub(crate) fn set_crossfader(&mut self, at: f32, when: f64) {
+        let mut open = self.open;
+        for (open, off_its_end) in open.iter_mut().zip([1.0 - at, at]) {
+            if off_its_end >= OPENS {
+                *open = true;
+            } else if off_its_end <= SHUTS {
+                *open = false;
+            }
+        }
+        if open == self.open {
+            return;
+        }
+        self.open = open;
+        if self.waiting == CUTS {
+            self.cut();
+        }
+        self.cuts[self.waiting] = Cut { at: when, open };
+        self.waiting += 1;
+    }
+
+    /// The first of the waiting cuts, now.
+    fn cut(&mut self) {
+        for (strip, open) in self.strips.iter_mut().zip(self.cuts[0].open) {
+            strip.cross.to = f32::from(u8::from(open));
+        }
+        self.cuts.copy_within(1..self.waiting, 0);
+        self.waiting -= 1;
+    }
+
+    /// The frame the next cut is due at in a block that starts at `from`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn cut_due(&self, from: f64) -> usize {
+        if self.waiting == 0 {
+            return usize::MAX;
+        }
+        ((self.cuts[0].at - from) * self.sample_rate).max(0.0) as usize
     }
 
     pub(crate) fn is_room_in_phones(&self) -> bool {
@@ -130,10 +182,15 @@ impl Desk {
         self.room_phones.to = f32::from(u8::from(self.room_in_phones));
     }
 
-    /// Mix one block in place. RT-safe.
-    pub(crate) fn mix(&mut self, out: &mut [f32], channels: usize) {
+    /// Mix one block in place, which starts at `from` seconds. RT-safe.
+    pub(crate) fn mix(&mut self, out: &mut [f32], channels: usize, from: f64) {
         debug_assert!(channels >= 4);
-        for frame in out.chunks_exact_mut(channels) {
+        let mut due = self.cut_due(from);
+        for (n, frame) in out.chunks_exact_mut(channels).enumerate() {
+            while n >= due {
+                self.cut();
+                due = self.cut_due(from);
+            }
             let (mut room, mut phones) = ([0.0_f32; 2], [0.0_f32; 2]);
             for (i, strip) in self.strips.iter_mut().enumerate() {
                 let x = strip.eq.process([frame[i * 2], frame[i * 2 + 1]]);
@@ -177,7 +234,7 @@ mod tests {
                 [a * s, a * s, b * s, b * s]
             })
             .collect();
-        desk.mix(&mut out, 4);
+        desk.mix(&mut out, 4, 0.0);
         let top = |ch: usize| {
             out[out.len() / 2..]
                 .chunks_exact(4)
@@ -187,23 +244,46 @@ mod tests {
     }
 
     #[test]
-    fn the_crossfader_is_open_until_it_is_shut() {
+    fn the_crossfader_is_open_or_shut_and_nothing_between() {
         let mut desk = Desk::new(SR);
-        for (at, a, b) in [
-            (0.5, true, true),
-            (0.07, true, true),
-            (0.93, true, true),
-            (0.0, true, false),
-            (1.0, false, true),
-        ] {
-            desk.set_crossfader(at);
+        let ends = [0.0, 0.003, 0.008, 0.012, 0.016, 0.03, 0.05, 0.07];
+        let there = ends.iter().copied().chain([0.5]);
+        let back = ends.iter().rev().map(|at| 1.0 - at);
+        let way: Vec<f32> = there.chain(back).collect();
+        for at in way.iter().chain(way.iter().rev()).copied() {
+            desk.set_crossfader(at, 0.0);
             let heard_a = levels(&mut desk, 0.4, 0.0).0;
             let heard_b = levels(&mut desk, 0.0, 0.4).0;
-            for (heard, open) in [(heard_a, a), (heard_b, b)] {
-                let wanted = if open { 0.4 } else { 0.0 };
-                assert!((heard - wanted).abs() < 0.002, "at {at}: {heard}");
+            for (heard, off_its_end) in [(heard_a, 1.0 - at), (heard_b, at)] {
+                let (open, shut) = ((heard - 0.4).abs() < 0.002, heard < 0.002);
+                assert!(open || shut, "half open at {at}: {heard}");
+                assert!(open || off_its_end < 0.015, "shut at {at}");
+                assert!(shut || off_its_end > 0.010, "open at {at}");
             }
         }
+    }
+
+    #[test]
+    fn a_fader_resting_on_the_edge_does_not_flutter() {
+        let mut desk = Desk::new(SR);
+        for (first, open) in [(0.0, false), (0.5, true)] {
+            desk.set_crossfader(first, 0.0);
+            for i in 0..100_u8 {
+                desk.set_crossfader(0.011 + 0.003 * f32::from(i % 2), 0.0);
+                assert_eq!(desk.open, [true, open]);
+            }
+        }
+    }
+
+    #[test]
+    fn more_cuts_than_can_wait_end_where_the_fader_does() {
+        let mut desk = Desk::new(SR);
+        for i in 0..=CUTS * 3 {
+            desk.set_crossfader(if i % 2 == 0 { 0.0 } else { 0.5 }, 0.05);
+        }
+        levels(&mut desk, 0.0, 0.4);
+        assert!(levels(&mut desk, 0.0, 0.4).0 < 0.002, "deck B is shut");
+        assert_eq!(desk.waiting, 0);
     }
 
     #[test]

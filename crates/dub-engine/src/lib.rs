@@ -1620,7 +1620,7 @@ impl Engine {
         }
 
         if let Some(stand_in) = self.stand_in.as_mut() {
-            stand_in.desk.mix(out, num_channels);
+            stand_in.mix(out, num_channels);
         } else {
             for idx in 0..DECK_COUNT {
                 // Two decks on one pair are one sum.

@@ -214,7 +214,7 @@ pub struct StandIn {
     platters: [Platter; DECK_COUNT],
     signals: [HeapProd<f32>; DECK_COUNT],
     moves: HeapCons<DeskEvent>,
-    pub(crate) desk: Desk,
+    desk: Desk,
     /// Each deck's cue point, in its track's frames.
     cues: [f64; DECK_COUNT],
     /// A deck CUE has put somewhere, and until when it is held there.
@@ -350,7 +350,12 @@ impl StandIn {
                 DeskMove::Phones { deck } if known(deck) => {
                     self.desk.strips[deck].switch_phones();
                 }
-                DeskMove::Crossfader { at } => self.desk.set_crossfader(at),
+                // Its cuts keep time with the wheels, which are read this far
+                // back: what two hands do together is heard together, and at
+                // the same distance however the blocks fall.
+                DeskMove::Crossfader { at: stands } => {
+                    self.desk.set_crossfader(stands, at + self.back);
+                }
                 DeskMove::PhonesMaster => self.desk.switch_room_phones(),
                 _ => {}
             }
@@ -457,6 +462,13 @@ impl StandIn {
             }
         }
         self.now += secs;
+    }
+
+    /// Mix the block the platters were last turned for.
+    pub(crate) fn mix(&mut self, out: &mut [f32], channels: usize) {
+        #[allow(clippy::cast_precision_loss)]
+        let secs = (out.len() / channels) as f64 / self.sample_rate;
+        self.desk.mix(out, channels, self.now - secs);
     }
 
     /// Where the needle is on deck `deck`'s record, in seconds since it went

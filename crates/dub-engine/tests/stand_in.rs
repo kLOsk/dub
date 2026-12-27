@@ -388,6 +388,108 @@ fn the_mixer_mixes() {
     assert!((rig.heard(0.2).0 - 0.4).abs() < 0.01);
 }
 
+/// Deck B plays 5 kHz with the crossfader over on deck A; then it goes as
+/// `moves` say (seconds from now, where to). When B was heard, in seconds from
+/// now: each time from half as loud to half as loud, and how long the way up
+/// from a tenth to nine tenths took.
+fn cuts(rig: &mut Rig, moves: &[(f64, f32)]) -> Vec<(f64, f64, f64)> {
+    let (start, first) = (rig.now(), rig.room.len());
+    let mut left = moves;
+    while rig.now() < start + moves.last().unwrap().0 + 0.05 {
+        // A block hears what was done before it began.
+        while let Some(((at, to), rest)) = left.split_first() {
+            if start + at > rig.now() {
+                break;
+            }
+            rig.at(start + at, DeskMove::Crossfader { at: *to });
+            left = rest;
+        }
+        rig.block();
+    }
+    // The loudest over one swing of the tone.
+    let loud: Vec<f32> = rig.room[first..]
+        .windows(10)
+        .map(|w| w.iter().fold(0.0, |m: f32, x| m.max(x.abs())) / 0.4)
+        .collect();
+    let secs = |n: usize| n as f64 / f64::from(SR);
+    let (mut heard, mut n) = (Vec::new(), 0);
+    while let Some(up) = loud[n..].iter().position(|l| *l > 0.5).map(|i| n + i) {
+        let down = loud[up..].iter().position(|l| *l < 0.5);
+        let down = down.map_or(loud.len(), |i| up + i);
+        let low = loud[..up].iter().rposition(|l| *l < 0.1).unwrap_or(0);
+        let high = loud[up..down].iter().position(|l| *l > 0.9);
+        let high = high.map_or(f64::INFINITY, |i| secs(up + i - low));
+        heard.push((secs(up), secs(down), high));
+        n = down;
+    }
+    heard
+}
+
+fn ready_to_cut() -> Rig {
+    let mut rig = Rig::with(&tone(5_000.0, 60.0, 0.4));
+    rig.does(DeskMove::Play { deck: 1 });
+    rig.does(DeskMove::Crossfader { at: 0.0 }).go(1.0);
+    assert!(rig.heard(0.2).0 < 1e-3, "deck B is shut");
+    rig
+}
+
+/// Daniel's own hand on their own FLX2, off the end and not fast
+/// (`dub-controller/testdata/flx2-walk.txt`, 124.268 s). It took 23 ms to be
+/// all there while there was a ramp.
+#[test]
+fn the_crossfader_cuts_in_however_slowly_it_is_moved() {
+    let mut rig = ready_to_cut();
+    #[rustfmt::skip]
+    let hand = [
+        (0.000, 0.0004), (0.002, 0.0035), (0.004, 0.0067), (0.005, 0.0098), (0.007, 0.0129),
+        (0.009, 0.0161), (0.011, 0.0192), (0.012, 0.0223), (0.014, 0.0255), (0.017, 0.0317),
+        (0.020, 0.0391), (0.023, 0.0464), (0.027, 0.0558), (0.031, 0.0683), (0.060, 0.2),
+    ];
+    let heard = cuts(&mut rig, &hand);
+    println!("quick: {heard:?}");
+    assert_eq!(heard.len(), 1);
+    assert!(heard[0].2 < 0.003, "{} s to come up", heard[0].2);
+    // Ten times as slow is as sharp.
+    let mut rig = ready_to_cut();
+    let slow = hand.map(|(at, to)| (at * 10.0, to));
+    let heard = cuts(&mut rig, &slow);
+    println!("slow: {heard:?}");
+    assert_eq!(heard.len(), 1);
+    assert!(heard[0].2 < 0.003, "{} s to come up", heard[0].2);
+}
+
+/// Open and shut again, wherever in a block it falls: the same distance from
+/// the hand each time, and not swallowed when both fall into one.
+#[test]
+fn every_cut_is_heard_when_it_was_made() {
+    for long in [0.0025, 0.012, 0.05] {
+        let mut late = Vec::new();
+        for i in 0..12 {
+            let mut rig = ready_to_cut();
+            let at = 0.01 + f64::from(i) * 0.000_31;
+            let heard = cuts(&mut rig, &[(at, 0.5), (at + long, 0.0)]);
+            assert_eq!(heard.len(), 1, "{long} s open, {at} s in");
+            let (up, down, _) = heard[0];
+            assert!(
+                (down - up - long).abs() < 0.0008,
+                "{} for {long}",
+                down - up
+            );
+            late.push(up - at);
+        }
+        let (first, last) = late
+            .iter()
+            .fold((f64::MAX, 0.0_f64), |(a, b), l| (a.min(*l), b.max(*l)));
+        println!(
+            "{long} s open: {:.2} to {:.2} ms after the hand",
+            first * 1e3,
+            last * 1e3
+        );
+        assert!(last - first < 0.0004, "{first} to {last}");
+        assert!(last < 0.012);
+    }
+}
+
 /// The Mac's own speakers have one pair: the room's, mixed as ever. The
 /// headphones have nowhere to go and are not heard in it.
 #[test]
