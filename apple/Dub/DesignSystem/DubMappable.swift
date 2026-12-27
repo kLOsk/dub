@@ -61,48 +61,54 @@ extension View {
     }
 }
 
-/// The ring, the cap and the armed pulse.
+/// Lays the ring over the control. The control itself stays the same view
+/// with map mode on and off: rebuilding all of them held up every click for
+/// 0.3 s and more each way.
 private struct DubMappableModifier: ViewModifier {
     let action: DubAction
     @Environment(\.dubMapping) private var mapping
+
+    func body(content: Content) -> some View {
+        let on = mapping.flatMap { action.canBeMapped(hasMidi: $0.hasMidi) ? $0 : nil }
+        content
+            // The control's own press is off: a click means "map me".
+            .allowsHitTesting(on == nil)
+            .accessibilityHidden(on != nil)
+            .overlay {
+                if let on { DubMapRing(action: action, mapping: on) }
+            }
+    }
+}
+
+/// The ring, the cap and the armed pulse.
+private struct DubMapRing: View {
+    let action: DubAction
+    let mapping: DubMapping
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
-    func body(content: Content) -> some View {
-        if let mapping, action.canBeMapped(hasMidi: mapping.hasMidi) {
-            let armed = mapping.armed == action
-            let pulsing = armed && mapping.motion && !reduceMotion
-            content
-                // The control's own press is off: a click means "map me".
-                .allowsHitTesting(false)
-                .overlay {
-                    RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous)
-                        .strokeBorder(
-                            DubColor.controlAccent.opacity(
-                                armed ? (pulsing && !pulse ? 0.45 : 1) : 0.55),
-                            style: StrokeStyle(lineWidth: armed ? 2 : 1, dash: armed ? [] : [4, 3]))
-                        .animation(
-                            pulsing
-                                ? .easeInOut(duration: 0.5).repeatForever(autoreverses: true)
-                                : .default,
-                            value: pulse)
-                }
-                .contentShape(Rectangle())
-                .onPressDown { mapping.arm(action) }
-                .overlay(alignment: .topLeading) {
-                    DubMapBadge(action: action, armed: armed, mapping: mapping)
-                        .padding(2)
-                }
-                .onAppear { pulse = pulsing }
-                .onChange(of: pulsing) { now in pulse = now }
-                .help(armed
-                      ? action.mapAsk(hasMidi: mapping.hasMidi).help
-                      : "Click to map this control")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityLabel(armed ? "Waiting to be mapped" : "Map this control")
-        } else {
-            content
-        }
+    var body: some View {
+        let armed = mapping.armed == action
+        let pulsing = armed && mapping.motion && !reduceMotion
+        RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous)
+            .strokeBorder(
+                DubColor.controlAccent.opacity(armed ? (pulsing && !pulse ? 0.45 : 1) : 0.55),
+                style: StrokeStyle(lineWidth: armed ? 2 : 1, dash: armed ? [] : [4, 3]))
+            .animation(
+                pulsing ? .easeInOut(duration: 0.5).repeatForever(autoreverses: true) : .default,
+                value: pulse)
+            .contentShape(Rectangle())
+            .onPressDown { mapping.arm(action) }
+            .overlay(alignment: .topLeading) {
+                DubMapBadge(action: action, armed: armed, mapping: mapping)
+                    .padding(2)
+            }
+            .onAppear { pulse = pulsing }
+            .onChange(of: pulsing) { now in pulse = now }
+            .help(armed ? action.mapAsk(hasMidi: mapping.hasMidi).help : "Click to map this control")
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(armed ? "Waiting to be mapped" : "Map this control")
     }
 }
 

@@ -41,11 +41,16 @@ dub-engine = { workspace = true }
 # (`one_pole_coeff`) before handing it to the engine.
 dub-dsp = { workspace = true }
 dub-audio = { workspace = true }
+# A controller that stands in for turntables and mixer (`src/controller.rs`).
+dub-controller = { workspace = true }
 dub-bpm = { workspace = true }
 dub-io = { workspace = true }
 dub-peaks = { workspace = true }
 dub-library = { workspace = true }
 dub-fingerprint = { workspace = true }
+# Prep's sample cutter writes its pieces as the rips are written
+# (`src/sample_cut.rs`).
+dub-encode = { workspace = true }
 # M26a — the vinyl-rip FFI surface (`src/rip.rs`) wraps `dub_rip::RipSession`.
 dub-rip = { workspace = true }
 # M26c — recognition, run on a background worker like the commit job.
@@ -63,3 +68,8 @@ thiserror = { workspace = true }
 # Tempdirs for the library-FFI smoke tests so they don't pollute the
 # developer's real `~/Library/Application Support/Dub/library.sqlite`.
 tempfile = "3"
+# The evening a controller plays by itself (`src/controller_tests.rs`): its
+# records are WAVs it writes, and every block renders under the allocator
+# that forbids allocating.
+assert_no_alloc = { workspace = true }
+hound = { workspace = true }

@@ -101,6 +101,13 @@ final class DubAppDelegate: NSObject, NSApplicationDelegate {
         aboutItem.target = self
         appMenu.addItem(aboutItem)
 
+        let updatesItem = NSMenuItem(
+            title: "Check for Updates…",
+            action: #selector(showUpdates(_:)),
+            keyEquivalent: "")
+        updatesItem.target = self
+        appMenu.addItem(updatesItem)
+
         appMenu.addItem(.separator())
 
         let prefsItem = NSMenuItem(
@@ -209,6 +216,10 @@ final class DubAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showAbout(_ sender: Any?) {
         NotificationCenter.default.post(name: .dubShowAbout, object: nil)
+    }
+
+    @objc private func showUpdates(_ sender: Any?) {
+        NotificationCenter.default.post(name: .dubShowUpdates, object: nil)
     }
 
     @objc private func showPreferences(_ sender: Any?) {

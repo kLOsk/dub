@@ -51,12 +51,16 @@ we are **not** building a controller-only DJ app (no Serato/rekordbox territory)
 ```
 crates/
   dub-engine/        Audio graph, transport, RT-safety types, ThruSource (M7). Hot path.
+                     `stand_in.rs` is a controller in place of the rig: `platter.rs` turns and
+                     writes a control record's signal, `desk.rs` is the mixer nobody sees.
   dub-audio/         CoreAudio HAL input + output, ringbuf-buffered handoff.
   dub-dsp/           The reader between samples every deck plays through (`sinc.rs`), filters, and the shipped FX: EchoOut (M15), the PT2399 dub echo,
                      the dub siren (`box_siren.rs`, the held sound-system box;
                      `dub_snare.rs` and `laser.rs` beside it) and the DUB FX boxes: BASS BIN (`bass_bin.rs`),
                      SEASICK (`seasick.rs`), Round Trip (`round_trip.rs`) and the spring tank (`spring.rs`).
                      `dub-engine/src/dub_rig.rs` wires the four together and runs the record swap.
+                     `isolator.rs`, `sweep.rs`, `svf.rs` and `limiter.rs` are the EQ, filter and
+                     limiter of the FLX2's mixer (`dub-engine/src/desk.rs`) and nothing else.
   dub-stretch/       M14 — pure-Rust time-stretch / key-lock engine. No unsafe, no C deps
                      (Rubber Band was benched and dropped; see the M14 row in PRD §12.0).
                      The deck runs `SpliceStretcher` (2026-11-19): the record copied untouched,
@@ -91,8 +95,9 @@ crates/
                      Chromaprint, MusicBrainz release resolution, Discogs enrichment.
                      The workspace's ONLY network dependency (`ureq`), reachable from one
                      type behind an `Http` trait — a rip never depends on the network.
-  dub-controller/    HID abstractions (placeholder; v1.x+). MIDI is CoreMIDI in
-                     `apple/Dub/Midi/`, beside the key map (PRD §5.6).
+  dub-controller/    What a whole DJ controller says, as moves of a turntable and a mixer:
+                     the DDJ-FLX2 (`flx2.rs`), which stands in for the rig (PRD §5.6). Buttons
+                     that are mapped are CoreMIDI in `apple/Dub/Midi/`, beside the key map.
   dub-ffi/           UniFFI Swift bindings — `DubEngine`, `DubLibrary` and `DubRipSession`.
                      `FFI_VERSION` is the contract number; bump it and README together (docs-check gates it).
   dub-cli/           `dub` binary — smoke / play / capture / levels /
@@ -113,6 +118,8 @@ crates/
 apple/               SwiftUI + AppKit shell (M0.5+).
 tools/rt-audit/      RT-thread allocation auditor (binary tool).
 tools/rig-art/       Draws the DUB FX table's pictures into apple/Dub/Resources/Rig (its README says how).
+tools/samples/       Renders the sounds Dub comes with into apple/Dub/Resources/Samples; its README says what
+                     may go in (Daniel heard and picked it; ours, or ours to pass on).
 docs/                README.md (routing guide — which doc to load for a task) + UI-BACKLOG.md.
   spec/              PRD.md (forward-looking spec), PRD-BEATS.md, ARCHITECTURE.md,
                      LIBRARY-SCHEMA.md, LIBRARY-FORMATS.md, LICENSE-DEPENDENCIES.md.

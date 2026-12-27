@@ -1,0 +1,16 @@
+[package]
+name = "samples"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Renders the sounds Dub comes with out of Dub's own gear. Not part of the workspace: nothing ships from here but the files it writes."
+
+[dependencies]
+dub-dsp = { path = "../../crates/dub-dsp" }
+hound = "3"
+
+[profile.dev]
+opt-level = 2
+
+[workspace]

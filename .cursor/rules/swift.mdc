@@ -40,4 +40,6 @@ the performance surface (waveforms, scopes).
 - Force-unwrapping optionals (`!`).
 - `DispatchQueue.main.sync` from background — deadlock waiting to happen.
 - `Thread.sleep` — never.
+- `@AppStorage`: the view shows a change late or not at all. A setting kept
+  across launches is `@Stored` (`apple/Dub/App/Stored.swift`).
 - Capturing `self` strongly in closures inside reactive code (use `[weak self]`).

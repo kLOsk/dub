@@ -95,7 +95,8 @@ extension DeckColumnState {
 extension DeckTempoState {
     static func fixture(
         side: DeckSide = .a, bpm: Double? = 173.9, key: String? = "7A", pitch: Double? = -1.2,
-        locked: Bool = false, moves: Bool = false, thru: ThruTempoReadout? = nil
+        locked: Bool = false, moves: Bool = false, thru: ThruTempoReadout? = nil,
+        keyLock: Bool = false, steady: Bool = false
     ) -> DeckTempoState {
         var header = DeckHeaderState(
             isLive: true, source: .file,
@@ -107,6 +108,8 @@ extension DeckTempoState {
             gridLocked: locked, gridDriftQuality: nil)
         header.followingGrid = moves
         header.thruTempo = thru
+        header.keyLockOn = keyLock
+        header.steadyState = steady ? 2 : 0
         return DeckTempoState(header, side: side, hasTrack: bpm != nil && thru == nil)
     }
 }

@@ -74,27 +74,64 @@ final class MapModeSnapshotTests: XCTestCase {
         let mapping = DubMapping(armed: .loopToggle(.a), revision: 1, motion: false)
         snap(
             DeckColumn(
-                state: .loadedFixture(side: .a),
-                callbacks: DeckColumnCallbacks(onToggleKeyLock: {})
+                state: .loadedFixture(side: .a)
             ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                 .environment(\.dubMapping, mapping),
             width: 641, height: 436, named: "deck-column-map-armed")
     }
 
     /// Map mode with a MIDI controller plugged in: a pad on LOOP, its cap
-    /// beside the key's; the one mapped a moment ago on KEY LOCK says it is
-    /// a GATE; the BPM is armed, and asks for either.
+    /// beside the key's; the one mapped a moment ago says it is a GATE;
+    /// ECHO OUT is armed, and asks for either.
     func test_deckColumn_mapMode_midi() throws {
         try withMidiMap {
             let mapping = DubMapping(
-                armed: .echoOut(.a), revision: 1, hasMidi: true, learned: .keyLock(.a), motion: false)
+                armed: .echoOut(.a), revision: 1, hasMidi: true, learned: .loopToggle(.a), motion: false)
             snap(
                 DeckColumn(
-                    state: .loadedFixture(side: .a),
-                    callbacks: DeckColumnCallbacks(onToggleKeyLock: {})
+                    state: .loadedFixture(side: .a)
                 ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                     .environment(\.dubMapping, mapping),
                 width: 641, height: 436, named: "deck-column-map-midi")
+        }
+    }
+
+    /// Over the strip there are two to map, the BPM and the key: free, armed
+    /// and carrying what is on them.
+    func test_tempoHeader_mapMode() throws {
+        try withMidiMap([:]) {
+            DubKeymapStore.shared.bind(.tapTempo(.b), to: DubKeyChord(code: 0x7D, legend: "↓"))
+            DubKeymapStore.shared.bind(.keyLock(.b), to: DubKeyChord(code: 0x28, legend: "K"))
+            let free = DubMapping(armed: .loadInto(.a), revision: 1, motion: false)
+            let armed = DubMapping(armed: .keyLock(.a), revision: 1, motion: false)
+            snap(
+                HStack(spacing: 60) {
+                    DeckTempoHeader(state: .fixture()).environment(\.dubMapping, free)
+                    DeckTempoHeader(state: .fixture()).environment(\.dubMapping, armed)
+                    DeckTempoHeader(state: .fixture(side: .b, keyLock: true)).environment(\.dubMapping, free)
+                }
+                .padding(DubSpacing.xl)
+                .background(DubColor.waveformLane),
+                width: 528, height: 110, named: "tempo-header-map")
+        }
+    }
+
+    /// The smallest of them: jump to start, free, armed and mapped to a key.
+    func test_jumpToStart_mapMode() throws {
+        try withMidiMap([:]) {
+            DubKeymapStore.shared.bind(.toStart(.b), to: DubKeyChord(code: 0x73, legend: "↖"))
+            let mapping = DubMapping(armed: .loadInto(.a), revision: 1, hasMidi: true, motion: false)
+            let armed = DubMapping(armed: .toStart(.a), revision: 1, hasMidi: true, motion: false)
+            let button = OverviewJumpToStart(height: DubLayout.deckColumnOverviewHeight, enabled: true) {}
+            snap(
+                HStack(spacing: 60) {
+                    button.mappable(.toStart(.a)).environment(\.dubMapping, mapping)
+                    button.mappable(.toStart(.a)).environment(\.dubMapping, armed)
+                    button.mappable(.toStart(.b)).environment(\.dubMapping, mapping)
+                }
+                .padding(DubSpacing.md)
+                .background(DubColor.surface1),
+                width: 260, height: 90, named: "jump-to-start-map")
         }
     }
 
@@ -109,15 +146,14 @@ final class MapModeSnapshotTests: XCTestCase {
             .loopToggle(.a): try x1("L IN"), .loopSize(.a, 3): try x1("L OUT"),
             .loopScale(.a, double: false): try x1("L BEAT◂"), .loopScale(.a, double: true): try x1("L BEAT▸"),
             .deckCue(.a, 0): try x1("L CUE"), .deckCue(.a, 1): try x1("L CUP"),
-            .keyLock(.a): try x1("L SYNC"), .echoOut(.a): try x1("FX1 ON"), .echoHold(.a): try x1("HOTCUE"),
+            .keyLock(.a): try x1("L SYNC"), .echoOut(.a): try x1("FX1 ON"), 
             .quickScratch(.a, 0): try x1("L PLAY"), .tapTempo(.a): try x1("SHIFT"),
         ]
         try withMidiMap(map) {
             let mapping = DubMapping(revision: 1, hasMidi: true, learned: .loopToggle(.a), motion: false)
             snap(
                 DeckColumn(
-                    state: .loadedFixture(side: .a),
-                    callbacks: DeckColumnCallbacks(onToggleKeyLock: {})
+                    state: .loadedFixture(side: .a)
                 ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                     .environment(\.dubMapping, mapping),
                 width: 641, height: 436, named: "deck-column-map-x1")
@@ -131,8 +167,7 @@ final class MapModeSnapshotTests: XCTestCase {
             DubKeymapStore.shared.controllers = [KontrolLayout.x1.device]
             snap(
                 DeckColumn(
-                    state: .loadedFixture(side: .b),
-                    callbacks: DeckColumnCallbacks(onToggleKeyLock: {})
+                    state: .loadedFixture(side: .b)
                 ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                     .environment(\.dubMapping, mapping),
                 width: 641, height: 436, named: "deck-column-map-x1-given")

@@ -14,7 +14,7 @@
   const devs = Object.entries(D).map(([k, d]) => `const vec4 ${k.toUpperCase()}=vec4(${d.slice(0, 4).map(x => x.toFixed(2)).join()});const float ${k.toUpperCase()}r=${d[4].toFixed(3)};`).join('\n');
   // Lamps throw light on the boxes round them: box, place, height, strength, colour, whose.
   const orange = [1, .5, .12], red = [1, .09, .04];
-  const Ls = [['bin', 36, 36, 34, 260, [.25, .5, 1], 'BINON'], ['sea', 166, 20, 28, 90, orange, 'SEAON'], ['tank', 318, 12, 26, 110, [.2, 1, .7], 'TANKON'],
+  const Ls = [[...SPOTS.binLamp, 34, 260, [.25, .5, 1], 'BINON'], ['sea', 166, 20, 28, 90, orange, 'SEAON'], [...SPOTS.tankLamp, 26, 110, [.2, 1, .7], 'TANKON'],
     ['trip', 553, 118, 44, 320, orange, 'TRIPON'], ['trip', 348, 52, 48, 170, [1, .7, .35], 'TRIPON'],
     ...[0, 1, 2, 3].map(i => ['trip', 84 + 34 * i, 60, 16, 130, i ? orange : [1, .14, .06], 'HEAD' + i]), ...[0, 1, 2].map(i => ['trip', 436 + 36 * i, 34, 42, 170, orange, 'HEAD' + (i + 1)]),
     ['trip', 550, 34, 42, 150, [1, .8, .45], 'TAPLIT'], ['trip', 495, 81, 44, 420, red, 'HOLDLIT'],
@@ -72,7 +72,7 @@
   render({}, box('inp'), true); for (const [i, n] of ['sourceRecord', 'sourceSend', 'sourceMic'].entries()) { const [b, x, y, a, h] = KEYS[n]; await cut('hot' + i, about(onTable(b, x, y), a, h)); }
   // Things that move.
   for (let i = 1; i < 3; i++) { render({ SEL: i }, box('inp')); await cut('selector' + i, box('inp')); }
-  for (const n of ['binBat', 'seaBat', 'tripBat']) { const [b, x, y] = KEYS[n], r = about(onTable(b, x, y), 42, 42); render({ FLIP: 1 }, r); await cut(n, r); }
+  for (const n of ['binBat', 'binPower', 'seaBat', 'tankBat', 'tripBat']) { const [b, x, y] = KEYS[n], r = about(onTable(b, x, y), 42, 42); render({ FLIP: n === 'binPower' ? 2 : 1 }, r); await cut(n, r); }
   { const [b, x, y] = KEYS.tankPaper, r = about(onTable(b, x, y), 60, 70); render({ PAPER: 1 }, r, true);
     // The springs shake behind it, so the paper itself is all there; only its shadow is a difference.
     const at = onTable(b, x, y), t = D[b][4] * Math.PI / 180 - .05, c = Math.cos(t), s = Math.sin(t);
@@ -82,8 +82,8 @@
   // Things that light, and how far their light is kept.
   const light = async (name, on, spots, r) => { const at = spots.map(s => onTable(...s)), rect = [Math.min(...at.map(p => p[0])) - r, Math.min(...at.map(p => p[1])) - r, Math.max(...at.map(p => p[0])) + r, Math.max(...at.map(p => p[1])) + r];
     render(on, rect); await cut(name + '.lit', rect, (x, y) => Math.max(...at.map(p => soft(p, r)(x, y)))); };
-  await light('bin', { BINON: 1 }, [['bin', 36, 36]], 85); await light('sea', { SEAON: 1 }, [['sea', 166, 18]], 60); await light('tank', { TANKON: 1 }, [['tank', 318, 12]], 60);
-  await light('trip', { TRIPON: 1 }, [['trip', 553, 118]], 85); await light('meter', { TRIPON: 1 }, [['trip', 320, 60], ['trip', 348, 60], ['trip', 376, 60]], 62); await light('record', { HEAD0: 1 }, [['trip', 84, 60]], 48);
+  await light('bin', { BINON: 1 }, [SPOTS.binLamp], 85); await light('sea', { SEAON: 1 }, [SPOTS.seaLamp], 60); await light('tank', { TANKON: 1 }, [SPOTS.tankLamp], 60);
+  await light('trip', { TRIPON: 1 }, [SPOTS.tripLamp], 85); await light('meter', { TRIPON: 1 }, [['trip', 320, 60], ['trip', 348, 60], ['trip', 376, 60]], 62); await light('record', { HEAD0: 1 }, [['trip', 84, 60]], 48);
   for (let i = 0; i < 3; i++) { await light('led' + (i + 1), { ['HEAD' + (i + 1)]: 1 }, [['trip', 118 + 34 * i, 60]], 48); await light('head' + i, { ['HEAD' + (i + 1)]: 1 }, [['trip', 436 + 36 * i, 34]], 56); }
   await light('tap', { TAPLIT: 1 }, [['trip', 550, 34]], 56); await light('hold', { HOLDLIT: 1 }, [440, 468, 495, 522, 550].map(x => ['trip', x, 81]), 75);
   for (let i = 0; i < 5; i++) await light('tone' + i, { ['TONE' + i]: 1 }, [['siren', 40 + 56 * i, 51]], 75);

@@ -239,7 +239,31 @@ pub fn import_file(library: &mut Library, path: &Path) -> Result<ImportedTrack> 
     })
 }
 
+/// Import a file the DJ has not taken into their collection: it can be
+/// listed in a crate, searched and played, and stays out of "All Tracks"
+/// until they do.
+pub(crate) fn import_for_crate(library: &mut Library, path: &Path) -> Result<ImportedTrack> {
+    import_browse_only(library, path).map_err(|reason| LibraryError::ImportFailed {
+        path: path.to_path_buf(),
+        reason,
+    })
+}
+
+/// A deliberate import is a "this is mine" act → the track is a
+/// collection member, even if a prior external-source scan first minted
+/// it as browse-only (PRD §8.4.1). Idempotent.
 fn import_one(library: &mut Library, path: &Path) -> std::result::Result<ImportedTrack, String> {
+    let imported = import_browse_only(library, path)?;
+    library
+        .promote_to_collection(&imported.uuid)
+        .map_err(|e| e.to_string())?;
+    Ok(imported)
+}
+
+fn import_browse_only(
+    library: &mut Library,
+    path: &Path,
+) -> std::result::Result<ImportedTrack, String> {
     // Volume + path resolution. Per-file failure rather than
     // session-level abort: a network share that doesn't expose a
     // UUID shouldn't prevent the rest of the import from running.
@@ -279,12 +303,6 @@ fn import_one(library: &mut Library, path: &Path) -> std::result::Result<Importe
                 Some(stats.len()),
                 mtime,
             )
-            .map_err(|e| e.to_string())?;
-        // A deliberate folder import is a "this is mine" act → the
-        // track is a collection member, even if a prior external-source
-        // scan first minted it as browse-only (PRD §8.4.1). Idempotent.
-        library
-            .promote_to_collection(&existing_uuid)
             .map_err(|e| e.to_string())?;
         crate::traktor_tag::sync_file_tags(
             library,
@@ -331,12 +349,6 @@ fn import_one(library: &mut Library, path: &Path) -> std::result::Result<Importe
         )
         .map_err(|e| e.to_string())?;
     write_metadata_rows(library, &new_track_uuid, &meta, &parsed_filename)?;
-    // Folder import = collection membership (PRD §8.4.1). Set it on the
-    // freshly-minted row so the track shows in "All Tracks" immediately,
-    // unlike an external-source scan's browse-only rows.
-    library
-        .promote_to_collection(&new_track_uuid)
-        .map_err(|e| e.to_string())?;
     crate::traktor_tag::sync_file_tags(
         library,
         &new_track_uuid,
@@ -526,7 +538,7 @@ fn format_token_for_storage(tokens: &std::collections::BTreeSet<VersionToken>) -
 }
 
 /// Quick filename-extension audio-type filter.
-fn has_audio_extension(path: &Path) -> bool {
+pub(crate) fn has_audio_extension(path: &Path) -> bool {
     match path.extension().and_then(|s| s.to_str()) {
         Some(ext) => {
             let lower = ext.to_ascii_lowercase();

@@ -28,10 +28,8 @@
 //  finished and measured but not yet proven on enough rigs, each with how
 //  to set it up beside its switch (2026-11-24, MWM Phase first).
 //
-//  A DEV-only block (compiled in `#if DEBUG` only) on the Audio tab
-//  adds a manual mode override and device/channel overrides so the
-//  performance UI can be exercised on a Mac with no DJ interface. None
-//  of it ships.
+//  A Debug build has one more block on the Audio tab, `DebugSection`:
+//  what to play on and where the sound comes out.
 //
 //  Opened via `⌘,` or the status-strip gear icon. Esc / Close dismiss.
 //
@@ -71,7 +69,7 @@ enum PreferencesTab: String, CaseIterable, Identifiable {
     var intro: String {
         switch self {
         case .audio: return "Where each deck comes in and goes out. Dub sets this up from the interface you plug in."
-        case .decks: return "How a deck behaves when a track lands on it."
+        case .decks: return "What a deck shows, and what it does when a track lands on it."
         case .fx: return "The dub instruments on the surface."
         case .library: return "The DJ apps whose libraries Dub reads into your one collection."
         case .vinyl: return "Recording records into the library, and naming what you ripped."
@@ -95,7 +93,7 @@ struct PreferencesSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     /// The tab is remembered: a DJ who lives in FX opens on FX.
-    @AppStorage("dub.preferencesTab") private var tab: PreferencesTab = .audio
+    @Stored("dub.preferencesTab") private var tab: PreferencesTab = .audio
     @State private var confirmResetKeys = false
 
     init(model: WaveformAppModel) {
@@ -215,8 +213,12 @@ struct PreferencesSheet: View {
     private var audioTab: some View {
         VStack(alignment: .leading, spacing: DubSpacing.xl) {
             if model.engineMode == .timecode, model.isRunning, let device = model.activeInterface {
-                AudioRoutingSection(model: model, device: device)
-                    .id(device.uid)
+                if model.isController(device) {
+                    ControllerSection(name: device.name)
+                } else {
+                    AudioRoutingSection(model: model, device: device)
+                        .id(device.uid)
+                }
             } else {
                 group("Now") {
                     statusRow(label: "Mode", value: model.engineMode.displayName)
@@ -226,7 +228,7 @@ struct PreferencesSheet: View {
             }
             TraktorAudioSection()
             #if DEBUG
-            devSection
+            DebugSection(model: model)
             #endif
         }
     }
@@ -268,6 +270,7 @@ struct PreferencesSheet: View {
     /// hot-cue grid snap.
     private var decksTab: some View {
         VStack(alignment: .leading, spacing: DubSpacing.xl) {
+            group("Over the waveform") { StripControlsLegend() }
             group("Browsing") {
                 toggleRow(
                     "Browse mode",
@@ -285,10 +288,10 @@ struct PreferencesSheet: View {
         }
     }
 
-    @AppStorage(PerformanceView.browseModeKey) private var browseMode = false
-    @AppStorage(LibraryRowLayout.textSizeKey) private var libraryTextSize =
+    @Stored(PerformanceView.browseModeKey) private var browseMode = false
+    @Stored(LibraryRowLayout.textSizeKey) private var libraryTextSize =
         LibraryRowLayout.defaultTextSize
-    @AppStorage(MainWindowController.hideMenuBarKey) private var hideMenuBar = true
+    @Stored(MainWindowController.hideMenuBarKey) private var hideMenuBar = true
 
     private var loadingGroup: some View {
         group("Loading") {
@@ -383,15 +386,28 @@ struct PreferencesSheet: View {
             group("In progress") {
                 toggleRow(
                     "DUB FX",
-                    "For playing dub with one turntable. Adds a DUB FX position to each deck's source switch, and HOLD to each deck's echo. Flip the deck you are not playing on to it and a table of dub gear takes its place: a bass filter, a phaser, a spring tank, a tape echo, the siren and your samples, all working on the record playing on the other deck. The filter and the phaser change the record itself; the echo, the springs, the siren and the samples come out of the FX deck's own outputs, on their own mixer channel.",
+                    "For playing dub with one turntable. Adds a DUB FX position to deck B's source switch. Flip it and a table of dub gear takes the deck's place: a bass filter, a phaser, a spring tank, a tape echo, the siren and your samples, all working on the record playing on deck A. The tune and the dub have a fader each on your mixer.",
                     isOn: model.alphaFeaturesEnabled ? $model.dubFxEnabled : .constant(false),
                     enabled: model.alphaFeaturesEnabled)
                 toggleRow(
                     "Following beat grid",
-                    "For records played by a band. When a track loads and its beats wander off any even grid — live reggae, soul, rock — each beat gets its own line where the band played it. A steady track keeps its even grid. Nothing is saved: turn this off and load the track again to get the even grid back.",
+                    "For records played by a band. When a track loads and its beats wander off any even grid — live reggae, soul, rock — each beat gets its own line where the band played it, and its BPM turns blue. The small wave beside that BPM holds the track at one tempo while you mix; Decks shows it. A steady track keeps its even grid. Dub saves the lines with the track; turn this off and every track plays on its even grid again.",
                     isOn: model.alphaFeaturesEnabled ? $model.followingGridEnabled : .constant(false),
                     enabled: model.alphaFeaturesEnabled, last: true)
             }
+            rigChainGroup
+        }
+    }
+
+    /// What feeds what on the DUB FX table (Daniel, 2026-12-27).
+    private var rigChainGroup: some View {
+        group("DUB FX: how the sound runs") {
+            RigChain()
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, DubSpacing.sm)
+            note("BASS BIN and SEASICK sit in the record's own path: take the bass out and the tune loses it. After them the tune also feeds ROUND TRIP and THUNDER TANK, as loud as TRIM lets it in.")
+            note("The echo runs on into the springs. The siren and the samples are heard as they are, and go into both as well.")
+            note("So deck A's fader has the tune and deck B's has the dub: pull the tune down and the echo stays in the room. With WHAT GOES IN on SEND or MIC, that input takes the record's place and comes out on deck B's fader.")
         }
     }
 
@@ -925,6 +941,7 @@ struct PreferencesSheet: View {
         case .loadSelection: return "Load into the empty deck"
         case .loadInto(let side): return "Load into \(side == .a ? "the left deck (A)" : "the right deck (B)")"
         case .openPreferences: return "Preferences"
+        case .toStart(let side): return "Jump to start \(side.label)"
         case .loopToggle(let side): return "Loop on / off \(side.label)"
         case .loopSize(let side, let i):
             let beats = LoopEngine.sizes.indices.contains(i) ? LoopEngine.sizes[i] : 0
@@ -953,7 +970,6 @@ struct PreferencesSheet: View {
         case .fxHead(let i): return "DUB FX · Echo at \(["½", "¾", "1"].indices.contains(i) ? ["½", "¾", "1"][i] : "?") beat"
         case .fxSource: return "DUB FX · What goes in"
         case .echoOut(let side): return "Echo out \(side.label)"
-        case .echoHold(let side): return "Echo hold \(side.label)"
         case .fxHold: return "DUB FX · Echo hold"
         case .fxTap: return "DUB FX · Tap the tempo"
         case .keyLock(let side): return "Key lock \(side.label)"
@@ -972,7 +988,7 @@ struct PreferencesSheet: View {
                 .foregroundStyle(DubColor.textPrimary)
             Spacer()
             #if DEBUG
-            Text("DEBUG build — dev overrides on the Audio tab")
+            Text("DEBUG build — what it plays on is on the Audio tab")
                 .font(DubFont.micro)
                 .foregroundStyle(DubColor.textPlaceholder)
             #endif
@@ -1094,96 +1110,6 @@ struct PreferencesSheet: View {
             .foregroundStyle(DubColor.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
     }
-
-    #if DEBUG
-    // MARK: - DEV overrides (never compiled into Release)
-
-    /// Developer-only controls. Dub can't exercise Performance mode on
-    /// built-in audio, so this block lets a developer force the mode
-    /// and pin devices to drive the performance UI without a real DVS
-    /// interface. Compiled out of shipping builds entirely.
-    private var devSection: some View {
-        group("Developer") {
-            VStack(alignment: .leading, spacing: DubSpacing.sm) {
-                Picker("Mode override", selection: devModeBinding) {
-                    Text("Auto (hardware)").tag(EngineMode?.none)
-                    Text("Force Track Preparation").tag(EngineMode?.some(.prep))
-                    Text("Force Performance").tag(EngineMode?.some(.timecode))
-                }
-                .pickerStyle(.menu)
-
-                Picker("Performance source", selection: devSourceBinding) {
-                    ForEach(PerformanceSource.allCases) { src in
-                        Text(src.displayName).tag(src)
-                    }
-                }
-                .pickerStyle(.menu)
-                .disabled(model.engineMode != .timecode)
-
-                HStack(spacing: DubSpacing.sm) {
-                    Picker("Input", selection: devInputBinding) {
-                        if model.performanceDevices.isEmpty {
-                            Text("No DJ interfaces found").tag(Optional<String>.none)
-                        } else {
-                            ForEach(model.performanceDevices, id: \.uid) { d in
-                                Text(d.name).tag(Optional<String>.some(d.uid))
-                            }
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    Button {
-                        model.refreshDevices()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .help("Re-scan devices")
-                }
-
-                Picker("Output (Prep / Internal)", selection: devOutputBinding) {
-                    Text("Auto (interface / built-in)").tag(Optional<String>.none)
-                    ForEach(model.outputDevices, id: \.uid) { d in
-                        Text(d.name).tag(Optional<String>.some(d.uid))
-                    }
-                }
-                .pickerStyle(.menu)
-                .disabled(model.engineMode == .timecode && !model.isInternalMixer)
-
-                note("Dev-only: forces the mode and pins devices so the performance UI can be exercised without a real DJ interface. Performance source picks how the decks are driven — Timecode (control vinyl → loaded file, the product behaviour), Thru (real-record live passthrough), or Internal (both decks summed to the built-in soundcard, no input, each playing its file on its own clock — the no-hardware dogfood path). The output picker applies to Track Preparation and Internal; in Timecode / Thru the master always returns through the interface itself (deck A → 3+4, deck B → 5+6). While the override is engaged, Vinyl recording also works without an interface: it records from the pinned input or the built-in microphone (mono is duplicated to both channels) and monitors through the pinned or default output — mind the mic→speaker feedback loop. None of this ships in Release; production mode is hardware-derived only.")
-            }
-        }
-    }
-
-    private var devModeBinding: Binding<EngineMode?> {
-        Binding(
-            get: { model.devForcedMode },
-            set: { model.devForcedMode = $0 }  // didSet re-detects + restarts
-        )
-    }
-
-    private var devSourceBinding: Binding<PerformanceSource> {
-        Binding(
-            get: { model.devForcedSource },
-            set: { model.devForcedSource = $0 }  // didSet restarts in timecode mode
-        )
-    }
-
-    private var devInputBinding: Binding<String?> {
-        Binding(
-            get: { model.selectedInputUID },
-            set: {
-                model.selectedInputUID = $0
-                model.applyConfig()
-            }
-        )
-    }
-
-    private var devOutputBinding: Binding<String?> {
-        Binding(
-            get: { model.selectedOutputUID },
-            set: { model.selectedOutputUID = $0 }  // onChange in MainView applies
-        )
-    }
-    #endif
 }
 
 /// A setting that is one of a few: the name and the choices on one line, what

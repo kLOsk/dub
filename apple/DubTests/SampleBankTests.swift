@@ -92,6 +92,23 @@ final class SampleBankTests: XCTestCase {
         XCTAssertEqual(bank.loaded, [horn, stab])
     }
 
+    /// A new DJ's pads: every one loaded, and the words under the hand.
+    func testTheStartingPadsAreAllThereInTheApp() throws {
+        let folder = try XCTUnwrap(Bundle.main.url(forResource: "Samples", withExtension: nil))
+        let bank = SampleBank.starter(in: folder)
+        XCTAssertEqual(bank.loaded.count, SampleBank.count)
+        XCTAssertEqual(bank.label(0), "Ahh.flac")
+        for pad in 0..<SampleBank.quickScratchCount {
+            XCTAssertEqual(bank.quickScratchSlot(pad: pad), pad)
+        }
+        XCTAssertEqual(bank.label(3), "Bass.flac")
+        XCTAssertNil(bank.quickScratchTag(4), "nobody scratches a siren by default")
+    }
+
+    func testAStartingPadWithoutItsFileStaysEmpty() {
+        XCTAssertTrue(SampleBank.starter(in: URL(fileURLWithPath: "/nowhere")).isEmpty)
+    }
+
     func testLabelIsTheFilename() {
         XCTAssertEqual(SampleBank.label(for: horn), "horn.wav")
     }

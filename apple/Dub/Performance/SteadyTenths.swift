@@ -41,6 +41,11 @@ final class SteadyTenths {
         return otherReads >= Self.settleReads ? show(nearest) : held / 10
     }
 
+    /// `value` to the tenth, for one that is known and does not tremble.
+    static func nearest(_ value: Double) -> Double {
+        (value * 10).rounded() / 10 + 0
+    }
+
     /// The deck stopped, or has another track: nothing to hold on to.
     func forget() {
         shown = nil

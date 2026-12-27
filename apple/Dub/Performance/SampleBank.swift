@@ -85,6 +85,27 @@ struct SampleBank: Equatable {
         }
     }
 
+    /// What the pads hold until the DJ has put a sample on one: the voice
+    /// on the upper four, which are also the four Quick Scratch pads, and
+    /// the gear below.
+    static let starters = [
+        "Ahh", "Fresh", "Ah Yeah", "Bass",
+        "Siren Stab", "Siren Dive", "Snare Fat Thunder", "Laser Dub",
+    ]
+
+    /// The starting pads, from the library's own copies in `folder`. A sound
+    /// that is not there leaves its pad empty.
+    static func starter(in folder: URL) -> SampleBank {
+        var bank = SampleBank()
+        for (index, name) in starters.enumerated() {
+            let file = folder.appendingPathComponent("\(name).flac")
+            guard FileManager.default.fileExists(atPath: file.path) else { continue }
+            bank.load(file, into: index)
+            if index < quickScratchCount { bank.setQuickScratch(index, for: index) }
+        }
+        return bank
+    }
+
     /// Restore from [`persisted`]. Unreadable input comes back empty
     /// rather than throwing — the bank is read while building a view.
     ///

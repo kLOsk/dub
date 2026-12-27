@@ -19,6 +19,9 @@ import SwiftUI
 struct OpenInterface: Equatable {
     let uid: String
     let name: String
+    /// It stands in for turntables and mixer: another engine altogether, so
+    /// neither kind can take over the other's decks.
+    var isController = false
 }
 
 /// What to do about the interfaces that are plugged in now.
@@ -36,6 +39,7 @@ enum InterfaceMove: Equatable {
     static func next(
         open: OpenInterface, lost: Bool, decksInUse: Bool, present: [OpenInterface]
     ) -> InterfaceMove {
+        let present = present.filter { $0.isController == open.isController }
         let same = present.first { $0.uid == open.uid }
         if same != nil, !lost { return .carryOn }
         // Some drivers name an interface by the port it is in, so the same

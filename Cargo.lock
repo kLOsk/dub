@@ -712,6 +712,9 @@ dependencies = [
 [[package]]
 name = "dub-controller"
 version = "1.0.0-alpha.5"
+dependencies = [
+ "dub-engine",
+]
 
 [[package]]
 name = "dub-dsp"
@@ -753,10 +756,13 @@ dependencies = [
 name = "dub-ffi"
 version = "1.0.0-alpha.5"
 dependencies = [
+ "assert_no_alloc",
  "dirs",
  "dub-audio",
  "dub-bpm",
+ "dub-controller",
  "dub-dsp",
+ "dub-encode",
  "dub-engine",
  "dub-fingerprint",
  "dub-io",
@@ -764,6 +770,7 @@ dependencies = [
  "dub-peaks",
  "dub-recognize",
  "dub-rip",
+ "hound",
  "ringbuf",
  "tempfile",
  "thiserror 1.0.69",

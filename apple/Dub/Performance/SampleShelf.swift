@@ -68,10 +68,19 @@ struct SampleShelfState: Equatable {
     /// DJ pinned the rack to. `nil` hides the pill: Prep is one deck,
     /// and a `→ A` there would be noise.
     var output: RackOutputState?
+    /// Prep's sample cutter; `nil` where there is none to offer.
+    var cutter: Cutter?
 
-    init(slots: [SampleSlotState], output: RackOutputState? = nil) {
+    /// `off` before a track is loaded. While `marking`, a pad takes the
+    /// marked piece instead of playing.
+    enum Cutter: Equatable { case off, ready, marking }
+
+    var isMarking: Bool { cutter == .marking }
+
+    init(slots: [SampleSlotState], output: RackOutputState? = nil, cutter: Cutter? = nil) {
         self.slots = slots
         self.output = output
+        self.cutter = cutter
     }
 
     /// Eight idle slots from their names — fixtures and snapshots.
@@ -100,6 +109,8 @@ struct SampleShelfCallbacks {
     /// The pill's right-click: pin the rack's output or let it follow
     /// the master again.
     var onOutput: (_ output: RackOutput) -> Void = { _ in }
+    /// CUT A SAMPLE.
+    var onCut: () -> Void = {}
 }
 
 // MARK: - The shelf
@@ -151,13 +162,40 @@ struct SampleShelf: View {
 
     private var heading: some View {
         HStack(spacing: DubSpacing.sm) {
-            SectionHeading(title: "SAMPLES", accent: tint)
+            SectionHeading(
+                title: "SAMPLES", accent: tint,
+                trailing: state.isMarking ? "THE PIECE GOES ON THE PAD YOU HIT" : nil,
+                trailingAccent: tint)
+            if state.cutter == .ready || state.cutter == .off {
+                cutButton(enabled: state.cutter == .ready)
+            }
             if let output = state.output {
                 DubDeckPill(state: output, onSelect: callbacks.onOutput)
                     .help("Where samples sound — the master deck by default. "
                         + "Right-click to pin them to A, B or both.")
             }
         }
+    }
+
+    /// Within the heading's height, so the shelf stays level with the hot
+    /// cues beside it.
+    private func cutButton(enabled: Bool) -> some View {
+        HStack(spacing: DubSpacing.xs) {
+            Image(systemName: "scissors").font(.system(size: 9, weight: .semibold))
+            Text("CUT A SAMPLE").font(DubFont.caps).tracking(DubFont.capsTracking)
+        }
+        .foregroundStyle(enabled ? DubColor.textPrimary : DubColor.textPlaceholder)
+        .padding(.horizontal, DubSpacing.sm)
+        .frame(height: 18)
+        .background(DubColor.surface3.opacity(enabled ? 1 : 0.5))
+        .clipShape(Capsule())
+        .fixedSize()
+        .contentShape(Capsule())
+        .onPressDown(enabled: enabled) { callbacks.onCut() }
+        .help(enabled
+            ? "Mark a piece of this track and put it on a pad"
+            : "Load a track to cut a sample from it")
+        .frame(height: 14)
     }
 
     /// Slot indices in draw order: reading order, 1–4 over 5–8. A
@@ -178,6 +216,7 @@ struct SampleShelf: View {
     private func tile(_ slot: SampleSlotState) -> some View {
         let isEmpty = slot.name == nil
         let lit = slot.playing && !isEmpty
+        let takes = state.isMarking
         HStack(spacing: DubSpacing.sm) {
             tileCap(slot)
             if let name = slot.name {
@@ -205,7 +244,7 @@ struct SampleShelf: View {
         .overlay(
             RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous)
                 .strokeBorder(
-                    lit ? tint : slot.fault != nil ? DubColor.stateError.opacity(0.6) : DubColor.divider,
+                    lit || takes ? tint : slot.fault != nil ? DubColor.stateError.opacity(0.6) : DubColor.divider,
                     style: StrokeStyle(lineWidth: 1, dash: isEmpty ? [3, 3] : [])))
         .overlay(alignment: .topTrailing) {
             if let pad = slot.quickScratch, state.output == nil {
@@ -220,9 +259,9 @@ struct SampleShelf: View {
             }
         }
         .contentShape(Rectangle())
-        .onPressDown(enabled: !isEmpty) { callbacks.onTrigger(slot.index) }
+        .onPressDown(enabled: !isEmpty || takes) { callbacks.onTrigger(slot.index) }
         .onSecondaryClick {
-            guard !isEmpty else { return .handled }
+            guard !isEmpty, !takes else { return .handled }
             if slot.playing {
                 callbacks.onStop(slot.index)
                 return .handled
@@ -308,6 +347,9 @@ struct SampleShelf: View {
     }
 
     private func help(_ slot: SampleSlotState) -> String {
+        if state.isMarking {
+            return slot.name.map { "Put the piece here instead of \($0)" } ?? "Put the piece here"
+        }
         guard let name = slot.name else {
             return "Slot \(slot.index + 1) — drag a track here from the library or Finder"
         }

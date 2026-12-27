@@ -1255,13 +1255,26 @@ written for the *Bam Bam* disco remix, whose "crazy grid" turned out to be
 a drawing fault, and that record does slow down in its middle — a track
 to follow (Daniel). An
 unlocked track is followed afresh at each load, since a saved map does not
-say which tracker made it; a locked one plays as saved. Checked on twelve
+say which tracker made it; a locked one, or one the DJ set the 1 on, plays as saved. Checked on twelve
 of his tracks: on six the lines sit 4–9 ms from the hits; on *Mary Jane*
 the pulse is a straight line at 93.0 BPM where the even grid says 92.5 and
 the hits jump half a beat from section to section — the old lines were
 the ones moving. Open: on *Funky Kingston* and *Gold* pulse and hits part
 by half a beat for whole sections and it is not known which is right, so
 lines can still sit on the off-beat in places.
+
+**Setting the 1 on it (2026-12-26, FFI 107).** A tap picks among the band's
+own beats (`dub_bpm::line_by_tap`) and the band is not followed again: the
+line it is by becomes the 1, and a tap more than a third of a beat from any
+line says the lines are on the off-beat, so they all go over
+(`half_a_beat_over`). Three taps and more take the tempo as ever, follow the
+band at it, and the first is the 1. One step on the deck either way, and the
+map saved from it stands at the next load and through a batch analysis
+(`is_the_djs_own`). Before that a tap laid an even grid, and following the
+band afterwards knew the tempo but not where the tap was: on *Bam Bam*, whose
+lines were on the off-beat, the grid went to Daniel's tap and a second later
+back. Their three taps are `tests/bam_bam_tap.rs`: all half a beat from the
+old lines, all within 0.06 of a beat of the new ones.
 
 **The DJ's word (2026-11-22, FFI 94, schema v13; built, untried).** The
 test above was fitted on about a hundred tracks and is unsure on some, so
@@ -1275,7 +1288,7 @@ only while the following grid is on, and not on a locked grid, which
 plays as saved.
 
 **Steadying (2026-11-20, Alpha, FFI 93; built, untried).** A deck's
-**STEADY** switch — a metronome icon beside the BPM since 2026-11-21 — on
+**STEADY** switch — a wave beside the BPM that goes flat, since 2026-12-26 — on
 a record whose grid follows its band: on, each beat is played in the time a beat takes at the tempo the
 band keeps — the middle gap of its beats — so the record holds one tempo
 while a second is brought in; off, the band plays as it played (Daniel,

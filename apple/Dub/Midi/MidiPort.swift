@@ -14,6 +14,8 @@ import os
 
 final class MidiPort: @unchecked Sendable {
     private let inbox: MidiInbox
+    /// Where a controller that stands in for the rig goes first.
+    private let rig: MidiRig?
     /// On the main thread: the controllers there are now, by name.
     private let changed: @MainActor ([String]) -> Void
 
@@ -29,9 +31,11 @@ final class MidiPort: @unchecked Sendable {
     private let names = OSAllocatedUnfairLock(initialState: [MIDIEndpointRef: String]())
 
     init(
+        rig: MidiRig? = nil,
         heard: @escaping @MainActor ([MidiEvent], TimeInterval) -> Void,
         changed: @escaping @MainActor ([String]) -> Void
     ) {
+        self.rig = rig
         inbox = MidiInbox(heard)
         self.changed = changed
     }
@@ -121,11 +125,13 @@ final class MidiPort: @unchecked Sendable {
     // MARK: On CoreMIDI's thread
 
     private func take(_ list: UnsafePointer<MIDIEventList>, from source: MIDIEndpointRef) {
+        guard let name = names.withLock({ $0[source] }) else { return }
+        let rig = name == Flx2.device ? self.rig : nil
         var words: [UInt32] = []
         for packet in list.unsafeSequence() {
-            words.append(contentsOf: packet.words())
+            let said = Array(packet.words())
+            words += rig?.pass(said, stamp: packet.pointee.timeStamp) ?? said
         }
-        guard let name = names.withLock({ $0[source] }) else { return }
         inbox.put(MidiEvent.read(words, from: name))
     }
 

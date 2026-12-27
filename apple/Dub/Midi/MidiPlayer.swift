@@ -129,51 +129,24 @@ struct MidiTarget: Equatable {
     var style: MidiStyle
 }
 
-/// A knob on a controller against the one on the screen, which the mouse or
-/// another set may have left somewhere else. Turning it never makes the
-/// value jump: the two close in on each other and arrive at the end stop
-/// together at the latest.
-struct MidiCatch {
-    /// Within this the two are the same place. An endless knob that was sent
-    /// the value goes on from it, a step or two away.
-    private static let reach = 3.0 / 127
-
-    /// Where the hardware stood last.
-    private var stood: Double?
-    /// Finer than the screen's own value, which may have steps.
+/// Steps of an endless knob, added up finer than the screen's own value,
+/// which may have stops. A knob that says where it stands needs none of
+/// this: Dub's goes there with its first word, however far that is. It used
+/// to close in slowly so that the sound never jumped, and read as a knob
+/// that does not work (Daniel, from Native Instruments, 2026-12-26).
+struct MidiSteps {
     private var value = 0.0
     /// What the screen made of `value`.
     private var landed: Double?
 
-    mutating func stand(at now: Double, current: Double) -> Double {
-        follow(current)
-        defer { stood = now }
-        if abs(now - value) <= Self.reach {
-            // Almost there, coming from the other side: wait for the hand
-            // rather than step back to meet it.
-            let isComing = stood.map { abs(now - $0) <= Self.reach && (now - $0) * (now - value) < 0 } ?? false
-            if !isComing { value = now }
-        } else if let stood {
-            if now > stood {
-                value += (1 - value) * (now - stood) / (1 - stood)
-            } else if now < stood {
-                value -= value * (stood - now) / stood
-            }
-        }
-        return value
-    }
-
+    /// From where the screen's knob is, if something else moved it since.
     mutating func step(by amount: Double, current: Double) -> Double {
-        follow(current)
+        if landed.map({ abs($0 - current) > 1e-6 }) ?? true { value = current }
         value = min(max(value + amount, 0), 1)
         return value
     }
 
     mutating func landed(on shown: Double) { landed = shown }
-
-    private mutating func follow(_ current: Double) {
-        if landed.map({ abs($0 - current) > 1e-6 }) ?? true { value = current }
-    }
 }
 
 /// What one light shows.
@@ -216,7 +189,7 @@ struct MidiLights {
     /// a button let go may have put out its own light.
     mutating func heard(_ event: MidiEvent, style: MidiStyle) {
         // One Dub reads itself has no light of its own mind.
-        guard event.style == nil else { return }
+        guard !event.control.isKontrol else { return }
         switch style {
         // One that stays in lights itself by its own idea of on and off.
         case .knob, .latch: shown[event.control] = MidiGlow(value: event.value, tint: shown[event.control]?.tint)

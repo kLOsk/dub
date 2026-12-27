@@ -406,7 +406,32 @@ fn rows_to_tracks(library: &Library, rows: &[TrackRow]) -> LibResult<Vec<ParsedT
         let grid = library.active_beatgrid_for_track(&row.id)?;
         let cues = library.all_cues(&row.id)?;
         let loops = library.all_loops(&row.id)?;
-        let source = preferred_source(&cues, &loops, &library.source_prefs()?.cue_order());
+        let order = library.source_prefs()?.cue_order();
+        let mine: Vec<ParsedCue> = {
+            let source = preferred_source(cues.iter().map(|c| c.source.as_str()), &order);
+            cues.iter()
+                .filter(|c| source == Some(c.source.as_str()))
+                .filter(|c| c.kind == "hot_cue" || c.kind == "memory")
+                .map(to_parsed_cue)
+                .collect()
+        };
+        // Loops go by themselves: one cue set in Dub used to take the loops
+        // saved in Serato or Traktor out of the export. A pad one of the
+        // cues has is taken, so that loop goes along without a pad.
+        let my_loops: Vec<ParsedLoop> = {
+            let source = preferred_source(loops.iter().map(|l| l.source.as_str()), &order);
+            loops
+                .iter()
+                .filter(|l| source == Some(l.source.as_str()))
+                .map(to_parsed_loop)
+                .map(|mut l| {
+                    if l.hotcue.is_some() && mine.iter().any(|c| c.hotcue == l.hotcue) {
+                        l.hotcue = None;
+                    }
+                    l
+                })
+                .collect()
+        };
 
         out.push(ParsedTrack {
             track_id: i64::try_from(i + 1).unwrap_or(i64::MAX),
@@ -432,23 +457,14 @@ fn rows_to_tracks(library: &Library, rows: &[TrackRow]) -> LibResult<Vec<ParsedT
             grid_bar_phase: grid.as_ref().map_or(0, |g| g.bar_phase),
             // 0 means "never decoded", not "zero length".
             duration_secs: (row.duration_ms > 0).then(|| f64::from(row.duration_ms) / 1000.0),
-            cues: cues
-                .iter()
-                .filter(|c| source.is_none_or(|s| c.source == s))
-                .filter(|c| c.kind == "hot_cue" || c.kind == "memory")
-                .map(to_parsed_cue)
-                .collect(),
-            loops: loops
-                .iter()
-                .filter(|l| source.is_none_or(|s| l.source == s))
-                .map(to_parsed_loop)
-                .collect(),
+            cues: mine,
+            loops: my_loops,
         });
     }
     Ok(out)
 }
 
-/// One source's cues, not a merge of several.
+/// One source's cues (or loops), not a merge of several.
 ///
 /// A track can carry a Serato set and a Traktor set at once, on
 /// overlapping pad indices. Emitting both would put two markers on pad
@@ -458,22 +474,15 @@ fn rows_to_tracks(library: &Library, rows: &[TrackRow]) -> LibResult<Vec<ParsedT
 /// pads and the beat grids use, so the export carries the cues the DJ
 /// saw in Dub (it used to take the source with the most cues).
 fn preferred_source<'a>(
-    cues: &'a [StoredCue],
-    loops: &'a [StoredLoop],
+    sources: impl Iterator<Item = &'a str> + Clone,
     order: &[&'static str],
 ) -> Option<&'a str> {
-    let has = |s: &str| cues.iter().any(|c| c.source == s) || loops.iter().any(|l| l.source == s);
-    if has("user") {
-        return Some("user");
-    }
-    order.iter().copied().find(|s| has(s)).or_else(|| {
-        // A source outside the ranked three (none today): keep the
-        // export deterministic all the same.
-        cues.iter()
-            .map(|c| c.source.as_str())
-            .chain(loops.iter().map(|l| l.source.as_str()))
-            .min()
-    })
+    let find = |s: &str| sources.clone().find(|x| *x == s);
+    find("user")
+        .or_else(|| order.iter().find_map(|s| find(s)))
+        // A source outside the ranked three (none today): keep the export
+        // deterministic all the same.
+        .or_else(|| sources.clone().min())
 }
 
 /// Pad slots are 0-7; the importers park memory cues above them so they
@@ -525,31 +534,59 @@ mod tests {
             cue("traktor"),
             cue("serato"),
         ];
-        assert_eq!(
-            preferred_source(&traktor_heavy, &[], &crate::DEFAULT_IMPORT_ORDER[..]),
-            Some("serato")
-        );
-        assert_eq!(
+        let pick = |cues: &[StoredCue]| {
             preferred_source(
-                &[cue("traktor"), cue("rekordbox")],
-                &[],
-                &crate::DEFAULT_IMPORT_ORDER
-            ),
+                cues.iter().map(|c| c.source.as_str()),
+                &crate::DEFAULT_IMPORT_ORDER,
+            )
+            .map(str::to_string)
+        };
+        assert_eq!(pick(&traktor_heavy).as_deref(), Some("serato"));
+        assert_eq!(
+            pick(&[cue("traktor"), cue("rekordbox")]).as_deref(),
             Some("rekordbox")
         );
+        assert_eq!(pick(&[cue("serato"), cue("user")]).as_deref(), Some("user"));
+        assert_eq!(pick(&[]), None);
+    }
+    /// One cue set in Dub used to take the loops saved in Traktor along
+    /// with Traktor's cues.
+    #[test]
+    fn loops_from_another_app_survive_a_cue_set_in_dub() {
+        let lib = Library::open_in_memory().unwrap();
+        let id = "t1";
+        lib.connection()
+            .execute(
+                "INSERT INTO tracks (id, created_at, updated_at) VALUES (?1, 0, 0)",
+                rusqlite::params![id],
+            )
+            .unwrap();
+        lib.connection()
+            .execute_batch(
+                "INSERT INTO volumes (volume_uuid, display_name, last_known_mount_point, last_seen_at) \
+                 VALUES ('v', 'v', '/Volumes/v', 0); \
+                 INSERT INTO track_files (track_id, volume_uuid, relative_path, last_seen_at) \
+                 VALUES ('t1', 'v', 'a.mp3', 0);",
+            )
+            .unwrap();
+        lib.upsert_imported_cue(id, "traktor", 0, 5.0, None, None, "hot_cue")
+            .unwrap();
+        for (pad, at) in [(0, 10.0), (3, 20.0)] {
+            lib.upsert_imported_loop(id, "traktor", pad, at, at + 4.0, None, None)
+                .unwrap();
+        }
+        lib.set_hot_cue(id, 0, 1.0).unwrap();
+        let out = &collection_to_parsed(&lib).unwrap().tracks[0];
+        assert_eq!(out.cues.len(), 1);
+        assert!((out.cues[0].position_secs - 1.0).abs() < 1e-9, "Dub's own");
+        let pads: Vec<_> = out.loops.iter().map(|l| (l.hotcue, l.start_secs)).collect();
         assert_eq!(
-            preferred_source(
-                &[cue("serato"), cue("user")],
-                &[],
-                &crate::DEFAULT_IMPORT_ORDER
-            ),
-            Some("user")
-        );
-        assert_eq!(
-            preferred_source(&[], &[], &crate::DEFAULT_IMPORT_ORDER[..]),
-            None
+            pads,
+            [(None, 10.0), (Some(3), 20.0)],
+            "the cue has pad 1, so the loop there goes along without one"
         );
     }
+
     use super::*;
     use crate::rekordbox::parse_xml;
     use std::path::PathBuf;

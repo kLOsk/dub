@@ -1,0 +1,207 @@
+import DubCore
+import SnapshotTesting
+import SwiftUI
+import XCTest
+
+@testable import Dub
+
+/// A DDJ-FLX2 in the place of turntables and mixer: what of it is the
+/// engine's, what is Dub's, and that the app is as it always was.
+@MainActor
+final class Flx2Tests: XCTestCase {
+
+    private final class Table: MidiHands {
+        var mapMode = false
+        var mapArmed: DubAction?
+        var pressed: [String] = []
+        var lit: Set<DubAction> = []
+        var reading: KontrolReading?
+        func press(_ action: DubAction, times: Int, shift: Bool) { pressed.append((shift ? "⇧ " : "") + action.id) }
+        func hold(_ action: DubAction, down: Bool) { pressed.append((down ? "down " : "up ") + action.id) }
+        func turn(_ knob: RigKnob, to position: Double) { pressed.append("knob") }
+        func position(of knob: RigKnob) -> Double? { nil }
+        func isLit(_ action: DubAction) -> Bool? { lit.contains(action) }
+        func isThere(_ action: DubAction) -> Bool { true }
+        func tint(of action: DubAction) -> MidiTint { MidiTint(red: 127, green: 127, blue: 127) }
+    }
+
+    private var table: Table!
+    private var desk: MidiDesk!
+    private var sent: [MidiEvent] = []
+    private var now: TimeInterval = 100
+
+    override func setUp() async throws {
+        DubKeymapStore.shared.reset()
+        table = Table()
+        sent = []
+        desk = MidiDesk(hands: table, send: { [unowned self] in self.sent += $0 })
+        desk.plugged([Flx2.device])
+        sent = []
+    }
+
+    override func tearDown() async throws {
+        desk.plugged([])
+        DubKeymapStore.shared.reset()
+    }
+
+    /// As it comes off the wire, through the engine, to the table.
+    private func say(_ messages: [UInt8]..., rig: MidiRig? = nil) {
+        now += 0.3
+        let words = messages.map { 0x2000_0000 | UInt32($0[0]) << 16 | UInt32($0[1]) << 8 | UInt32($0[2]) }
+        let engine = DubEngine()
+        let rig = rig ?? MidiRig { Array(engine.controllerMidi(messages: Data($0), ageNs: $1)) }
+        desk.hear(MidiEvent.read(rig.pass(words, stamp: 0), from: Flx2.device), at: now)
+    }
+
+    private func tap(_ status: UInt8, _ note: UInt8) {
+        say([status, note, 127])
+        say([status, note, 0])
+    }
+
+    private func light(_ status: UInt8, _ note: UInt8) -> UInt8? {
+        sent.last { $0.control.channel == status & 0x0F && $0.control.number == note }?.value
+    }
+
+    func testTheRigsControlsNeverComeHere() {
+        // PLAY, CUE, a wheel, a fader's two halves, headphones.
+        tap(0x90, 0x0B)
+        tap(0x91, 0x0C)
+        say([0xB0, 0x22, 70], [0xB0, 0x21, 60], [0xB0, 0x29, 66], [0xB1, 0x13, 100], [0xB1, 0x33, 5], [0x90, 0x54, 127])
+        XCTAssertEqual(table.pressed, [])
+        // Not even to be mapped.
+        table.mapMode = true
+        table.mapArmed = .keyLock(.a)
+        tap(0x90, 0x0B)
+        XCTAssertEqual(table.mapArmed, .keyLock(.a))
+    }
+
+    /// Each pad by the word above it, in all four of its modes.
+    func testThePadsPlayWhatTheirModesAreCalled() {
+        tap(0x97, 0x00)
+        tap(0x99, 0x07)
+        tap(0x97, 0x10)
+        tap(0x99, 0x65)
+        tap(0x97, 0x33)
+        XCTAssertEqual(
+            table.pressed,
+            ["cue.a.0", "cue.b.7", "down siren.preset.0", "up siren.preset.0", "loop.size.b.5", "sampler.3"])
+    }
+
+    func testTheButtonsBetweenThem() {
+        tap(0x90, 0x58)
+        tap(0x91, 0x5C)
+        tap(0x90, 0x47)
+        tap(0x90, 0x08)
+        tap(0x91, 0x07)
+        tap(0x96, 0x01)
+        XCTAssertEqual(
+            table.pressed,
+            ["echo.a", "echo.b", "keylock.a", "transport.load.a", "transport.load.b",
+             "down siren.preset.0", "up siren.preset.0"])
+    }
+
+    /// With SHIFT a pad says another note, and clears its cue.
+    func testShiftClearsACue() {
+        say([0x90, 0x3F, 127])
+        tap(0x98, 0x02)
+        tap(0x98, 0x31)
+        say([0x90, 0x3F, 0])
+        tap(0x97, 0x02)
+        XCTAssertEqual(table.pressed, ["⇧ cue.a.2", "⇧ scratch.a.1", "cue.a.2"])
+    }
+
+    func testItsLights() {
+        table.lit = [.deckCue(.a, 1), .echoOut(.b)]
+        desk.showLights()
+        XCTAssertEqual(light(0x97, 0x01), 127)
+        XCTAssertEqual(light(0x91, 0x58), 127)
+        XCTAssertFalse(sent.contains { $0.value != 127 }, "it cannot glow: the rest stays dark")
+        table.lit = []
+        desk.showLights()
+        XCTAssertEqual(light(0x97, 0x01), 0)
+        // PLAY and CUE are the engine's to say.
+        sent = []
+        desk.showRig([0x90, 0x0B, 127, 0x91, 0x0B, 0], at: 1)
+        XCTAssertEqual(light(0x90, 0x0B), 127)
+        sent = []
+        desk.showRig([0x90, 0x0B, 127, 0x91, 0x0B, 0], at: 1.5)
+        XCTAssertEqual(sent, [], "nothing changed")
+        desk.showRig([0x90, 0x0B, 127, 0x91, 0x0B, 127], at: 1.6)
+        XCTAssertEqual(sent.map(\.word), [0x2091_0B7F])
+        sent = []
+        desk.showRig([0x90, 0x0B, 127, 0x91, 0x0B, 127], at: 2.7)
+        XCTAssertEqual(sent.count, 2, "said again, for a button that put its own light out")
+        sent = []
+        desk.showRig([], at: 2.8)
+        XCTAssertEqual(sent.map(\.value), [0, 0], "the session is over")
+    }
+
+    func testTheMapHoldsTogether() {
+        XCTAssertEqual(Flx2.given.count, 2 + 2 * (4 + 4 * 8 + 8 + 8 + 3 + 4))
+        var names: Set<String> = []
+        for (control, target) in Flx2.given {
+            XCTAssertEqual(DubAction(id: target.action.id), target.action)
+            XCTAssertFalse(target.action.isKnob)
+            let name = Flx2.name(of: control)
+            XCTAssertTrue(names.insert(name?.whole ?? "").inserted, control.detail)
+            XCTAssertLessThanOrEqual(name?.mark.count ?? 9, 4, control.detail)
+            XCTAssertEqual(KontrolMap.given[control], target)
+        }
+        // The one to print is the one without SHIFT.
+        XCTAssertEqual(DubKeymapStore.shared.midi(for: .deckCue(.a, 2))?.control.legend, "HC3")
+        XCTAssertFalse(DubKeymapStore.shared.hasOverrides)
+    }
+
+    func testTheDjMapsAPadOver() {
+        table.mapMode = true
+        desk.mapModeChanged()
+        table.mapArmed = .tapTempo(.a)
+        tap(0x97, 0x07)
+        XCTAssertNil(table.mapArmed)
+        table.mapMode = false
+        desk.mapModeChanged()
+        table.pressed = []
+        tap(0x97, 0x07)
+        XCTAssertEqual(table.pressed, ["tempo.tap.a"])
+    }
+
+    func testAMessageKnowsHowOldItIs() {
+        XCTAssertEqual(MidiRig.age(of: 0), 0)
+        XCTAssertEqual(MidiRig.age(of: 500, now: 400), 0, "never from the future")
+        XCTAssertGreaterThan(MidiRig.age(of: 400, now: 500), 0)
+    }
+
+    /// The real rig's cable is out and a controller lies beside it: the decks
+    /// wait for the rig.
+    func testNeitherTakesTheOthersDecks() {
+        let sl3 = OpenInterface(uid: "1", name: "SL 3")
+        let flx2 = OpenInterface(uid: "2", name: Flx2.device, isController: true)
+        func next(_ open: OpenInterface, inUse: Bool = true, _ present: OpenInterface...) -> InterfaceMove {
+            .next(open: open, lost: false, decksInUse: inUse, present: present)
+        }
+        XCTAssertEqual(next(sl3, flx2), .hold)
+        XCTAssertEqual(next(flx2, sl3), .hold)
+        XCTAssertEqual(next(sl3, inUse: false, flx2), .leave)
+        XCTAssertEqual(next(flx2, sl3, flx2), .carryOn)
+        let otherPort = OpenInterface(uid: "3", name: Flx2.device, isController: true)
+        XCTAssertEqual(next(flx2, sl3, otherPort), .reconnect(otherPort))
+    }
+
+    func testTheEngineKnowsIt() {
+        let engine = DubEngine()
+        XCTAssertTrue(engine.isController(deviceName: Flx2.device))
+        XCTAssertFalse(engine.isController(deviceName: "SL 3"))
+        XCTAssertEqual(engine.knownInterface(deviceName: Flx2.device)?.verified, true)
+        XCTAssertTrue(engine.controllerLights().isEmpty)
+    }
+
+    func testPreferencesSaysWhatItIs() {
+        let view = ControllerSection(name: Flx2.device)
+            .frame(width: 520)
+            .padding(DubSpacing.lg)
+            .background(DubColor.surface0)
+        let host = NSHostingView(rootView: view)
+        host.frame = CGRect(origin: .zero, size: host.fittingSize)
+        assertSnapshot(of: host, as: .image(precision: 0.99, perceptualPrecision: 0.98), named: "controller-section")
+    }
+}

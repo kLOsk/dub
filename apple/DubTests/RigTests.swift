@@ -130,7 +130,8 @@ final class RigTests: XCTestCase {
             for i in 1...3 { XCTAssertNotNil(art.cuts["\(knob.rawValue).\(i)"], "\(knob) \(i)") }
         }
         XCTAssertEqual(Set(art.keys.map(\.name)), Set(RigKey.named.keys))
-        for name in ["paper", "selector1", "selector2", "binBat", "seaBat", "tripBat", "meter.lit",
+        for name in ["paper", "selector1", "selector2", "binBat", "binPower", "seaBat", "tankBat", "tripBat",
+                     "bin.lit", "sea.lit", "tank.lit", "trip.lit", "meter.lit",
                      "record.lit", "change.lit", "change.down", "beacon.lit", "hold.lit", "hold.down",
                      "tap.lit", "in.lit"]
             + (0...RigControls.lastStep).map({ "step\($0)" })
@@ -140,6 +141,23 @@ final class RigTests: XCTestCase {
         }
         for name in ["needle", "wheelA", "wheelB", "springs", "tape"] {
             XCTAssertNotNil(art.spots[name], name)
+        }
+    }
+
+    /// Two boxes went on at a switch and two by a press on their lamp
+    /// (Daniel, 2026-12-27): every one has a switch now, and a lamp only shows.
+    func testEveryBoxHasOneSwitchAndALampThatOnlyShows() throws {
+        let art = try art()
+        for (box, lamp) in [
+            (RigBox.bassBin, "binLamp"), (.seasick, "seaLamp"), (.thunderTank, "tankLamp"), (.roundTrip, "tripLamp"),
+        ] {
+            let switches = art.keys.filter { $0.key == .power(box) }
+            XCTAssertEqual(switches.count, 1, box.title)
+            let toggle = try XCTUnwrap(switches.first).spot.at
+            let light = try XCTUnwrap(art.spots[lamp], lamp).at
+            XCTAssertNil(art.target(at: light), "\(box.title): a press on the lamp does nothing")
+            XCTAssertEqual(light.x, toggle.x, accuracy: 1.5, "the lamp is over its switch")
+            XCTAssertLessThan(light.y, toggle.y)
         }
     }
 

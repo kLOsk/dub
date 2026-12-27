@@ -51,7 +51,15 @@ final class QuitGuard: ObservableObject {
     func confirm() {
         confirmed = true
         removeMonitor()
+        Self.letGo(NSApp.windows)
         DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
+
+    /// AppKit drops a quit without a word while a page such as Preferences
+    /// is open over the window. The update page asks for one from there: the
+    /// new Dub was in place and the old one stayed (2026-12-27).
+    static func letGo(_ windows: [NSWindow]) {
+        for window in windows { window.preventsApplicationTerminationWhenModal = false }
     }
 
     func cancel() {

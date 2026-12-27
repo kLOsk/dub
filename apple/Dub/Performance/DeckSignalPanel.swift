@@ -131,6 +131,12 @@ final class SignalDrawer: ObservableObject {
         move(to: false, byItself: false)
     }
 
+    /// A deck with no needle to measure: it opens when the DJ opens it.
+    func leaveShut() {
+        minding = false
+        if open { move(to: false, byItself: true) }
+    }
+
     func observe(_ deck: Deck, at now: Date) {
         guard minding else { return }
         let want = Self.want(deck)

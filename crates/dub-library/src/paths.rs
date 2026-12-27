@@ -27,6 +27,13 @@ const WAVEFORMS_CACHE_SUBDIR: &str = "waveforms";
 /// Subdirectory for rip sessions: `~/Music/Dub/Rips/` by default.
 const RIPS_SUBDIR: &str = "Rips";
 
+/// Subdirectory beside the database for the sounds Dub comes with.
+const SAMPLES_SUBDIR: &str = "Samples";
+
+/// Subdirectory for the samples the DJ cuts: `~/Music/Dub/My Samples/`
+/// by default.
+const OWN_SAMPLES_SUBDIR: &str = "My Samples";
+
 /// Environment variable that moves everything Dub keeps on disk —
 /// the library, its waveform sidecars, rip sessions — into one
 /// folder. For test runs that must not touch the DJ's own library:
@@ -60,8 +67,9 @@ fn data_dir_from(value: Option<std::ffi::OsString>) -> Result<Option<PathBuf>> {
     Ok(Some(dir))
 }
 
-/// Where the library database, waveform sidecars and rips live for a
-/// [`DATA_DIR_ENV`] folder: all three side by side inside it.
+/// Where the library database and waveform sidecars live for a
+/// [`DATA_DIR_ENV`] folder: side by side inside it, with the rips and the
+/// DJ's own samples ([`in_the_music_folder`]).
 fn library_db_in(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join(LIBRARY_DB_FILE)
 }
@@ -70,18 +78,28 @@ fn waveforms_in(data_dir: &std::path::Path) -> PathBuf {
     data_dir.join(WAVEFORMS_CACHE_SUBDIR)
 }
 
-fn rips_in(data_dir: &std::path::Path) -> PathBuf {
-    data_dir.join(RIPS_SUBDIR)
-}
-
 /// The folder rip sessions are written to and recovered from:
 /// `~/Music/Dub/Rips/`, or `Rips/` inside [`DATA_DIR_ENV`].
 ///
 /// # Errors
 /// A relative [`DATA_DIR_ENV`], or no Music or home directory.
 pub fn default_rips_dir() -> Result<PathBuf> {
+    in_the_music_folder(RIPS_SUBDIR)
+}
+
+/// The folder samples cut in Prep are written to: `~/Music/Dub/My Samples/`,
+/// or `My Samples/` inside [`DATA_DIR_ENV`]. Among the DJ's music, as the
+/// rips are: they are files of theirs, not Dub's.
+///
+/// # Errors
+/// As [`default_rips_dir`].
+pub fn default_own_samples_dir() -> Result<PathBuf> {
+    in_the_music_folder(OWN_SAMPLES_SUBDIR)
+}
+
+fn in_the_music_folder(subdir: &str) -> Result<PathBuf> {
     if let Some(dir) = data_dir_override()? {
-        return Ok(rips_in(&dir));
+        return Ok(dir.join(subdir));
     }
     let music = dirs::audio_dir()
         .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
@@ -89,7 +107,7 @@ pub fn default_rips_dir() -> Result<PathBuf> {
             path: PathBuf::from("<music_dir>"),
             reason: "platform did not expose a Music or home directory",
         })?;
-    Ok(music.join(APP_SUPPORT_SUBDIR).join(RIPS_SUBDIR))
+    Ok(music.join(APP_SUPPORT_SUBDIR).join(subdir))
 }
 
 /// The default on-disk path to `library.sqlite`. Creates the parent
@@ -111,6 +129,15 @@ pub fn default_library_db_path() -> Result<PathBuf> {
     let dir = base.join(APP_SUPPORT_SUBDIR);
     ensure_dir(&dir)?;
     Ok(dir.join(LIBRARY_DB_FILE))
+}
+
+/// Where the sounds Dub comes with are kept: `Samples/` beside the
+/// library database, so a library in a [`DATA_DIR_ENV`] folder has its own.
+///
+/// # Errors
+/// As [`default_library_db_path`].
+pub fn default_samples_dir() -> Result<PathBuf> {
+    Ok(default_library_db_path()?.with_file_name(SAMPLES_SUBDIR))
 }
 
 /// The default on-disk directory holding waveform sidecars. The
@@ -201,6 +228,5 @@ mod data_dir_tests {
             Path::new("/tmp/dub-scratch/library.sqlite")
         );
         assert_eq!(waveforms_in(dir), Path::new("/tmp/dub-scratch/waveforms"));
-        assert_eq!(rips_in(dir), Path::new("/tmp/dub-scratch/Rips"));
     }
 }

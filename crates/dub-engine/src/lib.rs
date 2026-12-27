@@ -24,15 +24,18 @@
 // clippy::doc_markdown is wrong to demand backticks in prose.
 #![allow(clippy::doc_markdown)]
 
-mod anchor;
 mod command;
 mod deck;
 pub mod declick;
+mod desk;
 mod display_rate;
 mod drift;
 mod dub_rig;
+mod follow;
 mod handle;
+mod jog;
 mod looping;
+mod platter;
 /// PRD §7.2 Quick Scratch: a sampler slot on the deck, and the way back.
 pub mod quick_scratch;
 #[cfg(test)]
@@ -42,6 +45,7 @@ pub mod realtime;
 pub mod sampler;
 /// The dub siren's bank: five held tones, a snare and a laser (PRD §6.3).
 pub mod siren_bank;
+pub mod stand_in;
 pub mod steady;
 pub mod thru;
 pub mod timecode;
@@ -336,6 +340,11 @@ pub struct Engine {
     sample_rate: f32,
     block_size: usize,
     decks: [Deck; DECK_COUNT],
+    /// A controller in the place of turntables and mixer (PRD §5.6).
+    stand_in: Option<Box<stand_in::StandIn>>,
+    /// Per deck, on its way out: a sample over a loud record is more than
+    /// the interface has.
+    overload: [dub_dsp::Overload; DECK_COUNT],
     /// Engine-wide master gain applied after the deck sum in the debug
     /// internal mixer (M4). `1.0` is unity. PRD §5.3: external-mixer mode
     /// (M5+) bypasses the master since each deck would route to its own
@@ -411,6 +420,8 @@ pub struct Engine {
     /// the relative-mode playhead has slid against the absolute groove
     /// position. Diagnostic only — never feeds back into transport.
     tc_drift: [drift::DriftMonitor; DECK_COUNT],
+    /// Per-deck easing of the playhead onto the record (see [`follow`]).
+    tc_follow: [follow::Follow; DECK_COUNT],
     /// The last [`timecode::TimecodeInput::vinyl_seq`] each deck saw. A
     /// change means calibration named a different record or speed, and
     /// the wobble fit and sticker monitor start over on it.
@@ -725,6 +736,8 @@ impl Engine {
             sample_rate,
             block_size,
             decks,
+            stand_in: None,
+            overload: std::array::from_fn(|_| dub_dsp::Overload::new(sample_rate)),
             master_gain: 1.0,
             cmd_rx: None,
             trash_tx: None,
@@ -738,6 +751,7 @@ impl Engine {
             panic_play_states: [PanicPlayState::default(); DECK_COUNT],
             tc_display_rate: [display_rate::DisplayRateFilter::new(); DECK_COUNT],
             tc_drift: [drift::DriftMonitor::new(); DECK_COUNT],
+            tc_follow: [follow::Follow::default(); DECK_COUNT],
             tc_vinyl_seq: [0; DECK_COUNT],
             tc_counting: [false; DECK_COUNT],
             tc_display_value: [1.0; DECK_COUNT],
@@ -825,6 +839,8 @@ impl Engine {
             sample_rate,
             block_size,
             decks,
+            stand_in: None,
+            overload: std::array::from_fn(|_| dub_dsp::Overload::new(sample_rate)),
             master_gain: 1.0,
             cmd_rx: Some(side.cmd_rx),
             trash_tx: Some(side.trash_tx),
@@ -838,6 +854,7 @@ impl Engine {
             panic_play_states: [PanicPlayState::default(); DECK_COUNT],
             tc_display_rate: [display_rate::DisplayRateFilter::new(); DECK_COUNT],
             tc_drift: [drift::DriftMonitor::new(); DECK_COUNT],
+            tc_follow: [follow::Follow::default(); DECK_COUNT],
             tc_vinyl_seq: [0; DECK_COUNT],
             tc_counting: [false; DECK_COUNT],
             tc_display_value: [1.0; DECK_COUNT],
@@ -1155,6 +1172,139 @@ impl Engine {
         self.decks[idx].store_input_channels([l.rms(), r.rms()], [l.peak, r.peak]);
     }
 
+    /// Put a controller in the rig's place: its platters are the control
+    /// records, its mixer takes the decks' four channels and gives the room
+    /// and the headphones. Each deck still needs its timecode input, on
+    /// [`stand_in::StandInLink::signals`], and the engine has to render to
+    /// four channels with deck A on the first pair and deck B on the second.
+    /// Rendered to fewer, the first pair is the room and the headphones are
+    /// not heard.
+    pub fn attach_stand_in(&mut self, stand_in: stand_in::StandIn) {
+        self.stand_in = Some(Box::new(stand_in));
+    }
+
+    /// The controller in the rig's place, if there is one.
+    #[must_use]
+    pub fn stand_in(&self) -> Option<&stand_in::StandIn> {
+        self.stand_in.as_deref()
+    }
+
+    /// What was done on the controller since the last block, and both
+    /// platters on by this one. RT-safe.
+    fn turn_stand_in(&mut self, frames: usize) {
+        use stand_in::Ask;
+        let Some(stand_in) = self.stand_in.as_mut() else {
+            return;
+        };
+        stand_in.begin_block();
+        while let Some(ask) = self.stand_in.as_mut().and_then(|s| s.next_ask()) {
+            let (Ask::Play(idx) | Ask::Cue(idx, _) | Ask::ToStart(idx)) = ask;
+            let at = self.decks[idx].position_frames();
+            // Off the platter PLAY is the deck's own, as it is on the screen.
+            let own_clock = self.control_mode[idx] == ControlMode::Internal;
+            #[allow(clippy::cast_possible_truncation)]
+            let deck = idx as u8;
+            match ask {
+                Ask::Play(_) if own_clock => {
+                    let command = if self.decks[idx].is_playing() {
+                        Command::DeckPause { idx: deck }
+                    } else {
+                        Command::DeckPlay { idx: deck }
+                    };
+                    self.apply_command(command);
+                }
+                Ask::Play(_) => {
+                    if let Some(s) = self.stand_in.as_mut() {
+                        s.play(idx);
+                    }
+                }
+                Ask::Cue(..) | Ask::ToStart(_) => {
+                    let to = self.stand_in.as_mut().and_then(|s| match ask {
+                        Ask::Cue(_, down) => s.cue(idx, down, at),
+                        _ => Some(s.go_to_start(idx)),
+                    });
+                    let Some(to) = to else { continue };
+                    self.decks[idx].set_playing(false);
+                    self.apply_command(Command::DeckSeek {
+                        idx: deck,
+                        position_frames: to,
+                    });
+                }
+            }
+        }
+        self.search_decks();
+        let own = [0, 1].map(|i| {
+            (self.control_mode[i] == ControlMode::Internal).then(|| self.decks[i].is_playing())
+        });
+        let at = [0, 1].map(|i| {
+            self.decks[i]
+                .has_track()
+                .then(|| self.decks[i].position_frames())
+        });
+        if let Some(stand_in) = self.stand_in.as_mut() {
+            stand_in.publish(own, at);
+            stand_in.turn(frames);
+        }
+    }
+
+    /// Take a deck through its track by as much as its wheel was turned
+    /// with SHIFT held.
+    fn search_decks(&mut self) {
+        for idx in 0..DECK_COUNT {
+            let Some(by) = self.stand_in.as_mut().and_then(|s| s.searched(idx)) else {
+                continue;
+            };
+            let deck = &self.decks[idx];
+            let Some((secs, rate)) = deck
+                .source()
+                .map(|t| (t.duration_seconds(), t.sample_rate()))
+            else {
+                continue;
+            };
+            let rate = f64::from(rate);
+            let to = (deck.position_frames() / rate + by).clamp(0.0, secs);
+            self.jump(idx, to * rate, Deck::search_to_frames);
+        }
+    }
+
+    /// Take deck `idx` to `frames` in its track, `how` says with which fade.
+    fn jump(&mut self, idx: usize, frames: f64, how: fn(&mut Deck, f64)) {
+        if let Some(d) = self.decks.get_mut(idx) {
+            // The loop would fold a jump out of it straight back in. Where
+            // the DJ asks to be wins.
+            if d.loop_region()
+                .is_some_and(|(lin, lout)| !(lin..lout).contains(&frames))
+            {
+                d.clear_loop();
+            }
+            how(d, frames);
+        }
+        // A deliberate jump (cue pad, overview tap): re-anchor the drift
+        // monitor so healing never fights the seek.
+        if let Some(m) = self.tc_drift.get_mut(idx) {
+            m.note_remap();
+        }
+    }
+
+    /// Hold a deck that CUE has just put on its point.
+    fn seat_decks(&mut self) {
+        for idx in 0..DECK_COUNT {
+            let Some(to) = self.stand_in.as_mut().and_then(|s| s.seat(idx)) else {
+                continue;
+            };
+            if let Some(input) = self.timecode_inputs[idx].as_mut() {
+                input.policy_mut().force_disengaged();
+            }
+            self.decks[idx].set_playing(false);
+            if (self.decks[idx].position_frames() - to).abs() > 0.0 {
+                self.decks[idx].set_position_frames(to);
+            }
+            if let Some(m) = self.tc_drift.get_mut(idx) {
+                m.note_remap();
+            }
+        }
+    }
+
     /// Meter what leaves deck `idx`'s pair this block — the last thing
     /// before the soundcard, master gain included (it is applied to the
     /// whole bus below). A deck in echo out whose tail has died reads
@@ -1227,7 +1377,9 @@ impl Engine {
                 stride: num_channels,
                 record,
                 fx: first,
-                input: self.timecode_inputs[fx].as_ref(),
+                input: self.timecode_inputs[fx]
+                    .as_ref()
+                    .filter(|_| self.stand_in.is_none()),
                 trim: self.decks[fx].gain(),
                 head: heads[1 - fx],
             },
@@ -1297,6 +1449,7 @@ impl Engine {
     /// (`+=`); master gain applies once across the whole multi-channel
     /// buffer at the end (so unrouted channels stay zero, and routed
     /// channels are scaled identically to the M4 stereo path).
+    #[allow(clippy::too_many_lines)] // One block, in the order it has to happen.
     pub fn render_routed(
         &mut self,
         rt: &mut RealtimeContext<'_>,
@@ -1313,6 +1466,10 @@ impl Engine {
             0,
             "output buffer length must be a multiple of num_channels"
         );
+        if num_channels < stand_in::DESK_CHANNELS && self.stand_in.is_some() {
+            self.render_the_room(rt, out, num_channels);
+            return;
+        }
         rt.tick();
 
         // Drain the command queue first so the upcoming block reflects
@@ -1320,11 +1477,14 @@ impl Engine {
         // allocation; apply_command writes plain fields and atomics.
         self.drain_commands();
 
+        self.turn_stand_in(out.len() / num_channels);
+
         // M5.3: drain each attached timecode input, run the decoder,
         // and translate the result into deck transport intents. This
         // happens BEFORE deck render so the new rate / play state is
         // in effect for this block's output.
         self.drive_timecode_inputs();
+        self.seat_decks();
 
         self.advance_quick_scratch(out.len() / num_channels);
         for voice in &mut self.samplers {
@@ -1384,6 +1544,8 @@ impl Engine {
                 let gain = self.decks[idx].gain();
                 let level = self.timecode_inputs[idx]
                     .as_ref()
+                    // A controller's record is its signal and nothing else.
+                    .filter(|_| self.stand_in.is_none())
                     .map_or_else(crate::timecode::PassthroughLevel::default, |input| {
                         input.render_passthrough_into(out, gain, num_channels, first_us)
                     });
@@ -1457,6 +1619,20 @@ impl Engine {
             }
         }
 
+        if let Some(stand_in) = self.stand_in.as_mut() {
+            stand_in.desk.mix(out, num_channels);
+        } else {
+            for idx in 0..DECK_COUNT {
+                // Two decks on one pair are one sum.
+                if idx > 0 && routing[idx] == routing[0] {
+                    continue;
+                }
+                if let Some(first) = routing[idx] {
+                    self.overload[idx].process_block(out, num_channels, first as usize);
+                }
+            }
+        }
+
         // After render, harvest any Arc<Track> orphaned by completed
         // de-click ramps in this block (and any pending disposals from
         // back-to-back transport changes that the per-command sweep
@@ -1464,6 +1640,39 @@ impl Engine {
         // thread mutate transport state without ever calling Arc::drop.
         for idx in 0..DECK_COUNT {
             self.sweep_deck_disposal(idx);
+        }
+    }
+
+    /// A controller's session on a sound card with fewer channels than its
+    /// mixer: that one mixes in a buffer of its own, and the room's pair is
+    /// what goes out. RT-safe: the buffer is lent, never dropped.
+    fn render_the_room(
+        &mut self,
+        rt: &mut RealtimeContext<'_>,
+        out: &mut [f32],
+        num_channels: usize,
+    ) {
+        use stand_in::{DESK_CHANNELS, DESK_ROUTING};
+        let Some(mut wide) = self.stand_in.as_mut().map(|s| std::mem::take(&mut s.wide)) else {
+            return;
+        };
+        out.fill(0.0);
+        let most = (wide.len() / DESK_CHANNELS).max(1);
+        for part in out.chunks_mut(most * num_channels) {
+            let frames = part.len() / num_channels;
+            let Some(mixed) = wide.get_mut(..frames * DESK_CHANNELS) else {
+                break;
+            };
+            self.render_routed(rt, mixed, DESK_CHANNELS, &DESK_ROUTING);
+            for (to, from) in part
+                .chunks_exact_mut(num_channels)
+                .zip(mixed.chunks_exact(DESK_CHANNELS))
+            {
+                to[..2].copy_from_slice(&from[..2]);
+            }
+        }
+        if let Some(stand_in) = self.stand_in.as_mut() {
+            stand_in.wide = wide;
         }
     }
 
@@ -1704,14 +1913,16 @@ impl Engine {
                     matches!(self.control_mode[idx], ControlMode::Thru | ControlMode::Fx);
                 if live_input {
                     // Hold.
+                } else if let Some(stand_in) = self.stand_in.as_ref() {
+                    // Known, so not worked out from the signal: the number
+                    // moves with the fader, and not with a hand on the wheel.
+                    self.tc_display_value[idx] = stand_in.tempo(idx);
                 } else if lock_state == 1 && DISPLAY_PITCH_RATES.contains(&display_scale_rate) {
-                    // The readout consumes the **played** rate (zero
-                    // anchor only): the header BPM is the rate the
-                    // groove actually moves at, so two decks matched to
-                    // the same shown BPM run at the same speed. The
-                    // detent still reads exactly 0 (zero anchor); the
-                    // ±8 stops read their true value, not a canonical
-                    // pin that would diverge the display from playback.
+                    // The readout consumes the **played** rate: the
+                    // header BPM is the rate the groove actually moves
+                    // at, so two decks matched to the same shown BPM run
+                    // at the same speed. At 0 and at the ±8 stops it
+                    // reads the turntable's true value.
                     // Phased off groove time, where a turn is 1.8 s at
                     // either speed; the decoder counts track time.
                     self.tc_display_value[idx] = self.tc_display_rate[idx].update(
@@ -1777,10 +1988,10 @@ impl Engine {
                         // clocks (~1 s + ~4 s), which reaches 1.0
                         // exactly when that predicate flips — the
                         // line finishing IS the song starting.
-                        let calibrated = self.timecode_inputs[idx]
-                            .as_ref()
-                            .is_some_and(timecode::TimecodeInput::is_calibrated);
-                        let ready = calibrated && self.tc_display_rate[idx].settled();
+                        let settled = self.tc_display_rate[idx].settled();
+                        let ready = self.timecode_inputs[idx].as_ref().is_some_and(|input| {
+                            input.is_calibrated() && (settled || input.made_here())
+                        });
                         #[allow(clippy::cast_possible_truncation)]
                         let progress = if ready {
                             1.0
@@ -2056,6 +2267,9 @@ impl Engine {
                         // advance re-pins the block-end playhead so the
                         // position can never drift from the groove and
                         // the audible pitch is exactly the platter's.
+                        let made_here = self.timecode_inputs[idx]
+                            .as_ref()
+                            .is_some_and(timecode::TimecodeInput::made_here);
                         let deck = &mut self.decks[idx];
                         deck.set_rate(rate);
                         if !deck.is_playing() && deck.source().is_some() && !playback_gated {
@@ -2103,7 +2317,18 @@ impl Engine {
                             .map(|t| f64::from(t.sample_rate()))
                             .filter(|sr| *sr > 0.0);
                         if let Some(track_sr) = track_sr {
-                            let delta = advance_frames * track_sr / f64::from(self.sample_rate);
+                            let moved = advance_frames / f64::from(self.sample_rate);
+                            // Key lock evens the speed out by itself, and
+                            // a signal Dub made has nothing to even out.
+                            // There the easing would only be a delay.
+                            let follow = &mut self.tc_follow[idx];
+                            let delta = track_sr
+                                * match groove_end {
+                                    Some((_, secs)) if !deck.is_stretching() && !made_here => {
+                                        follow.step(moved, rate, secs)
+                                    }
+                                    _ => follow.catch_up(moved),
+                                };
                             deck.advance_position_frames(delta);
                             // A steadied record moves by more or less
                             // than the groove on purpose, a beat at a
@@ -2139,7 +2364,10 @@ impl Engine {
                             // `note_remap` and a lift re-anchors via
                             // the silence rule.
                             if let Some((groove, block_secs)) = groove_end {
-                                let block_end = deck.position_secs() + delta / track_sr;
+                                // What the playhead still owes the record
+                                // is on its way and not drift.
+                                let block_end =
+                                    deck.position_secs() + delta / track_sr + follow.owed();
                                 let drift_secs = self.tc_drift[idx].observe(groove, block_end);
                                 // Under the hand the heal keeps up
                                 // with the scratch: on the first set
@@ -2310,8 +2538,11 @@ impl Engine {
                 // separate Play button. Selecting it plays the loaded
                 // file internally. From Timecode we keep the platter's
                 // last pitch (seamless hand-off, no stall/jump); from
-                // Thru (or a fresh deck) we play at unity.
-                if prev == ControlMode::Thru {
+                // Thru (or a fresh deck) we play at unity, and so beside
+                // a record that stands or is under a hand: its pitch is
+                // nobody's tempo, and at 0 the deck would play nothing.
+                let held = DISPLAY_PITCH_RATES.contains(&self.decks[idx].rate());
+                if prev == ControlMode::Thru || (prev == ControlMode::Timecode && !held) {
                     self.decks[idx].set_rate(1.0);
                 }
                 self.decks[idx].set_playing(true);
@@ -2377,7 +2608,13 @@ impl Engine {
         match cmd {
             Command::DeckPlay { idx } => {
                 let i = idx as usize;
+                // Beside a record that stands, as on the INT switch.
+                let by_record = self.control_mode.get(i) == Some(&ControlMode::Timecode)
+                    && self.timecode_inputs.get(i).is_some_and(Option::is_some);
                 if let Some(d) = self.decks.get_mut(i) {
+                    if by_record && !DISPLAY_PITCH_RATES.contains(&d.rate()) {
+                        d.set_rate(1.0);
+                    }
                     d.set_playing(true);
                 }
                 // Pressing the internal Play button is the user choosing
@@ -2401,23 +2638,7 @@ impl Engine {
             Command::DeckSeek {
                 idx,
                 position_frames,
-            } => {
-                if let Some(d) = self.decks.get_mut(idx as usize) {
-                    // The loop would fold a jump out of it straight back
-                    // in. Where the DJ asks to be wins.
-                    if d.loop_region()
-                        .is_some_and(|(lin, lout)| !(lin..lout).contains(&position_frames))
-                    {
-                        d.clear_loop();
-                    }
-                    d.set_position_frames(position_frames);
-                }
-                // A deliberate jump (cue pad, overview tap) — re-anchor
-                // the drift monitor so healing never fights the seek.
-                if let Some(m) = self.tc_drift.get_mut(idx as usize) {
-                    m.note_remap();
-                }
-            }
+            } => self.jump(idx as usize, position_frames, Deck::set_position_frames),
             Command::DeckSetRate { idx, rate } => {
                 if let Some(d) = self.decks.get_mut(idx as usize) {
                     d.set_rate(rate);
@@ -2510,11 +2731,6 @@ impl Engine {
                     echo.release();
                     self.echo_follow[i] = EchoFollow::NONE;
                     self.echo_beat_line[i] = f64::NAN;
-                }
-            }
-            Command::DeckSetEchoHold { idx, on } => {
-                if let Some(echo) = self.echo.get_mut(idx as usize) {
-                    echo.set_hold(on);
                 }
             }
             Command::DeckSetEchoParams {
@@ -2771,6 +2987,9 @@ impl Engine {
                     self.send_to_trash(source);
                     return;
                 };
+                if let Some(stand_in) = self.stand_in.as_mut() {
+                    stand_in.new_track(idx as usize);
+                }
                 let lead_frames = LOAD_LEAD_SECS * f64::from(source.sample_rate());
                 d.swap_source(source);
                 if turning {
@@ -4229,26 +4448,6 @@ mod tests {
         );
     }
 
-    /// HOLD reaches the echo-out through the handle, and turning the echo
-    /// off clears it (2026-10-06, one-turntable record swap).
-    #[test]
-    fn hold_reaches_echo_out() {
-        let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 64);
-        let mut rt = RealtimeContext::new();
-        let mut out = vec![0.0_f32; 64 * 2];
-        let lp = dub_dsp::one_pole_coeff(8_000.0, 48_000.0);
-        handle.deck(0).engage_echo(480, 0.6, lp, f64::NAN).unwrap();
-        handle.deck(0).set_echo_hold(true).unwrap();
-        engine.render(&mut rt, &mut out);
-        assert!(engine.echo[0].is_held());
-        handle.deck(0).release_echo().unwrap();
-        engine.render(&mut rt, &mut out);
-        assert!(
-            !engine.echo[0].is_held(),
-            "turning the echo off must clear HOLD"
-        );
-    }
-
     #[test]
     fn echo_out_mutes_dry_when_engaged_then_restores_it_on_off() {
         // End-to-end "echo out" on an internal deck: engaging mutes the dry
@@ -5042,6 +5241,7 @@ mod tests {
             // here trips integration tests too.
             amplitude_threshold: 0.001,
             hold_until_calibrated: false,
+            made_here: false,
         };
         engine
             .attach_timecode_input(0, rx, cfg)
@@ -5961,8 +6161,9 @@ mod tests {
 
         // Warm-up: relative lock is immediate; absolute acquisition
         // needs the slicer to prime + a verified 20-bit window
-        // (~25–40 carrier cycles ≈ 6–10 blocks). 40 blocks is comfy.
-        for _ in 0..40 {
+        // (~25–40 carrier cycles ≈ 6–10 blocks), and the playhead eases
+        // onto the record over the next few tenths of a second (`follow`).
+        for _ in 0..160 {
             push_and_render(&mut engine, &mut tx, &mut gen, &mut rt, &mut sig, &mut buf);
         }
         let out = engine.timecode_last_output(0).expect("decoded output");
@@ -6202,6 +6403,40 @@ mod tests {
             "internal play keeps the held pitch (was {held}, now {after}); \
              the old code forced it to 1.0"
         );
+    }
+
+    #[test]
+    fn int_beside_a_record_that_stands_plays_all_the_same() {
+        // It kept the platter's last speed, which is none: the deck said it
+        // played and nothing came out (found by the FLX2's evening,
+        // 2026-12-26).
+        let sr = 48_000.0_f32;
+        let block = 256_usize;
+        for start in [
+            Command::DeckSetControlMode {
+                idx: 0,
+                mode: ControlMode::Internal,
+            },
+            Command::DeckPlay { idx: 0 },
+        ] {
+            let (mut engine, mut tx) = engine_with_tc_deck0(sr, block);
+            let track =
+                Arc::new(Track::from_interleaved(vec![0.5_f32; 48_000 * 2], 48_000, 2).unwrap());
+            engine.deck_mut(0).set_source(track);
+            let mut rt = RealtimeContext::new();
+            let mut buf = vec![0.0_f32; block * 2];
+            // The needle is on, the platter off.
+            tx.push_slice(&vec![0.0_f32; block * 12]);
+            for _ in 0..6 {
+                engine.render(&mut rt, &mut buf);
+            }
+            engine.apply_command(start);
+            for _ in 0..20 {
+                engine.render(&mut rt, &mut buf);
+            }
+            assert!((engine.deck(0).rate() - 1.0).abs() < 1e-9);
+            assert!(engine.deck(0).position_frames() > 4_000.0);
+        }
     }
 
     #[test]
@@ -6474,6 +6709,7 @@ mod tests {
                     sticky_blocks_to_disengage: 1,
                     amplitude_threshold: 0.001,
                     hold_until_calibrated: false,
+                    made_here: false,
                 },
             )
             .expect("empty-slot attach should succeed");
@@ -6525,6 +6761,7 @@ mod tests {
             sticky_blocks_to_disengage: 1,
             amplitude_threshold: 0.001,
             hold_until_calibrated: false,
+            made_here: false,
         };
 
         // First attach.
@@ -6635,6 +6872,7 @@ mod tests {
             sticky_blocks_to_disengage: 1,
             amplitude_threshold: 0.001,
             hold_until_calibrated: false,
+            made_here: false,
         };
         let rb = HeapRb::<f32>::new(64);
         let (_tx, rx) = rb.split();

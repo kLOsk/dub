@@ -60,34 +60,6 @@ enum EngineMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// Which engine source drives the decks while in Performance mode.
-///
-/// The shipping product runs `.timecode` (control vinyl drives the
-/// loaded file, PRD §5.1). `.thru` (real-record live passthrough,
-/// PRD §5.1.1) is currently selectable only via the DEBUG dev
-/// override; per-deck automatic detection that chooses between the
-/// two will land in a later milestone.
-enum PerformanceSource: String, CaseIterable, Identifiable {
-    case timecode = "timecode"
-    case thru = "thru"
-    /// DEV-only: two decks summed to the built-in soundcard, no input,
-    /// no timecode — each deck plays its loaded file on its own clock.
-    /// Lets the two-deck Performance surface be dogfooded without a DJ
-    /// interface. Selectable only from the DEBUG dev override; never
-    /// reached in a Release build (the dev picker is compiled out).
-    case internalMixer = "internalMixer"
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .timecode:      return "Timecode (control vinyl → file)"
-        case .thru:          return "Thru (real record passthrough)"
-        case .internalMixer: return "Internal (built-in output, no timecode)"
-        }
-    }
-}
-
 /// Immediate LibraryView row patch after a successful
 /// `analyze_track` call. Keeps the BPM column in sync with prep-
 /// mode deck loads without waiting for the async listing refetch.
@@ -294,10 +266,6 @@ struct DeckState: Equatable {
     /// whether the next tap engages or disengages.
     var echoDivision: Double? = nil
 
-    /// Echo-out HOLD (toggle): the thrown beat repeats just under endless,
-    /// to carry the room through a one-turntable record swap. Only while
-    /// the echo is on; turning the echo off clears it.
-    var echoHeld: Bool = false
 
     /// The pitch the **tempo** readout may use: the platter's pitch
     /// while it is a pitch and not a scratch.
@@ -399,6 +367,10 @@ struct DeckState: Equatable {
     /// Internal/Timecode switch. `hasTimecodeInput` gates whether the
     /// switch is shown at all.
     var hasTimecodeInput: Bool = false
+
+    /// PLAY is lit on the controller that stands in for the turntables: the
+    /// platter runs, under a hand or not.
+    var controllerPlays: Bool = false
 
     var controlMode: UInt8 = 0   // 0 internal · 1 timecode · 2 thru · 3 dub fx
     /// The deck is the DUB FX rig, not a turntable (F-38). The table, the
@@ -692,6 +664,9 @@ final class WaveformAppModel: ObservableObject {
     private static let kSelectedOutputUID = "dub.selectedOutputDeviceUID"
 
     private static func persistUID(_ uid: String?, key: String) {
+        // A test run sees whatever is plugged in right then, and would
+        // forget the DJ's own choice of interface.
+        guard !QuitGuard.underTest else { return }
         if let uid, !uid.isEmpty {
             UserDefaults.standard.set(uid, forKey: key)
         } else {
@@ -731,7 +706,7 @@ final class WaveformAppModel: ObservableObject {
 
     /// Engine mode the next Start call will use. **Derived state**:
     /// set only by `applyAutoDetect()` (launch + hot-plug) and, in
-    /// DEBUG builds, by the dev override below. There is no
+    /// DEBUG builds, by `debugRig` below. There is no
     /// user-facing mode switch in a shipping build — the hardware
     /// decides (PRD §3).
     @Published var engineMode: EngineMode = .timecode {
@@ -741,49 +716,28 @@ final class WaveformAppModel: ObservableObject {
     }
 
     #if DEBUG
-    /// DEV-only manual mode override. `nil` means "follow hardware
-    /// auto-detect"; a non-nil value pins the mode so the performance
-    /// UI can be exercised on a Mac with no DJ interface (you can't
-    /// test Performance against built-in audio). Never compiled into a
-    /// Release build, so shipping users can't desync mode from
-    /// hardware. Setting it re-runs detection + restarts the engine.
-    @Published var devForcedMode: EngineMode? = nil {
+    /// What this build is told to play on (Preferences ▸ Audio, `DebugRig`).
+    @Published var debugRig = DebugRig.fromArguments() {
         didSet {
-            guard devForcedMode != oldValue else { return }
+            guard debugRig != oldValue else { return }
+            if case .interface(let uid) = debugRig { selectedInputUID = uid }
+            if case .interface = oldValue, debugRig == .automatic {
+                selectedInputUID = performanceDevices.first?.uid
+            }
             applyAutoDetect()
             applyConfig()
         }
     }
-
-    /// DEV-only Performance source override. Performance mode's product
-    /// behaviour is **timecode** — control vinyl drives the loaded
-    /// file (PRD §5.1). Until per-deck automatic source detection
-    /// (PRD §5.1.1) lands, this toggle lets a developer force the
-    /// **Thru** passthrough path instead, to exercise the real-record
-    /// live-input rendering against an interface. Never compiled into
-    /// Release. Changing it while running restarts the engine.
-    @Published var devForcedSource: PerformanceSource =
-        UserDefaults.standard.string(forKey: "dubForceSource")
-            .flatMap(PerformanceSource.init(rawValue:)) ?? .timecode
-    {
-        didSet {
-            guard devForcedSource != oldValue else { return }
-            if engineMode == .timecode { applyConfig() }
-        }
-    }
     #endif
 
-    /// DEV-only two-deck internal-mixer playback on the built-in
-    /// soundcard: forced Performance mode + the `.internalMixer`
-    /// source. Both decks sum to the local stereo output
-    /// (`INTERNAL_MIXER_ROUTING`) and play on their own clock — no
-    /// interface, no input, no timecode. The flag reuses the
-    /// two-deck `.timecode` performance layout but routes transport
-    /// and loading down the own-clock (Prep-like) paths. Always
-    /// `false` in Release, where the dev override doesn't exist.
+    /// Two decks on the Mac's own sound, each on its own clock, with no
+    /// interface and no input: the Performance surface for a build with no
+    /// hardware (`DebugRig.noHardware`). It keeps the two-deck layout and
+    /// sends transport and loading down Prep's paths. Always `false` in
+    /// Release.
     var isInternalMixer: Bool {
         #if DEBUG
-        return engineMode == .timecode && devForcedSource == .internalMixer
+        return engineMode == .timecode && debugRig == .noHardware
         #else
         return false
         #endif
@@ -979,7 +933,12 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    private static let kSampleBank = "dub.sampleBank"
+    static let kSampleBank = "dub.sampleBank"
+
+    /// Prep's strip stands still and takes a piece for a pad
+    /// (`WaveformAppModelCut.swift`).
+    @Published var isCuttingSample = false
+    let sampleCutter = SampleCutter()
 
     /// Pads whose file was gone or unreadable at the last push, by slot:
     /// the pads draw MISSING / UNREADABLE instead of a name that looks
@@ -1237,7 +1196,9 @@ final class WaveformAppModel: ObservableObject {
     }
 
     /// The MIDI controllers: what they are mapped to, and their lights.
-    private(set) lazy var midi = MidiDesk(hands: self)
+    private(set) lazy var midi = MidiDesk(
+        hands: self,
+        rig: MidiRig { [engine] in Array(engine.controllerMidi(messages: Data($0), ageNs: $1)) })
 
     /// The control waiting for a key, while map mode is on.
     @Published var mapArmed: DubAction? = nil
@@ -1780,6 +1741,7 @@ final class WaveformAppModel: ObservableObject {
     /// rapid-fires Space + Right-click → Analyze, and is consulted
     /// before queueing each batch-analyze entry.
     private var analyzingTrackIds: Set<String> = []
+    let stageAwake = StageAwake()
 
     // MARK: Private state
 
@@ -2008,7 +1970,9 @@ final class WaveformAppModel: ObservableObject {
     }
 
     private func applyDeviceList(_ all: [AudioDeviceInfo]) {
-        performanceDevices = all.filter { $0.category == .performanceInterface }
+        // A real rig before a controller that stands in for one.
+        let dj = all.filter { $0.category == .performanceInterface }
+        performanceDevices = dj.filter { !isController($0) } + dj.filter(isController)
         // Output picker pool (DEV builds only): built-in speakers +
         // every Performance interface. A DJ might listen through the
         // SL3's headphone out while auditioning.
@@ -2018,6 +1982,10 @@ final class WaveformAppModel: ObservableObject {
         // selection so we don't drive a dead UID.
         if let uid = selectedInputUID,
            !performanceDevices.contains(where: { $0.uid == uid }) {
+            selectedInputUID = nil
+        }
+        if let selected = selectedInputDevice, isController(selected), openInterface?.uid != selected.uid,
+           !isChosenInDebug(selected), let first = performanceDevices.first, !isController(first) {
             selectedInputUID = nil
         }
         if let uid = selectedOutputUID,
@@ -2031,6 +1999,14 @@ final class WaveformAppModel: ObservableObject {
         if selectedInputUID == nil {
             selectedInputUID = performanceDevices.first?.uid
         }
+    }
+
+    private func isChosenInDebug(_ device: AudioDeviceInfo) -> Bool {
+        #if DEBUG
+        return debugRig == .interface(uid: device.uid)
+        #else
+        return false
+        #endif
     }
 
     /// Backwards-compatible alias. Both lists are now refreshed from
@@ -2054,23 +2030,9 @@ final class WaveformAppModel: ObservableObject {
     /// External DJ interface present → Performance / Timecode; none
     /// present → Track Preparation / output-only (input never touched).
     private func applyAutoDetect() {
-        // In DEBUG builds, a manual override (set via the dev toggle in
-        // Preferences) pins the mode so the performance UI can be
-        // exercised without a real interface. When the override is
-        // nil, fall through to hardware auto-detect.
         #if DEBUG
-        // `-dubForceMode perf|prep` on the command line, for profiling
-        // and for driving the surface from a script. The Preferences
-        // toggle is a `@Published` that resets every launch, which
-        // makes Performance unreachable without a DJ interface and a
-        // human to click — and Performance is the surface whose render
-        // cost needs measuring.
-        if let arg = UserDefaults.standard.string(forKey: "dubForceMode") {
-            engineMode = arg.lowercased().hasPrefix("perf") ? .timecode : .prep
-            return
-        }
-        if let forced = devForcedMode {
-            engineMode = forced
+        if let pinned = debugRig.mode {
+            engineMode = pinned
             return
         }
         #endif
@@ -2138,6 +2100,7 @@ final class WaveformAppModel: ObservableObject {
         interfaceLost = nil
         stallWatch = AudioStallWatch()
         engine.stopEngine()
+        midi.showRig([])
         isRunning = false
         twoDeckMode = false
         deckA = .empty
@@ -2281,11 +2244,10 @@ final class WaveformAppModel: ObservableObject {
         // first-interface default reflect what's now attached.
         applyDeviceList(all)
 
-        // In DEBUG, a forced mode pins us regardless of hardware — the
-        // whole point of the dev override. Still refresh lists above so
-        // a real interface plugged in during UI work shows up.
+        // Told what to play on, this build stays on it. The lists above are
+        // fresh all the same.
         #if DEBUG
-        if devForcedMode != nil { return }
+        if debugRig.mode != nil { return }
         #endif
 
         // M26a — the manual PREP / PERF override only makes sense
@@ -2302,7 +2264,7 @@ final class WaveformAppModel: ObservableObject {
             let decksInUse = [deckA, deckB].contains { $0.hasTrack || $0.isThru }
             switch InterfaceMove.next(
                 open: open, lost: interfaceLost != nil, decksInUse: decksInUse,
-                present: performanceDevices.map { OpenInterface(uid: $0.uid, name: $0.name) })
+                present: performanceDevices.map(openInterface(on:)))
             {
             case .hold:
                 holdDecks()
@@ -2325,7 +2287,10 @@ final class WaveformAppModel: ObservableObject {
     // MARK: An interface that goes mid-set (InterfaceWatch.swift, FFI 100)
 
     /// The interface Performance opened; `nil` in every other session.
-    private var openInterface: OpenInterface?
+    @Published private var openInterface: OpenInterface?
+    /// A controller stands in for turntables and mixer (PRD §5.6): the decks
+    /// have no control record to choose and no needle to look after.
+    var isOnController: Bool { openInterface?.isController == true }
     /// Its name while it is gone and the decks wait for one.
     @Published private(set) var interfaceLost: String?
     private var stallWatch = AudioStallWatch()
@@ -2369,7 +2334,13 @@ final class WaveformAppModel: ObservableObject {
             applyConfig()
             return
         }
+        let controller = isController(device)
+        let card = soundCard(ofController: device)
         startOnDeviceQueue(device: device.name, { engine in
+            guard !controller else {
+                try engine.reconnectController(deviceName: card.name, outputDeviceUid: card.uid)
+                return
+            }
             try engine.reconnectPerformance(
                 deviceName: device.name,
                 channelsA: routing.deckAInput,
@@ -2406,6 +2377,7 @@ final class WaveformAppModel: ObservableObject {
             applyConfig()
         case .failure(let error):
             // Held still; `watchInterface` tries again.
+            holdDecks()
             dubLog.error("interface reconnect failed: \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -2437,6 +2409,11 @@ final class WaveformAppModel: ObservableObject {
             surfaceError("No DJ interface detected — connect one to enter Performance mode.")
             return
         }
+        // Nothing comes in from a controller, so there is nothing to ask.
+        guard !isController(inputDevice) else {
+            openController(inputDevice)
+            return
+        }
         // Serato-style permission: request microphone access right
         // before opening capture. Granted/already-authorized starts
         // immediately; not-determined shows the one-time system prompt
@@ -2452,6 +2429,45 @@ final class WaveformAppModel: ObservableObject {
             }
             self.openTimecodeCapture(on: inputDevice)
         }
+    }
+
+    /// A controller in the place of turntables and mixer (PRD §5.6): both
+    /// decks on TC, on the platters its wheels turn.
+    private func openController(_ device: AudioDeviceInfo) {
+        let card = soundCard(ofController: device)
+        startOnDeviceQueue(device: device.name, { engine in
+            try engine.startController(deviceName: card.name, outputDeviceUid: card.uid)
+        }, commit: { [weak self] result in
+            guard let self else { return }
+            self.commitTimecodeStart(result, routing: self.engine.performanceRoutingFor(deviceName: device.name))
+            guard case .success = result else { return }
+            self.openInterface = self.openInterface(on: device)
+            self.signalDrawerA.leaveShut()
+            self.signalDrawerB.leaveShut()
+        })
+    }
+
+    /// Where a controller's session sounds: on its own sound card, which has
+    /// the headphones. A Debug build may be sent to another
+    /// (`DebugSection`), which gets the room only.
+    private func soundCard(ofController device: AudioDeviceInfo) -> AudioDeviceInfo {
+        #if DEBUG
+        return selectedOutputDevice ?? device
+        #else
+        return device
+        #endif
+    }
+
+    /// Another output was chosen. A controller's session moves over with its
+    /// decks as they are, and an interface plays through itself whatever is
+    /// chosen here.
+    func outputChosen() {
+        guard engineMode == .timecode, !isInternalMixer else {
+            applyConfig()
+            return
+        }
+        guard isOnController, let open = openInterface else { return }
+        reconnectInterface(open)
     }
 
     /// Open the actual input + output AudioUnits for Performance mode.
@@ -2472,14 +2488,6 @@ final class WaveformAppModel: ObservableObject {
         applySavedRouting(for: inputDevice)
         let routing = engine.performanceRoutingFor(deviceName: inputDevice.name)
         let outputUID: String? = inputDevice.uid
-        // Product behaviour is timecode (control vinyl drives the loaded
-        // file). In DEBUG a dev override can force the Thru passthrough
-        // path instead, to exercise live-input rendering on the
-        // interface; release builds always run timecode.
-        var useThru = false
-        #if DEBUG
-        useThru = (devForcedSource == .thru)
-        #endif
         // Opening the interface's AudioUnits waits on its driver — about
         // a second on a warm SL3, far longer while it is still coming up
         // after a hot-plug — so it runs on `deviceQueue` and commits
@@ -2488,40 +2496,22 @@ final class WaveformAppModel: ObservableObject {
         // then.
         startOnDeviceQueue(device: inputDevice.name, { engine in
             if routing.twoDeck {
-                if useThru {
-                    try engine.startThruTwoDeck(
-                        deviceName: inputDevice.name,
-                        channelsA: routing.deckAInput,
-                        channelsB: routing.deckBInput,
-                        outputDeviceUid: outputUID)
-                } else {
-                    try engine.startPerformanceTwoDeck(
-                        deviceName: inputDevice.name,
-                        channelsA: routing.deckAInput,
-                        channelsB: routing.deckBInput,
-                        outputDeviceUid: outputUID)
-                }
+                try engine.startPerformanceTwoDeck(
+                    deviceName: inputDevice.name,
+                    channelsA: routing.deckAInput,
+                    channelsB: routing.deckBInput,
+                    outputDeviceUid: outputUID)
             } else {
-                if useThru {
-                    try engine.startThru(
-                        deviceName: inputDevice.name,
-                        channels: routing.deckAInput,
-                        outputDeviceUid: outputUID)
-                } else {
-                    try engine.startPerformance(
-                        deviceName: inputDevice.name,
-                        channels: routing.deckAInput,
-                        outputDeviceUid: outputUID)
-                }
+                try engine.startPerformance(
+                    deviceName: inputDevice.name,
+                    channels: routing.deckAInput,
+                    outputDeviceUid: outputUID)
             }
         }, commit: { [weak self] result in
             guard let self else { return }
             self.commitTimecodeStart(result, routing: routing)
             if case .success = result {
-                // Not the DEV live-input session: it has no decks to keep.
-                if !useThru {
-                    self.openInterface = OpenInterface(uid: inputDevice.uid, name: inputDevice.name)
-                }
+                self.openInterface = self.openInterface(on: inputDevice)
                 self.pointAtAudioIfUnrouted(inputDevice)
             }
         })
@@ -2531,6 +2521,18 @@ final class WaveformAppModel: ObservableObject {
 
     /// The interface Performance runs on.
     var activeInterface: AudioDeviceInfo? { selectedInputDevice ?? performanceDevices.first }
+
+    /// Whether it stands in for turntables and mixer (PRD §5.6).
+    func isController(_ device: AudioDeviceInfo) -> Bool { engine.isController(deviceName: device.name) }
+
+    /// The interface a record can be recorded from.
+    var recordingDevice: AudioDeviceInfo? {
+        ([selectedInputDevice].compactMap { $0 } + performanceDevices).first { !isController($0) }
+    }
+
+    private func openInterface(on device: AudioDeviceInfo) -> OpenInterface {
+        OpenInterface(uid: device.uid, name: device.name, isController: isController(device))
+    }
 
     /// The interface as `devices.toml` knows it; `nil` when the DJ routes it.
     func knownInterface(_ device: AudioDeviceInfo) -> KnownInterfaceInfo? {
@@ -2625,6 +2627,10 @@ final class WaveformAppModel: ObservableObject {
     /// Mirror the resolved channels into the text fields so the DEV
     /// Preferences surface shows what the registry picked.
     private func showChannels(of routing: PerformanceRouting) {
+        guard activeInterface.map(isController) != true else {
+            (channelsAText, channelsBText) = ("", "")
+            return
+        }
         channelsAText = routing.deckAInput.map(String.init).joined(separator: ",")
         channelsBText = routing.twoDeck
             ? routing.deckBInput.map(String.init).joined(separator: ",")
@@ -2810,6 +2816,7 @@ final class WaveformAppModel: ObservableObject {
         recomputeMaster()
         pollSampler()
         midi.showLights()
+        midi.showRig(Array(engine.controllerLights()))
         logSignalDiagnostics()
     }
 
@@ -2993,6 +3000,7 @@ final class WaveformAppModel: ObservableObject {
                map.baseSource == active.source,
                abs(map.baseBpm - active.bpm) <= 0.001,
                abs(map.baseAnchorSecs - active.anchorSecs) <= 0.002,
+               map.barPhase == grid.barPhase,
                map.beats == grid.beats
             { return }
             do {
@@ -3169,6 +3177,7 @@ final class WaveformAppModel: ObservableObject {
         var next = prev
         next.hasTrack = pos.hasTrack
         next.isPlaying = nowPlaying
+        next.controllerPlays = isOnController && engine.controllerPlays(deckIdx: side.ffiDeckIdx)
         next.atEnd = pos.atEnd
         next.durationSecs = pos.durationSecs
         next.peaksGeneration = engine.peaksGeneration(deckIdx: side.ffiDeckIdx)
@@ -3258,7 +3267,6 @@ final class WaveformAppModel: ObservableObject {
         if next.echoDivision != nil, tele.echoState == 2 {
             releaseEcho(side)
             next.echoDivision = nil
-            next.echoHeld = false
         }
         // M16 siren: the engine publishes 0 idle / 1 sounding. No auto-off
         // branch — the siren is additive, so a stuck-sounding deck is never
@@ -3553,7 +3561,6 @@ final class WaveformAppModel: ObservableObject {
             releaseEcho(side)
         }
         starting.echoDivision = nil
-        starting.echoHeld = false
         tapToGrid(for: side).cancel()
         setState(starting, for: side)
 
@@ -3716,11 +3723,14 @@ final class WaveformAppModel: ObservableObject {
             reloadCrates()
             reloadImportedSources()
             refreshMissingTrackCount()
+            layInSamples()
             startMissingFilesScanner()
             // Auto-rescan every enabled external library (Serato / Traktor /
             // iTunes) from its default location, in the background. Idempotent
             // + fast for already-known files; the sidebar refreshes when done.
             scanEnabledSources()
+            watchTheStage()
+            renewOldKeys()
         } catch {
             surfaceError("Failed to open library: \(error.localizedDescription)")
             // After this turn: a dialog here would hold up the launch.
@@ -5826,9 +5836,17 @@ final class WaveformAppModel: ObservableObject {
     /// Coming from Timecode this keeps the platter's last pitch; coming
     /// from Thru it lands at unity, paused.
     func setDeckInternal(side: DeckSide) {
+        // With a controller a deck off the wheel would have no way back.
+        guard !isOnController else {
+            setDeckTimecode(side: side)
+            return
+        }
         try? engine.setDeckControlMode(deckIdx: side.ffiDeckIdx, mode: .internalPlay)
         disengageEchoIfEngaged(side)
     }
+
+    /// ▶ on a deck a controller plays: its own PLAY (`ControllerDeckSwitch`).
+    func pressControllerPlay(side: DeckSide) { engine.controllerPlay(deckIdx: side.ffiDeckIdx) }
 
     /// Select Timecode control for a deck (the deck-header switch).
     func setDeckTimecode(side: DeckSide) {
@@ -5856,16 +5874,19 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    /// Select DUB FX — the deck becomes the table of dub gear (`Dub/Rig`),
-    /// working on the record the other deck plays. The deck plays nothing of
-    /// its own then, so a loaded file is unloaded and the model forgets it.
-    /// One table: with the other deck on DUB FX already, that one goes back
-    /// to its own clock. `followRig` sets the table up once the engine says
-    /// the deck has switched.
-    func setDeckDubFx(side: DeckSide) {
+    /// The deck that can be the DUB FX table: the right one, beside the
+    /// turntable that plays (Daniel, 2026-12-26: "dub fx can only ever be on
+    /// the right deck").
+    static let dubFxSide = DeckSide.b
+
+    /// Select DUB FX — deck B becomes the table of dub gear (`Dub/Rig`),
+    /// working on the record deck A plays. The deck plays nothing of its own
+    /// then, so a loaded file is unloaded and the model forgets it.
+    /// `followRig` sets the table up once the engine says the deck has
+    /// switched.
+    func setDeckDubFx() {
         guard dubFxAvailable else { return }
-        let other: DeckSide = side == .a ? .b : .a
-        if state(for: other).isDubFx { setDeckInternal(side: other) }
+        let side = Self.dubFxSide
         try? engine.setDeckControlMode(deckIdx: side.ffiDeckIdx, mode: .fx)
         disengageEchoIfEngaged(side)
         var s = state(for: side)
@@ -5873,9 +5894,8 @@ final class WaveformAppModel: ObservableObject {
         s.clearLoadedTrack()
         setState(s, for: side)
         if hadLibraryTrack {
-            let deck: UInt32 = (side == .a) ? 0 : 1
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            try? library.historyDeckUnloaded(deck: deck, timestampMs: nowMs)
+            try? library.historyDeckUnloaded(deck: 1, timestampMs: nowMs)
         }
     }
 
@@ -5883,17 +5903,9 @@ final class WaveformAppModel: ObservableObject {
     /// clock, so nothing keeps working on a record behind a switch that can
     /// no longer show it.
     private func leaveDubFxEverywhere() {
-        // HOLD is part of the DUB FX set; with the feature off its button
-        // is gone, so nothing may be left held behind it.
-        for side in [DeckSide.a, DeckSide.b] where state(for: side).echoHeld {
-            var s = state(for: side)
-            s.echoHeld = false
-            setState(s, for: side)
-            try? engine.setEchoHold(deckIdx: side.ffiDeckIdx, on: false)
-        }
         for side in [DeckSide.a, DeckSide.b] where state(for: side).isDubFx {
             guard isRunning else { continue }
-            try? engine.setDeckControlMode(deckIdx: side.ffiDeckIdx, mode: .internalPlay)
+            setDeckInternal(side: side)
         }
     }
 
@@ -6084,7 +6096,7 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    private func setState(_ next: DeckState, for side: DeckSide) {
+    func setState(_ next: DeckState, for side: DeckSide) {
         switch side {
         case .a: deckA = next
         case .b: deckB = next
@@ -6259,6 +6271,11 @@ final class WaveformAppModel: ObservableObject {
         let to: DeckSide = toDeckB ? .b : .a
         let source = state(for: from)
         guard source.hasTrack else { return }
+        // It would land behind the record, unheard.
+        if state(for: to).isThru {
+            surfaceNotice("Deck \(to == .a ? "A" : "B") is on THRU. Switch it to TC or INT to double onto it.")
+            return
+        }
 
         do {
             try engine.instantDouble(fromDeck: from.ffiDeckIdx, toDeck: to.ffiDeckIdx)
@@ -6285,6 +6302,11 @@ final class WaveformAppModel: ObservableObject {
     /// back with map mode. A MIDI note or a key is just another caller
     /// of this.
     func triggerSampler(_ index: Int) {
+        // A pad is where the piece in hand goes, whatever it is hit with.
+        if isCuttingSample {
+            putCut(on: index)
+            return
+        }
         guard isRunning, sampleBank.slot(index) != nil else { return }
         if let fault = sampleFaults[index] {
             surfaceNotice("Sampler pad \(index + 1): \(fault.sentence)")
@@ -6530,6 +6552,7 @@ final class WaveformAppModel: ObservableObject {
         }
 
         if let position = deck.hotCues[index]?.positionSecs {
+            if cutStarts(at: position, side: side) { return }
             do {
                 try engine.seek(deckIdx: side.ffiDeckIdx, positionSecs: position)
             } catch {
@@ -6580,6 +6603,7 @@ final class WaveformAppModel: ObservableObject {
         guard deck.hasTrack, !deck.isPlaying,
               let position = deck.hotCues[index]?.positionSecs
         else { return false }
+        if cutStarts(at: position, side: side) { return false }
 
         do {
             try engine.seek(deckIdx: side.ffiDeckIdx, positionSecs: position)
@@ -6916,7 +6940,6 @@ final class WaveformAppModel: ObservableObject {
         // visible moment later, which reads as an unresponsive control
         // even though nothing was actually late.
         deck.echoDivision = engaging ? divisionBeats : nil
-        deck.echoHeld = false
         setState(deck, for: side)
         if engaging {
             engageEcho(side, divisionBeats: divisionBeats)
@@ -6930,19 +6953,6 @@ final class WaveformAppModel: ObservableObject {
         toggleEcho(side, divisionBeats: 1.0)
     }
 
-    /// HOLD on `side`'s echo-out — a toggle, only while the echo is on:
-    /// throw the last phrase, hold it while the needle is lifted and the
-    /// next record goes down, then let it go (HOLD again) or cut it (OUT).
-    func toggleEchoHold(_ side: DeckSide) {
-        guard isRunning, dubFxAvailable else { return }
-        var deck = state(for: side)
-        guard deck.echoDivision != nil else { return }
-        deck.echoHeld.toggle()
-        let on = deck.echoHeld
-        setState(deck, for: side)
-        try? engine.setEchoHold(deckIdx: side.ffiDeckIdx, on: on)
-    }
-
     /// Drop an engaged echo on `side` — called when the deck's context changes
     /// (a new track loads, the source mode is switched) so a muted deck (100 %
     /// wet) never strands the operator in silence (M15). No-op if not engaged.
@@ -6951,7 +6961,6 @@ final class WaveformAppModel: ObservableObject {
         guard deck.echoDivision != nil else { return }
         releaseEcho(side)
         deck.echoDivision = nil
-        deck.echoHeld = false
         setState(deck, for: side)
     }
 
@@ -7794,7 +7803,7 @@ final class WaveformAppModel: ObservableObject {
         setState(deck, for: side)
     }
 
-    private func describe(_ error: EngineError) -> String {
+    func describe(_ error: EngineError) -> String {
         switch error {
         case .DeviceNotFound:       return "Device not found."
         case .InvalidChannels:      return "Invalid / overlapping channels — use two 1-based numbers per deck."
@@ -7808,6 +7817,7 @@ final class WaveformAppModel: ObservableObject {
         case .NoTrackLoaded:        return "No track loaded on that deck."
         case .InvalidBeatGridParams: return "Invalid beat grid — check BPM and anchor."
         case .GridLocked:           return "Grid is locked — unlock from the library row to edit."
+        case let .SampleNotCut(message): return "Couldn't cut the sample: \(message)"
         }
     }
 }
@@ -7823,12 +7833,16 @@ struct MainView: View {
     @State private var showingAbout: Bool = false
     @State private var showingOnboarding: Bool = false
     @State private var showLaunchSplash: Bool = true
+    @StateObject private var crashes = CrashDesk()
+    @State private var crashShown: CrashReport?
+    @StateObject private var updates = UpdateDesk()
+    @State private var showingUpdate = false
     @ObservedObject private var quitGuard = QuitGuard.shared
 
     /// U-23 — once the user finishes or skips the first-run guide we
     /// never show it unbidden again. Persisted so it survives relaunch;
     /// re-openable from Preferences via `.dubShowOnboarding`.
-    @AppStorage("dub.hasCompletedOnboarding") private var hasCompletedOnboarding = false
+    @Stored("dub.hasCompletedOnboarding") private var hasCompletedOnboarding = false
 
     var body: some View {
         #if DEBUG
@@ -7839,7 +7853,9 @@ struct MainView: View {
             PerformanceView(
                 model: model,
                 openPreferences: { showingPreferences = true },
-                openAbout: { showingAbout = true })
+                openAbout: { showingAbout = true },
+                openCrashReport: crashes.report == nil ? nil : { crashShown = crashes.report },
+                openUpdate: updates.offered == nil ? nil : { showingUpdate = true })
                 .frame(
                     minWidth: DubLayout.mainWindowMinWidth,
                     minHeight: DubLayout.mainWindowMinHeight)
@@ -7866,6 +7882,12 @@ struct MainView: View {
             .sheet(isPresented: $showingPreferences) {
                 PreferencesSheet(model: model)
             }
+            .sheet(item: $crashShown) { report in
+                CrashReportSheet(desk: crashes, report: report)
+            }
+            .sheet(isPresented: $showingUpdate) {
+                UpdateSheet(desk: updates, model: model)
+            }
             .sheet(isPresented: $showingOnboarding) {
                 OnboardingSheet(model: model) {
                     hasCompletedOnboarding = true
@@ -7879,6 +7901,10 @@ struct MainView: View {
             )
             .onReceive(NotificationCenter.default.publisher(for: .dubShowAbout)) { _ in
                 showingAbout = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .dubShowUpdates)) { _ in
+                showingUpdate = true
+                Task { await updates.ask() }
             }
             .onReceive(NotificationCenter.default.publisher(for: .dubShowPreferences)) { _ in
                 showingPreferences = true
@@ -7901,18 +7927,17 @@ struct MainView: View {
                 await runColdBoot()
             }
             // Mode is derived state now (hardware auto-detect +
-            // hot-plug listener, plus the DEBUG dev override), so there
+            // hot-plug listener, plus `debugRig` in Debug), so there
             // is no `onChange(of: engineMode)` auto-apply — every mode
             // transition already calls `applyConfig()` itself, and an
             // extra reactive call would double-restart the engine.
             //
-            // `selectedOutputUID` stays reactive: in DEBUG the output
-            // override picker writes it and we want the engine to
-            // follow. It never changes on its own in a shipping build
+            // `selectedOutputUID` stays reactive: `DebugSection` writes
+            // it and we want the engine to follow. It never changes on its own in a shipping build
             // (output is auto: the interface in Performance, built-in
             // in Prep), so this is inert there.
             .onChange(of: model.selectedOutputUID) { _ in
-                model.applyConfig()
+                model.outputChosen()
             }
     }
 
@@ -7923,12 +7948,14 @@ struct MainView: View {
         let minimumSplashNs: UInt64 = 900_000_000
         let bootStart = DispatchTime.now()
 
-        if !model.isRunning {
-            model.applyConfig()
+        // A test is not to depend on what is plugged into this Mac.
+        if !QuitGuard.underTest {
+            if !model.isRunning { model.applyConfig() }
+            model.midi.start()
+            crashes.start()
+            updates.start(hasMusic: { [model] in model.hasMusic })
         }
         model.openLibraryIfNeeded()
-        // A test is not to depend on what is plugged into this Mac.
-        if !QuitGuard.underTest { model.midi.start() }
 
         let elapsed = DispatchTime.now().uptimeNanoseconds - bootStart.uptimeNanoseconds
         if elapsed < minimumSplashNs {

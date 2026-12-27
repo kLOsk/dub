@@ -206,6 +206,96 @@ fn beats_on_the_band(
     Some(beats)
 }
 
+/// How far from a line, in beats, a tap still means that line. A followed
+/// grid has a line on every beat the band played, so what a tap can put
+/// right is which of them is the 1 and, now and then, that they are all on
+/// the off-beat. The lines have the band behind them and a tap is a hand's
+/// width out, so it has to be nearer the middle than a hand is wrong.
+const A_LINE_HOLDS_BEATS: f64 = 1.0 / 3.0;
+
+/// The line of a followed grid a tap is by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TappedLine {
+    /// Its number in the grid's beats: before the first one below nought,
+    /// after the last one past the end, counted on at the tempo there.
+    pub line: i64,
+    /// Where it is, in seconds.
+    pub at_secs: f64,
+    /// How far the tap was from it, in beats, −½ to ½.
+    pub off_beats: f64,
+}
+
+impl TappedLine {
+    /// The tap was for the off-beat: the lines are half a beat out.
+    #[must_use]
+    pub fn is_between_lines(&self) -> bool {
+        self.off_beats.abs() > A_LINE_HOLDS_BEATS
+    }
+}
+
+/// The line of `beats`, a followed grid's, that a tap at `tap_secs` is by.
+/// `playing` when the DJ tapped along by ear, which reads a little early.
+/// `None` on fewer than two beats.
+///
+/// The tap picks among the band's own beats and nothing is followed again:
+/// following knows the track's tempo but not where the DJ tapped, and put
+/// the 1 back where it had been a second later (Daniel, *Bam Bam*,
+/// 2026-12-26).
+#[must_use]
+pub fn line_by_tap(beats: &[f64], tap_secs: f64, playing: bool) -> Option<TappedLine> {
+    let (&first, &last) = (beats.first()?, beats.last()?);
+    if beats.len() < 2 || !tap_secs.is_finite() {
+        return None;
+    }
+    let meant = if playing {
+        tap_secs + crate::beats::PLAYING_TAP_LEAD_SECS
+    } else {
+        tap_secs
+    };
+    let gap = |i: usize| (beats[i + 1] - beats[i]).max(1e-3);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_precision_loss
+    )]
+    let (line, at_secs, gap) = if meant <= first {
+        let (n, gap) = (((meant - first) / gap(0)).round(), gap(0));
+        (n as i64, first + n * gap, gap)
+    } else if meant >= last {
+        let gap = gap(beats.len() - 2);
+        let n = ((meant - last) / gap).round();
+        ((beats.len() - 1) as i64 + n as i64, last + n * gap, gap)
+    } else {
+        let after = beats.partition_point(|&b| b <= meant).max(1);
+        let gap = gap(after - 1);
+        let line = after - usize::from(meant - beats[after - 1] < gap / 2.0);
+        (line as i64, beats[line], gap)
+    };
+    Some(TappedLine {
+        line,
+        at_secs,
+        off_beats: (meant - at_secs) / gap,
+    })
+}
+
+/// A followed grid's `beats` moved over to the off-beats, on the edge of
+/// what is played there.
+#[must_use]
+pub fn half_a_beat_over(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u8,
+    beats: &[f64],
+) -> Vec<f64> {
+    let mut over: Vec<f64> = beats.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
+    let shift = crate::beats::kick_edge_offset_secs(&over, samples, sample_rate, channels);
+    for beat in &mut over {
+        *beat += shift;
+    }
+    over.retain(|&beat| beat >= 0.0);
+    over
+}
+
 /// How many beats back the local tempo is read over: two bars. One
 /// beat's gap on a live drummer jumps about; two bars move slowly enough
 /// to read off a deck and fast enough to follow a band pushing.
@@ -456,6 +546,43 @@ mod tests {
         assert!((late - 110.0).abs() < 0.01, "{late}");
         // Before two bars have gone by, the first two bars' tempo.
         assert!((local_bpm(&beats, 0.0).expect("followed") - 100.0).abs() < 0.01);
+    }
+
+    /// A tap is by the nearest of the band's beats, however far they have
+    /// wandered, and before the first and after the last it counts on.
+    #[test]
+    fn a_tap_is_by_one_of_the_bands_beats() {
+        let beats: Vec<f64> = (0..40)
+            .map(|i| f64::from(i) * 0.7 + 0.002 * f64::from(i * i) + 1.0)
+            .collect();
+        for (i, &at) in beats.iter().enumerate() {
+            for early in [-0.15, 0.0, 0.05, 0.2] {
+                let tap = line_by_tap(&beats, at - early, false).expect("a line");
+                assert_eq!(tap.line, i64::try_from(i).unwrap());
+                assert!((tap.at_secs - at).abs() < 1e-9);
+                assert!(!tap.is_between_lines());
+            }
+            let by_ear = line_by_tap(&beats, at - 0.030, true).expect("a line");
+            assert!(by_ear.off_beats.abs() < 1e-9, "a hand is a little early");
+        }
+        let between = line_by_tap(&beats, (beats[8] + beats[9]) / 2.0, false).expect("a line");
+        assert!(between.is_between_lines());
+        let before = line_by_tap(&beats, beats[0] - 2.0 * (beats[1] - beats[0]), false);
+        assert_eq!(before.expect("a line").line, -2);
+        let after = line_by_tap(&beats, beats[39] + 3.0 * (beats[39] - beats[38]), false);
+        assert_eq!(after.expect("a line").line, 42);
+        assert_eq!(line_by_tap(&beats[..1], 1.0, false), None);
+    }
+
+    /// Lines on the off-beat go over to the beat.
+    #[test]
+    fn lines_half_a_beat_out_go_over() {
+        let samples = click_track(120.0, 30.0, SR);
+        let out: Vec<f64> = (0..58).map(|i| 0.25 + 0.5 * f64::from(i)).collect();
+        for beat in half_a_beat_over(&samples, SR, 1, &out) {
+            let off = (beat + 0.25).rem_euclid(0.5) - 0.25;
+            assert!(off.abs() < 0.010, "{beat} is {off} s off its click");
+        }
     }
 
     /// An even grid has no local tempo of its own.

@@ -465,6 +465,7 @@ struct LayerReadout: NSViewRepresentable {
     var weight: NSFont.Weight = .medium
     /// What `nil` reads as, in the placeholder colour.
     var nilText: String = "—"
+    var interval = LayerReadoutView.calm
 
     func makeNSView(context: Context) -> LayerReadoutView {
         let v = LayerReadoutView()
@@ -479,6 +480,7 @@ struct LayerReadout: NSViewRepresentable {
     private func configure(_ v: LayerReadoutView) {
         v.read = read
         v.nilText = nilText
+        v.interval = interval
         v.setStyle(
             font: NSFont.monospacedSystemFont(ofSize: size, weight: weight),
             color: NSColor(color), placeholder: NSColor(placeholder), trailing: trailing)
@@ -491,7 +493,12 @@ final class LayerReadoutView: NSView {
 
     /// Ten a second: a fader move reads as following the hand, and a
     /// string that has not changed costs a comparison.
-    private static let interval: TimeInterval = 0.1
+    static let calm: TimeInterval = 0.1
+    /// For a number that is known rather than measured: with the hand.
+    static let live: TimeInterval = 1.0 / 30
+    var interval = LayerReadoutView.calm {
+        didSet { if timer != nil, interval != oldValue { start() } }
+    }
 
     private let text = CATextLayer()
     private var shown: String?? = .none
@@ -539,11 +546,15 @@ final class LayerReadoutView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        start()
+    }
+
+    private func start() {
         timer?.invalidate()
         timer = nil
         guard window != nil else { return }
         text.contentsScale = window?.backingScaleFactor ?? 2
-        let t = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
         RunLoop.main.add(t, forMode: .common)

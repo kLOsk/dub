@@ -20,16 +20,18 @@ const STEPS = ['70','110','160','240','360','540','800','1.2k','1.8k','3.5k','7.
 const KNOBS = {
   binStep: ['bin', 116, 130, 74],
   seaSpeed: ['sea', 136, 33, 13], seaDepth: ['sea', 196, 33, 13], seaAgain: ['sea', 136, 80, 13], seaMix: ['sea', 196, 80, 13],
-  tankLong: ['tank', 280, 28, 11.5], tankBright: ['tank', 280, 63, 11.5], tankWet: ['tank', 280, 98, 11.5],
+  tankLong: ['tank', 236, 28, 11.5], tankBright: ['tank', 236, 63, 11.5], tankWet: ['tank', 236, 98, 11.5],
   tripTime: ['trip', 316, 146, 28], tripAgain: ['trip', 396, 146, 28], tripWet: ['trip', 466, 146, 18], tripWobble: ['trip', 512, 146, 18],
   trim: ['inp', 100, 95, 10.5], sirenDub: ['siren', 387, 85, 25], padsLoud: ['samp', 397, 38, 13],
 };
 // Everything else a finger lands on: box, centre, half width, half height.
 const KEYS = {
-  binLamp: ['bin', 36, 36, 13, 13], binBat: ['bin', 187, 249, 14, 22],
-  seaLamp: ['sea', 166, 18, 9, 9], seaBat: ['sea', 166, 60, 13, 18],
-  tankLamp: ['tank', 318, 12, 9, 9], tankPaper: ['tank', 125, 48, 34, 47],
-  tripLamp: ['trip', 553, 118, 12, 12], tripBat: ['trip', 553, 158, 14, 20],
+  // Every effect box goes on and off at a switch, and the lamp over it only
+  // shows which (Daniel, 2026-12-27: two had a switch, two a lamp to press).
+  binPower: ['bin', 211, 247, 14, 20], binBat: ['bin', 158, 246, 14, 22],
+  seaBat: ['sea', 166, 60, 13, 18],
+  tankBat: ['tank', 314, 72, 13, 18], tankPaper: ['tank', 112, 48, 34, 47],
+  tripBat: ['trip', 553, 158, 14, 20],
   head0: ['trip', 436, 34, 15, 15], head1: ['trip', 472, 34, 15, 15], head2: ['trip', 508, 34, 15, 15],
   tap: ['trip', 550, 34, 19, 15], hold: ['trip', 495, 81, 74, 12],
   sourceRecord: ['inp', 27, 36, 25, 11], sourceSend: ['inp', 66, 29, 16, 8], sourceMic: ['inp', 103, 40, 18, 9], selector: ['inp', 60, 74, 27, 27],
@@ -39,10 +41,11 @@ const KEYS = {
 };
 for (let i = 0; i < 8; i++) KEYS['pad' + i] = ['samp', 56 + 90 * (i % 4), 29 + 57 * Math.floor(i / 4), 39, 16];
 // Lamps that only light: box, centre.
-const SPOTS = { inLamp: ['inp', 24, 98], beacon: ['siren', 387, 27], needle: ['trip', 348, 95], wheelA: ['sea', 62, 62], wheelB: ['sea', 270, 62],
-  springs: ['tank', 130, 49], tape: ['trip', 0, 0], led0: ['trip', 84, 60], led1: ['trip', 118, 60], led2: ['trip', 152, 60], led3: ['trip', 186, 60] };
+const SPOTS = { binLamp: ['bin', 211, 208], seaLamp: ['sea', 166, 18], tankLamp: ['tank', 314, 32], tripLamp: ['trip', 553, 118], inLamp: ['inp', 24, 98], beacon: ['siren', 387, 27], needle: ['trip', 348, 95], wheelA: ['sea', 62, 62], wheelB: ['sea', 270, 62],
+  springs: ['tank', 112, 49], tape: ['trip', 0, 0], led0: ['trip', 84, 60], led1: ['trip', 118, 60], led2: ['trip', 152, 60], led3: ['trip', 186, 60] };
 for (let i = 0; i < 8; i++) SPOTS['label' + i] = ['samp', 56 + 90 * (i % 4), 55.5 + 57 * Math.floor(i / 4)];
-// What the shader can switch: one number each.
+// What the shader can switch: one number each. FLIP 1 throws the switches
+// over, 2 the Bass Bin's own power switch, which stands beside another.
 const PARTS = ['TURN', 'FLIP', 'PAPER', 'DOWN', 'SEL', 'BINON', 'SEAON', 'TANKON', 'TRIPON', 'HEAD0', 'HEAD1', 'HEAD2', 'HEAD3', 'TAPLIT', 'HOLDLIT', 'INLAMP',
   'TONE0', 'TONE1', 'TONE2', 'TONE3', 'TONE4', 'BEACON', 'SWAPLIT', 'PAD0', 'PAD1', 'PAD2', 'PAD3', 'PAD4', 'PAD5', 'PAD6', 'PAD7'];
 // A point on a box, on the table.
@@ -87,9 +90,9 @@ function drawInk(c, S, hot) {
     ticks(c, 116, 130, 77.5, 83.5, 11, -140, 140, '#f0ead8', 1.6);
     STEPS.forEach((s, i) => { const a = (-140 + 28 * i) * Math.PI / 180;
       txt(c, s, 116 + Math.sin(a) * 100, 130 - Math.cos(a) * 98, caps(11), hot ? '#ffd27a' : '#f0ead8'); });
-    txt(c, 'BASS BIN', 88, 251, '700 20px "Futura"', '#efe9da', { ls: 1.2 });
-    txt(c, 'BASS OUT', 186, 225, caps(8.2), '#f0ead8', { ls: .5 });
-    txt(c, 'TOP OUT', 184, 273, caps(8.2), '#f0ead8', { ls: .5 });
+    txt(c, 'BASS BIN', 72, 247.5, '700 15.5px "Futura"', '#efe9da', { ls: 1 });
+    txt(c, 'BASS OUT', 158, 222, caps(8.2), '#f0ead8', { ls: .5 });
+    txt(c, 'TOP OUT', 158, 270, caps(8.2), '#f0ead8', { ls: .5 });
   });
   inDev(c, D.sea, S, (c, w, h) => {
     [['SPEED', 136, 55.5], ['DEPTH', 196, 55.5], ['AGAIN', 136, 102.5], ['MIX', 196, 102.5]].forEach(([s, x, y]) => txt(c, s, x, y, caps(8.5), '#fbf1d6', { ls: .6 }));
@@ -99,10 +102,10 @@ function drawInk(c, S, hot) {
     word.forEach((ch, i) => { txt(c, ch, x + ws[i] / 2, 126.5 + Math.sin(i * 1.15 + .4) * 3, F, '#fbf1d6', { r: Math.cos(i * 1.15 + .4) * .11 }); x += ws[i]; });
   });
   inDev(c, D.tank, S, (c, w, h) => {
-    txt(c, 'THUNDER TANK', 122, 109, '400 25px "Phosphate"', '#120e0b', { ls: 2 });
-    if (hot) txt(c, 'HIT', 124, 35, '400 33px "SignPainter"', '#b8241a', { r: -.05 });
-    if (hot) txt(c, 'IT!', 126, 60, '400 33px "SignPainter"', '#b8241a', { r: -.05 });
-    [['LONG', 28], ['BRIGHT', 63], ['WET', 98]].forEach(([s, y]) => { txt(c, s, 316, y, caps(7.4), '#14100c', { ls: .1 }); ticks(c, 280, y, 14, 17, 9, -140, 140, '#241d18', .9); });
+    txt(c, 'THUNDER TANK', 114, 109, '400 25px "Phosphate"', '#120e0b', { ls: 2 });
+    if (hot) txt(c, 'HIT', 111, 35, '400 33px "SignPainter"', '#b8241a', { r: -.05 });
+    if (hot) txt(c, 'IT!', 113, 60, '400 33px "SignPainter"', '#b8241a', { r: -.05 });
+    [['LONG', 28], ['BRIGHT', 63], ['WET', 98]].forEach(([s, y]) => { txt(c, s, 272, y, caps(7.4), '#14100c', { ls: .1 }); ticks(c, 236, y, 14, 17, 9, -140, 140, '#241d18', .9); });
   });
   inDev(c, D.trip, S, (c, w, h) => {
     txt(c, 'Round Trip', 110, 188, '400 53px "SignPainter"', '#f1e2b6', { r: -.035, stroke: '#8f2a17', lw: 5 });

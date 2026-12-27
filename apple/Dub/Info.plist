@@ -22,6 +22,8 @@
 	<string>1.0.0-alpha.5</string>
 	<key>CFBundleVersion</key>
 	<string>5</string>
+	<key>DubCrashReportsTo</key>
+	<string>https://3d0687411dafefe6d4ca434e326aff6a@o4512672889896960.ingest.de.sentry.io/4512672901496912</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>

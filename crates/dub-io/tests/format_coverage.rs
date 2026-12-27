@@ -172,3 +172,32 @@ fn alac_in_m4a_loads() {
         },
     );
 }
+
+/// Its length is worked out from the bitrate of its loud start, a second
+/// short of what is in it. A deck load used to stop there.
+#[test]
+fn an_mp3_that_declares_no_length_plays_to_its_end() {
+    let path = fixture("noise-then-tone-no-header.mp3");
+    let whole = Track::load_from_path(&path).expect("decodes").frames();
+    let load = Track::begin_streaming(&path).expect("opens");
+    let track = load.track();
+    let declared = track.frames();
+    assert!(declared + 20_000 < whole, "declares {declared} of {whole}");
+    load.finish().expect("decodes");
+    assert_eq!(track.frames(), whole);
+    assert_eq!(track.decoded_frames(), whole);
+    assert!(track.is_fully_decoded());
+}
+
+#[test]
+fn a_song_longer_than_declared_is_not_done_until_it_is() {
+    let mut load = Track::begin_streaming(fixture("noise-then-tone-no-header.mp3")).expect("opens");
+    let track = load.track();
+    let declared = track.frames();
+    load.decode_until_secs(declared as f64 / f64::from(SOURCE_SR) + 0.3)
+        .expect("decodes");
+    assert!(track.decoded_frames() > declared);
+    assert!(!track.is_fully_decoded(), "there is more to come");
+    load.finish().expect("decodes");
+    assert!(track.is_fully_decoded());
+}

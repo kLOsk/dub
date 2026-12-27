@@ -201,9 +201,9 @@ Before any **stable** release, all of the following hold:
 
 DJs hate phoning home. We respect that.
 
-- **Local crash dumps**: stored in `~/Library/Logs/Dub/crashes/` automatically. Never uploaded automatically.
+- **Crash reports (M25)**: macOS writes one for every crash (`~/Library/Logs/DiagnosticReports`); Dub writes none of its own. After a crash a line in the status strip leads to what a report would say: Dub's version, the Mac's model, macOS's version, the kind of crash and the functions the thread was in. It is sent to Sentry only on a click, each report by itself, so there is no setting. A list of what goes in, never of what is taken out: no path, no track, no name (`apple/Dub/Crash/`). Nothing opens by itself, and the line is gone while there is music: a Dub that crashed mid-set is back for the set.
+- **Updates (M23)**: when it starts and once a day after that, Dub asks GitHub for the newest release (`apple/Dub/Updates/`). The question carries no version, no Mac and no identity. It downloads and installs only on the DJ's clicks. The one switch, **Look for new versions**, is on the update page itself.
 - **Local verbose log**: `~/Library/Logs/Dub/session.log` with a configurable retention. Includes audio-engine events (xruns, source mode changes, FX engagements, errors) but no PII.
-- **Optional opt-in crash reporting** (Sentry or similar): off by default. Explicit toggle in preferences. When enabled, redacts file paths and library content.
 - **Performance Mode** (preference): when enabled, Dub disables its own non-essential background work *and* asks the OS to enable Do Not Disturb (via the macOS Focus API). Mid-set notifications are disabled; Spotlight scope can be reduced via a one-click button (best effort).
 
 ### 2.2.8 Release process (staged)
@@ -592,12 +592,14 @@ Since M6 the decoder reads the absolute LFSR groove position. That makes the dri
 
 The heal is only as good as how often the tracker locks. Until 2026-11-24 its bit slicer re-learned a level change over ~330 carrier cycles, and the level changes with the record's speed on every push, catch and release: ten seconds of real scratching (deck A capture) locked **zero** times and came out 22 ms off, and a juggle of short phrases never relocked between passes (−64 ms after fifteen in the harness). The slicer now cuts against the running mean of the last ~12 cycles, and acquisition runs backward as well as forward, so a juggle's spin back to the sticker locks too; the same scratch locks on its strokes both ways and comes out with the sticker resting 0.3 ms off (median), and a juggle on either vinyl lands within a millisecond of the sticker on a typical pass. `dub-engine/tests/sticker_drift.rs` replays the real capture and juggles a synthetic record on both vinyls; any change to the tracker, the policy or the heal answers to it.
 
+**Eased onto the record (2026-12-27).** Each reading of the position is off by a hair (0.01 ms typically), because the needle hears dust and the groove's own noise. Played as they came, a held note carried 0.1 % of flutter under a platter that turned evenly. The playhead now goes at the record's speed and comes onto its position over 0.1 s, which leaves 0.02 %. The hand costs it nothing: the further off, the more of the way it goes at once, so it never stands more than 0.25 ms from the record, a scratch included (`dub-engine/src/follow.rs`). With key lock on, which evens the speed out itself, and on the FLX2, whose signal Dub makes, the position is followed as it comes.
+
 This is **not** needle-drop positioning (still deferred, see above): healing only ever enforces continuity of the mapping the DJ already established. The guards:
 
 - **Needle lifts re-anchor instead of healing.** A lift is detected as sustained (≥ 1.5 s) carrier silence; an offset jump after a lift is a deliberate re-drop (re-anchor if it moved > 250 ms; a re-drop back on the sticker keeps the running measurement).
 - **Deliberate playhead moves re-anchor instead of healing.** Seeks/cues, track loads, internal Play, control-mode switches, and Panic-Play exits flag the drift monitor, so the heal never fights an intentional jump.
 - **A needle skip keeps the sticker.** That is the point of relative mode: a skip must not ruin the performance (Daniel, 2026-11-24). A skip moves the needle by whole turns of the record, so an offset jump within 0.15 s of one to four turns (a scratch skips one, a hard spin back skids up to three; 1.8 s of groove each — every supported pressing is cut at 33⅓) shifts the anchor by exactly those turns, and the track plays on from where the hand put it. Only what is left over, the motion the decode lost in the same gap, is healed. Before this, a skip inside a scratch read as 1.8 s of drift and the heal crept the track toward the skipped groove for three minutes.
-- **Travel gestures never late-correct.** A backspin/spin-forward can skid the needle; a large offset jump after large groove travel that is not whole turns re-anchors silently instead of "healing" (= audibly jumping) the song.
+- **Any other jump leaves the music where it is (Daniel, 2026-12-26: "we do relative mode and jumps don't matter").** The needle slid, was knocked, or came down again too quickly to count as a lift: an offset that moves by more than 0.25 s at once and not by whole turns takes the anchor along. Only what is smaller can be motion the decode lost. Up to then such a gap under 5 s was healed at 1 %, which is a track running off tempo for minutes with the readout at 0.0.
 - A > 5 s offset jump with no lift detected is treated as a programmatic remap (safety fallback), not drift.
 - **A held deck has no mapping.** While playback is gated (session-start calibration hold) or otherwise stopped, the playhead is pinned where the track was loaded — no groove advance, no healing. The groove↔playhead mapping is established at the moment playback engages.
 
@@ -612,13 +614,13 @@ Implementation: the M5.4.5 late-binding-decks + per-deck input attach work alrea
 
 Trigger surface TBD (see §5.5). Visual feedback: a brief "INPUT SWAPPED" toast in the Status Strip (PRD §9). No persistent indicator — the swap is the new default state until reversed.
 
-#### 5.4.5 Canonical zero (detent) anchor
+#### 5.4.5 The pitch shown is the turntable's true speed
 
-A DJ's pitch model is **positional**: fader at the detent → the readout should say 0. Real turntables don't run true (the reference rig's deck A measures +0.1–0.2 % at the detent), and an app that shows +0.2 % at the detent reads as broken even when that is the platter's true speed.
+**The readout shows the speed the record really has, also where the pitch fader's 0 is not quite 0 (Daniel, 2026-12-27: "True speed").** A deck that turns 0.2 % fast with its fader at 0 shows +0.2, and its track's BPM 0.2 % up. That is what it plays, so two decks matched to the same BPM stay together.
 
-Dub pins **only the zero/detent anchor**: a multiplicative trim measured during the session-start calibration hold (§5.4 — the record is spinning at the detent anyway), taken as a multi-second mean, guarded to ±0.4 %, and installed while the deck is still silent. It is applied to **playback**, and the displayed rate equals the audible rate (xwax / Mixxx parity — the readout shows exactly what plays). The zero anchor is **session-scoped** (DJs travel, decks differ venue to venue, a stale trim is worse than none) and relearned silently at each session start inside the calibration hold.
+This replaces the zero anchor. Up to then the session-start hold took whatever speed it measured (within ±0.4 %) for the deck's 0, because an app showing +0.2 at the detent was thought to read as broken. But the track is held to the position code in the record, which knows nothing of an anchor: the deck said 0.0 and ran 119 ms a minute away from a true deck showing the same BPM (8 to 36 ms a minute on the first set's deck A). DJs match by the number, so the number has to be the speed. A turntable that runs true shows what it showed before.
 
-**The ±8 stop anchors were removed.** Earlier revisions also pinned the ±8 % stops to canonical via a per-deck piecewise-linear warp plus an opportunistic stop-learning state machine. That warp drove the *displayed* rate off the *played* rate — two decks shown the same BPM ran at different speeds — so it was deleted (~176 LOC; see `crates/dub-engine/src/anchor.rs` and `LESSONS.md`). Only the zero anchor survives; the ±8 readout now simply shows the platter's true rate at the stops rather than a forced canonical ±8.
+Nothing pins the ±8 marks either: that warp, removed earlier, had the same fault. One rate goes to the readout and to playback, as in xwax and Mixxx.
 
 Keyboard is first-class for **non-performance** tasks (load, navigate, settings). Performance gestures — pitch, scratch, crossfade, EQ, gain, cue — live on the turntable and the user's external mixer, per the §1 mouse rule extended to the keyboard (the keyboard is not a substitute for a turntable).
 
@@ -650,17 +652,32 @@ User can rebind any action. Key binding profiles saved per-user.
 **MIDI is in, by map mode only (Daniel, 2026-12-26).** Turn MAP on, click a control, press a button or turn a knob on the controller. There are no settings and no profiles to pick: the DJ maps the few things they want beside the decks. Any mappable action takes a MIDI button next to its key; the DUB FX table's knobs and the siren's DUB take a MIDI knob, which is what makes that table playable live (§6.3). An endless knob on a pair (next / previous track or playlist, ÷2 / ×2) plays both ways.
 
 - **Gate or latch is Dub's job to find out.** A button that says "off" when it is let go acts on the press alone; one that stays in says "off" with its next press, so both count. Dub hears which it is while mapping and prints GATE or LATCH; a click on the word changes it. What is held (the siren) sounds while a gate is down, and from one press of a latch to the next.
-- **A knob never jumps.** Where the controller's knob and Dub's stand apart, turning moves Dub's from where it is, and the two meet at the end stop at the latest.
+- **A knob takes over with its first move.** Where the controller's knob or fader and Dub's stand apart, Dub's jumps to it; there is no pickup and no slow meeting. Daniel, from Native Instruments' own experience (2026-12-26): a control that answers at once is understood, one that waits reads as broken. The sound glides over the jump (`dub-dsp/src/glide.rs`), and plugging a controller in moves nothing.
 - **Lights.** Each mapped button is sent its own message back when its state changes (loop on, cue set, key lock on, box in), which most controllers light up by; in MAP mode everything mapped is lit. On and off only: colours are numbered differently by every maker.
 - **What stays out:** pitch, EQ, gain and crossfader have no target to map to (§1), and there is no jog wheel.
 - **Two controllers without MIDI: the first Traktor Kontrol X1 and the F1 (Daniel, 2026-12-26; they own both).** Read straight off USB, with none of Native Instruments' software, whose driver for that X1 ended with Catalina. They come into map mode as any controller does, only that nothing is guessed: Dub knows a button from a knob, prints the control's own name on the cap, lets a mapped button glow while it is off, and gives the F1's pads the colour of what they play. Both start with a map, as the keyboard does: the X1 is the decks (left half A, right half B), the F1 everything that is not a record, and both work DUB FX. The DJ's own goes over it, control by control. The F1's two digits show the tempo of the deck that is playing, its last minute counted down, or the knob in hand. Other HID controllers stay out of scope for v1.
-- CoreMIDI in the Swift shell (`apple/Dub/Midi/`), beside the key map it belongs to; no new dependency. The X1 and F1 are `Kontrol*.swift` there (IOKit HID, IOUSBHost). `crates/dub-controller/` stays the placeholder for whole DJ controllers.
+- CoreMIDI in the Swift shell (`apple/Dub/Midi/`), beside the key map it belongs to; no new dependency. The X1 and F1 are `Kontrol*.swift` there (IOKit HID, IOUSBHost). What a whole DJ controller says is `crates/dub-controller/`, where the engine can hear it without the shell.
 
 When whole DJ controllers land (v1.x / v2), they map to the **same** external-mixer mental model: a controller represents a turntable + its mixer channel. The controller's mixer section (faders, EQ) controls the user's *external* mixer if there is one, or — only if the user explicitly enables it — a software mixer. Software mixer is **not** a v1/v2 commitment; it's a v3 question.
 
-**One exception, decided and not built: the DDJ-FLX2 as a stand-in for the rig (Daniel, 2026-12-26).** They own one and want to play Dub on it for fun, without turntables. The controller replaces the turntables *and* the mixer; the app looks the same as ever. So: volume, EQ, filter, crossfader and headphone cue are worked out in Dub, and only while such a controller is plugged in; nothing of that mixer is drawn, and none of it can be clicked (§1 stands); no sync, the BEAT SYNC button gets another job; the jog wheels scratch and nudge. It is for practice, not a turn towards controller DJs (§2.1). It comes after the next release, and starts with a drawing of what each control does.
+**One exception: the DDJ-FLX2 as a stand-in for the rig (Daniel, 2026-12-26; built the same day).** They own one and want to play Dub on it for fun, without turntables. The controller replaces the turntables *and* the mixer; the app looks the same but for what would have no meaning (next point). It is for practice, not a turn towards controller DJs (§2.1).
+
+- **Two turntables that are not there.** The wheels, PLAY and TEMPO turn two platters in the engine, and those give each deck the signal of a control record through its ordinary input. A deck cannot tell the difference: it is on TC, it locks, and every feature behaves as it does on vinyl. This is also what makes a whole evening testable without hands (below).
+- **What changes on screen (Daniel, after first playing on it).** INT, TC and THRU are gone and so are the SIGNAL tabs: there is one source and no cable to look into. What is left of the switch is a ▶, which is the unit's own PLAY and never takes the deck off the wheel, and DUB FX on deck B where it is switched on. With an interface plugged in the full switch is back.
+- **Nothing is measured.** The signal is made in Dub (`TimecodeInputConfig::made_here`), so a deck is ready from the first block, where a needle takes a few seconds.
+- **BPM and pitch are the fader's (Daniel).** They follow it at once, on a deck that stands too, and a hand on the wheel leaves them alone. A turntable's have to be measured, over about a second.
+- **A mixer nobody sees.** Volume, three-band EQ, the CFX filter, crossfader and headphone cue are worked out in Dub (`dub-engine/src/desk.rs`), only while such a controller is plugged in, and with a limiter at the end. Nothing of it is drawn and none of it can be clicked (§1 stands). Speakers on outputs 1+2, headphones on 3+4.
+- **No sync.** BEAT SYNC is Echo Out.
+- **SHIFT + wheel** goes fast through the track, **SHIFT + CUE** to its start, **SHIFT + headphones** loads the selected track into that deck, **SHIFT + PLAY** is key lock.
+- **The pads play what the word above them says:** hot cues; the siren's seven sounds and the echo out; the eight loop lengths; the samples. With SHIFT: clear the cue; the DUB FX boxes; halve, double and loop; Quick Scratch. They are a map like the X1's and the F1's, under the DJ's own.
+- Nothing asks for the microphone, no signal panel opens by itself, and ripping is not offered: nothing comes in. With a real interface plugged in as well, the interface is the one Dub opens, and neither takes over decks that are playing on the other.
+- **Which messages are whose is decided in the engine**, on CoreMIDI's own thread: the rig's never wait for the screen, and none of them can be mapped to anything.
+
+**The evening without hands.** `crates/dub-ffi/src/controller_tests.rs` plays the unit's own messages into the engine the app uses, and measures what reaches the speakers: a mix, loops, cues, 50 echoes, key lock, sirens, samples, Quick Scratch, DUB FX with a record swap, a lost cable, and minutes of random pressing under the allocation guard. It runs with every `make test`. What it cannot say is how it sounds and feels, and nothing about a needle.
 
 ### 5.7 Debug internal mixer
+
+**What a Debug build plays on (Daniel, 2026-12-26: the old menu was too complicated).** Preferences ▸ Audio has two menus there. **Play on**: Automatic, which says what it found; Prep; two decks without hardware; each interface by name if several are plugged in. **Sound from**: the device itself, or any other output, so the FLX2 can be played on the Mac's own speakers, without headphones to listen ahead in. An interface keeps its own outputs: they go to the mixer.
 
 For testing forward/backward play, scratch sample feel, FX behavior without a turntable rig. Behind a **Debug menu** (hidden in release builds unless `--dev` flag).
 
@@ -755,9 +772,7 @@ A time-stretcher cannot handle the rate excursions of scratching (rapid back/for
 
 **Crossfade**: bypass → engaged transition uses a 20–30 ms equal-power crossfade between the resampler-only signal and the stretched signal to avoid clicks. Engaged → bypass is instantaneous (drop the stretcher; resampler picks up the same input pointer).
 
-**UI**: a "Key Lock" indicator with two states:
-- **Green / on** — the stretcher is currently active (deck is playing in tempo).
-- **Dim green / standby** — the stretcher is bypassed for now (user is scratching), will re-engage automatically.
+**UI**: the key over the strip is the switch (§9.5): lock open or shut, the key lit while it is on. One lit state, not two (2026-12-26): it used to say apart whether the stretcher was holding or standing by, which changes with every scratch and asked to be looked at.
 
 User does not see or configure thresholds. It just works.
 
@@ -817,7 +832,7 @@ Hot cues persist per track (`track_cues`, `source='user'`; see [`LIBRARY-SCHEMA.
 - Parameters: divisions (1/4, 1/2, 1, 2, 4 beats), feedback (default 60 %), filter (low-pass, default 8 kHz)
 - **Whose beat** (Daniel, 2026-11-19): the deck's own tempo at the platter's pitch — unless the *other* deck is the master and playing, and then the master's. Echoing the old tune out under the one just dropped in, the repeats land on the new tune's beat. **It follows that deck while it runs** (Daniel, 2026-11-22, after Traktor): once the beat is in, the delay glides like a tape echo — the repeats bend in pitch while they move — to the master's tempo as it changes, and, where the master has a grid, until the thrown beat's own beat line (the outgoing deck's grid, else the press) lands on the master's beat. A record dropped half a beat off pulls the echo onto it within four repeats, without swinging past; the glide is capped at ±20 % speed. A master with no grid is followed for tempo alone (`dub_dsp::EchoOut::follow`, FFI 95). Key lock does not hold the echo's pitch yet: with LOCK on it is planned to (the deck's stretcher on the loop).
 - Quick Scratch loading its sample drops an engaged echo, as a track load does: a deck left at 100 % wet would play the sample silent.
-- **HOLD** (toggle, Daniel 2026-10-06): the thrown beat recirculates just under endless (0.995), so it carries the room through a **one-turntable record swap** — traditional dub, where the transition is an effect held while the needle comes up and the next record goes down. HOLD again lets it decay; OUT cuts it and clears HOLD. The deck's HOLD shows only with DUB FX enabled — without it, ECHO OUT is the one button it always was. Until DUB FX is finished it sits behind Preferences ▸ Alpha's master switch, off by default (2026-11-12). The DUB FX rig has its own way through the swap (below).
+- **No HOLD on it** (Daniel, 2026-12-26). The echo-out had one from 2026-10-06, for the one-turntable record swap; the DUB FX table has its own way through the swap (below), so it went.
 - One-button workflow: tap and hold → echo-out engages; release → tail decays naturally; deck's actual playback continues where it would have been (slip-aware).
 
 **Dub Siren**
@@ -831,7 +846,7 @@ Hot cues persist per track (`track_cues`, `source='user'`; see [`LIBRARY-SCHEMA.
 - Routed to a configurable output (default: Deck A output, but should support a dedicated "FX bus" output for users with mixer aux returns — **decision deferred to v1.1** unless trivial)
 
 **DUB FX** (alpha, off by default)
-- For playing dub the way a sound system does (Daniel, 2026-12-24): one turntable plays the records, the mixer does the EQ, and every effect lives in Dub. A deck switched to DUB FX stops being a deck and becomes a table of gear beside the strips and the library. Fun first: "something to go wild and not be too serious". No simplified version; the simple tool for every DJ is the siren. The boxes stand on a black mat that runs out into the app's own surface: no table edge, no leads (Daniel, 2026-12-25; it was scuffed wood with cables).
+- For playing dub the way a sound system does (Daniel, 2026-12-24): one turntable plays the records, the mixer does the EQ, and every effect lives in Dub. Deck B, and only deck B (Daniel, 2026-12-26: "dub fx can only ever be on the right deck"), can be switched to DUB FX: it stops being a deck and becomes a table of gear beside the strips and the library. Fun first: "something to go wild and not be too serious". No simplified version; the simple tool for every DJ is the siren. The boxes stand on a black mat that runs out into the app's own surface: no table edge, no leads (Daniel, 2026-12-25; it was scuffed wood with cables).
 - **The boxes.** BASS BIN: an eleven-click filter, 70 Hz to 7.5 kHz, that takes the bass or the top out of the tune. SEASICK: two phasers in a row. Round Trip: a tape echo with heads at ½ · ¾ · 1 beat. THUNDER TANK: a spring tank you can hit. Beside them the siren, eight samples and WHAT GOES IN. Names and looks are Dub's own; no maker's mark is used.
 - **The path.** The filter and the phaser sit in the record's own channel, because taking the bass out of a tune means the tune loses it. The echo and the springs are fed from it and come back alone on the DUB FX deck's channel: the tune on one fader, the dub on the other. A switch cuts what goes *in*, never what is ringing. This is not a software mixer: nothing is blended for the DJ, both channels leave on their own pair.
 - **What goes in.** RECORD is the other deck, inside Dub, whatever it plays, a real record on THRU included. SEND is the rig's own input for a desk that has a send. MIC is the same input with a microphone in it, heard as it is too.
@@ -858,7 +873,7 @@ See §8 for detail.
 - Phase → **v2**
 - HID controllers → **v1.x or v2**
 - Audio fingerprint recognition + persistent waveform learning → **v1.1** (post-launch)
-- Apple Developer ID / notarization / auto-update → **v1.1**
+- ~~Apple Developer ID / notarization / auto-update → v1.1~~ `make dist` signs and notarizes since 2026-11-26, once the Developer ID certificate is in the keychain (it is not yet); updates come before v1.0 (M23)
 - Stems / AI separation → **never**
 - Video / OBS → **never**
 - Software mixer / internal mixing mode (user-facing) → **never in v1/v2** (philosophy: external mixer is the product). v3 may reconsider for controller-only users. The one exception is the unseen one behind a DDJ-FLX2 (§5.6).
@@ -943,6 +958,40 @@ Three things the implementation pins down that this section left open:
   this gets used and a hard restart steps the output every time, so the
   outgoing take ramps out under the new one (~1.3 ms), as do the head,
   the tail, and an early stop.
+
+**Dub comes with samples** (FFI 104; `tools/samples`): fifteen, picked by
+Daniel's ears on 2026-12-27 after the first 27 (public domain, CC0 and
+synthesised) went out as "pretty much all trash". Ten are Dub's own gear played
+through the DUB FX table's echo and springs; five are words in Daniel's own
+voice: Ahh, Fresh and Scratch said again by breath, Ah Yeah and Bass re-pitched.
+`clicks` listens to all of them for crackle before a file is written.
+The app's `Samples` folder is laid into a library once, copied to `Samples/`
+beside the database and listed in a **Dub Samples** crate; eight are on the pads
+of a DJ who never loaded one, four words on the four Quick Scratch pads. A later Dub adds its
+new ones and replaces a file it has improved. A sample or a crate the DJ deletes
+stays deleted, and the files stay out of All Tracks. Only sounds that are ours,
+or that we may pass on in writing: Dub distributes them.
+
+**Samples are cut in Prep** (FFI 105; Daniel, 2026-12-26). **CUT A SAMPLE** on
+the shelf's heading makes Prep's strip stand still with a piece of the track
+marked on it, and the pads take that piece instead of playing:
+
+- **What is marked to begin with** follows what the DJ was doing: a running
+  loop as it is; the bar just heard on a playing track, since hearing it is what
+  made them press; the bar from the playhead on a stopped one.
+- **Heard as the deck's own loop**, so what goes round is what gets cut. Letting
+  go of the end plays the last 0.8 s into the start, where a loop trips.
+- **Edges snap to a beat line within 6 points of it**, whatever the hot-cue
+  snap is set to: it lets go as the DJ zooms in, so it needs no setting.
+- **Written at the track's own rate and level**, 24-bit FLAC, 1 ms faded in and
+  5 ms out (`dub_io::cut_piece`), to `~/Music/Dub/My Samples/`, tagged with the
+  artist and where it came from, and listed in a **My Samples** crate, out of
+  All Tracks. Nothing is asked: it is named after the track with a number, and
+  a pad can be renamed.
+
+The strip is the ordinary one held at a moment (`WaveformView.heldSecs`), so
+colours, beat lines and cues are the same picture. `SampleCut.swift` is the
+rules, `SampleCutPane.swift` the surface.
 
 **Quick Scratch is a tag on these slots** (§7.2) rather than a separate
 list: the same horn is routinely wanted on a pad *and* on a deck.
@@ -1157,7 +1206,7 @@ Per PRD-BEATS.md, beat-grid edits never trim beats and never force the user's ta
 
 Same lazy-analysis lifecycle as the beatgrid (analyze on first deck load, cache forever, batch-analyze on right-click; see §8.4), implemented as a sibling DSP block in `dub-spectral` rather than a new top-level crate so the FFT pipeline is shared with the BPM analyzer.
 
-- **Algorithm.** STFT (reusing the `SpectralFrameStream` pipeline that already feeds the BPM onset detector) → chroma vector (12 pitch classes via equal-temperament binning of log-magnitude, weighted by frame energy to discount silence) → time-averaged chroma across the analyzable section of the track → Pearson correlation against 24 Krumhansl-Schmuckler template vectors (12 major + 12 minor profiles, well-established music-theory templates with no licensing encumbrance) → argmax with confidence = correlation gap between first and second best. Pure-Rust; no FFI; lives in `dub-spectral`.
+- **Algorithm (rebuilt 2026-12-26).** Mono at ~11 kHz → windows of ¾ s (1.4 Hz a bin) → spectral *peaks* that stand out over their surroundings, every window counting the same → the record's own tuning, to a third of a semitone → three registers of two octaves, twelve notes each → 24 keys scored with tables learnt from half of a DJ's Traktor-keyed library (2,167 songs) beside a book's chord progressions; confidence = softmax. On the other half: Traktor's key 57 %, a key that mixes with it 76 %; in the surest fifth 89 % and 96 %. The first detector (energy-weighted chroma against Krumhansl-Kessler) took the kick drum and the bassline for the key: 17 % and 35 %. Its keys are heard again by themselves while nothing plays (`track_keys.detector`, `renew_next_key`). Pure Rust, in `dub-spectral`.
 - **Camelot is the canonical storage notation.** `track_keys.key_notation` is always written as Camelot (e.g. `8B` for C major, `5A` for C minor). The Camelot wheel is the dominant harmonic-mixing convention in scratch DJ tooling (MixedInKey popularised it, Serato / Traktor / rekordbox all support it as a display option). Storing canonical avoids the Cm-vs-C-minor-vs-Am-relative-vs-5d translation soup at query time.
 - **Original notation preserved verbatim.** `track_keys.original_notation` carries whatever the source wrote (`C major`, `Cm`, `5d`, `8B`). Two consequences: rekordbox-XML export round-trips exactly, and a future "Track Info" inspector can show all sources' opinions side by side without re-translating.
 - **Cross-validation against imported sources.** Same model as beatgrid (§8.3 bullet 3). We always run `dub-spectral` key detection, even when the imported library (Serato / Traktor / rekordbox / MixedInKey via ID3) carries a key. When our auto-detected key disagrees with the imported key by more than a relative-major / parallel-minor shift, the row shows a small ⚠ "key disagreement" indicator. Relative-major (e.g. C major ↔ A minor — Camelot 8B ↔ 8A) is not flagged because it's a legitimate template ambiguity; absolute disagreements are.
@@ -1465,14 +1514,15 @@ A **narrow vertical meter standing in the centre gutter between the two running 
 
 Reworked 2026-12-25. What the DJ reads while beatmatching is over the strips; what they set is in the column.
 
-**Over the strip — tempo, key, pitch** (`DeckTempoHeader`, 48 pt, over what has already played).
+**Over the strip — tempo, key, pitch** (`DeckTempoHeader`, 51 pt, over what has already played).
 - **BPM**, one decimal: the tempo the record is **actually playing at** — the grid BPM scaled by the platter's pitch, so it is the number you beatmatch against and the one §9.4 means by "match the numbers". It follows the *fader*, not the hand: the scaling pitch is held while the deck is scratched. It is also the tap pad (1–2 taps set the 1, 3+ the tempo) and carries 2× / ½ / Reset / Lock on right-click. The place beside it holds the padlock, or the count of an open tap run. Blue on a grid that follows its band (Alpha).
-- **Key** in Camelot, left; **pitch** in percent, right.
+- **Key** in Camelot, left, and it is **key lock** (Daniel, 2026-12-26; `KeyLockChip`): a chip with an open padlock, or a shut one and the key lit in its own colour. **Kept across launches per deck**, bindable (`keylock.a` / `keylock.b`), absent on THRU and in Prep. A switch sits on the number it holds: in the top row, in words beside the source, it read as another source.
+- **Steady** (Alpha), left of the BPM and only on a grid that moves: a chip with a wave in the BPM's blue, flat and filled while the record is held at one tempo (`SteadyChip`). Prep's header has the same one. Its place is kept on every deck, so the two tempos stand alike.
+- **Pitch** in percent, right.
 - **THRU:** the record's tempo as heard, dim until locked; under it where the number is from — `BPM`, `TAP`, `×1.5`.
 - Every number has a slot of its widest value, so no digit moves a neighbour.
 
-**In the column — top row.** Deck tile, source switch (`INT · TC · THRU`), **KEY LOCK**, **STEADY** (Alpha, only on a grid that moves), **MASTER**.
-- **Key lock** (M14) is a worded button (Daniel doubted the note icon between two numbers, 2026-12-25), on or off by tap and **kept across launches per deck**. On, it reports the *engine*: outlined while the platter sits at unity or a loop has the stretcher bypassed, filled once a pitch is being held. Bindable (`keylock.a` / `keylock.b`). Absent in Prep and on THRU.
+**In the column — top row.** Deck tile, source switch (`INT · TC · THRU`), **MASTER**. Preferences ▸ Decks shows the two switches over the strip and says what they do, since they are signs and not words.
 
 **Names, times, overview.** Title (20 pt) and artist on one line each; the playing deck names a track that goes with its own at the end of the artist's line, `matching: <track>`, the two sharing the width (§8.5.2). Clicking it opens the Matching crate with the track selected; `Space` then loads it; elapsed left, remaining right, over the overview. While a scratch is on the deck the title reads `SCRATCH` and the line under it shows where the tune waits. THRU shows the needle's own clock.
 
@@ -1633,7 +1683,7 @@ The CI pipeline encodes the §2.2 quality bar. Every PR runs through the followi
 - Required: green CI, ≥ 1 review (when team grows beyond 1; until then, author self-review with a 24h cool-off for non-trivial changes)
 - Required: linear history (rebase merges, no merge commits)
 
-Notarization via `notarytool` arrives in **v1.1** (M22) once Developer ID is acquired.
+`make dist` signs with the Developer ID and notarizes through `notarytool`. It needs the certificate in the keychain and the stored `dub-notary` profile; without them only `ADHOC=1` builds.
 
 ---
 
@@ -1699,6 +1749,8 @@ remaining work only._
 | **M17** | **Sampler + Quick Scratch + Instant Doubles** — ✅ **shipped** | All three trigger systems work per §7. `⌘←→` is fixed until M18's remapping pass; the sampler and Quick Scratch have no keys until map mode. The sampler is the Prep shelf firing, eight slots, auto-gained, on the master deck (§7.1); Quick Scratch is a tag on a tile and a per-deck row of pads, with the tune parked and returned — in time or to the frame (§7.2). | 4–6 days |
 | **M18** | **Polish + Alpha** | Calibration UX, preferences, ~~key remapping~~ (the keyboard lane of map mode ✅ shipped 2026-09-15 — MAP on the status strip, click a control, press the key; the MIDI lane ✅ built 2026-12-26, §5.6), dark-mode polish, and manual rig checklist are ready for 3–5 trusted DJs. Includes the deferred M16 fine-tuning: siren sound polish (GS1 shots / DS01E tones / SN76477 bank) and the siren Expert panel's home on the box (`UI-BACKLOG.md` §5 F-36 / F-37). | 2–3 weeks |
 | **M19** | **Beta** | Public opt-in beta on GitHub Releases; feature-frozen for v1.0 with hotfix discipline active. | 2–4 weeks, gated by gig time |
+| **M23** | **Updates** (before v1.0, Daniel 2026-12-26) | Dub says when there is a new version and installs it on a click: never by itself, never while a deck plays, only a build signed with our Developer ID, and the old one goes to the Trash. Built 2026-12-27 (`apple/Dub/Updates/`), waiting for the Developer ID certificate: a Dub without one only leads to the download page. | 2–3 days |
+| **M25** | **Crash reports** (before v1.0, Daniel 2026-12-26) | After a crash the next start offers to show what a report would say and sends it to Sentry only if the DJ says so: version, Mac, the crashed thread's functions. No paths, no library, per §2.2.7. Built 2026-12-27 and tried against the real project; the next release has it. | 2–3 days |
 | **M20** | **v1.0 Stable Release** | §2.2.6 SLOs met, DMG published, README/docs/demo ready. | 3–5 days once SLOs pass |
 
 **Aggregate:** approximately 8–12 weeks of focused work remain for v1.0,
@@ -1711,9 +1763,7 @@ we ship Stable when the SLOs are met, not on a calendar.
 |---|---|---|
 | **M21** | **Fingerprint recognition** | Chromaprint integrated; first play of a real record captures fingerprint; second play recognizes within 5–10 s and loads saved waveform. |
 | **M22** | **Persistent waveform learning** | Captured Thru waveforms persist to library DB; rendered immediately on recognized records. |
-| **M23** | **Code signing + notarization** | Apple Developer ID acquired; notarized DMG; auto-update mechanism. |
 | **M24** | **Beatgrid editor** | Full grid editing UX (drag downbeat, nudge BPM, halve/double, taps). |
-| **M25** | **Opt-in crash reporting** | Sentry (or similar) integration with explicit user toggle, redaction of file paths, per §2.2.7. |
 | **M26** | **Vinyl rip (record real records into the library)** | Record one side on the DJ rig (`dub rip` today, Prep-mode review UI later), split it into tracks, encode FLAC 24-bit + Vorbis tags, and the tracks appear in the library **pre-analyzed** (fingerprint, beat grid, key, LUFS, waveform) — fully offline, with the whole side archived losslessly. Spec in §5.2.7. Sub-milestones: **M26a ✅ shipped** capture + manual split + encode + import; **M26b ✅ shipped** auto gap detection, needle-drop auto-start / silence auto-stop, both-end side trim, session recovery, re-split from archive, review UI + Real Records browser node; **M26c ✅ shipped** recognition (AcoustID naming, opt-in MusicBrainz release tracklist, Discogs enrichment via the `dub-recognize` leaf crate, `Identify` in the review panel, the Discogs token in the login Keychain, sample-lineage link-out); plus the Swift review UI (draggable split markers). Synergy with M21: ripped records seed the library that Thru-mode fingerprint recognition matches against. |
 | **M28** | **Hot cues and loops on a THRU record** (post-1.0, added 2026-11-16; brainstorm only, not designed) | A THRU deck records what it plays into a buffer as it goes — modelled as a track still being written, its decode-ahead watermark being the needle — so the existing hot cues, loops and echo out work on a real record, for that record only. Demo: drop the needle, set a cue, loop four beats on the tapped 1 while the record turns on underneath, release and be back on the live record in time (slip). Loop the record, swap it, drop the next one, release — live on the new record: the one-turntable dub transition with the music itself. Playback can sit at or behind the needle, never ahead. Notes, open questions and the timeshift variant in `UI-BACKLOG.md` P-41. |
 | **M27** | **UI themes — Light and Kingston** (post-1.0, added 2026-09-16) | Two themes beside the default dark surface, chosen in Preferences: **Light** for daytime DJing — a sunlit booth, a garden party, a record fair — where the dark surface is a mirror; and **Kingston** — greenish olive military tones, the sound-system truck, the khaki and brass of the gear the dub instruments already emulate. Demo: switch theme in Preferences, and every surface, pad, meter and waveform lane resolves through `DubColor` with no hard-coded hex anywhere in a view; the Swift snapshot suites run once per theme; the waveform palette and the deck tints keep their function (§9.1 "color = function") in all three. The dark default is untouched. |
@@ -1733,7 +1783,7 @@ we ship Stable when the SLOs are met, not on a calendar.
 | Thru latency perceived as "feel different" by sensitive scratch DJs | Low–Medium | Hold latency below the ~5 ms scratch-imperceptibility threshold (PRD §6.1) with a 64-frame buffer / 48 kHz path. Keep it *constant* across FX state (Option A in-chain FX bypass, §5.2.1 / §5.2.2) so the DJ internalises one timing relationship for the whole set instead of one per FX engage. Document the trade-off; if hardware Thru is required, the operator uses the interface's physical button (which trades away BPM/waveform/FX for zero latency). |
 | rekordbox DB6 format changes | Medium | Always offer XML-export path as fallback. |
 | CoreAudio aggregate device weirdness | Medium | Document recommended interface configs. SL3 and Audio 6 both don't need aggregation. |
-| Notarization / code-signing setup | Low | Defer to v1.1 (M23). v1.0 ships unsigned-with-instructions per current decision. |
+| Notarization / code-signing setup | Low | `make dist` is ready since 2026-11-26. Open: the Developer ID certificate and the notary profile on the Mac that ships. |
 | GPL incompatibility with future commercial plans | Low | Nothing in the dep graph forces GPL — the reservation anticipated Rubber Band, which M14 dropped. The `GPL-3.0-or-later` workspace declaration is now a choice, not a constraint; revisit at v2. |
 | SL3 discontinued by Serato | Low | Class-compliant on macOS, works fine. We test against it but recommend the Audio 6 (or successors) as the reference modern interface in our docs. |
 
@@ -1804,8 +1854,7 @@ Dub v1.0 ships when **all** of the following hold on a DMG installed on a clean 
 - Phase
 - HID controllers
 - Audio fingerprint recognition / persistent waveform learning (planned v1.1)
-- Code signing & notarization (planned v1.1; v1.0 ships as unsigned dev DMG)
-- Auto-update mechanism (planned v1.1)
+- Updates that install themselves (Dub asks first, M23)
 - Stems / AI
 - Video / visuals
 - Cloud

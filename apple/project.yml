@@ -66,9 +66,15 @@ targets:
           - "Info.plist"
           - "Dub.entitlements"
           - "Resources/Rig"
+          - "Resources/Samples"
       # The DUB FX table's pictures (`tools/rig-art`), as a folder: the app
       # finds them by the names in its rig.json.
       - path: Dub/Resources/Rig
+        type: folder
+        buildPhase: resources
+      # The sounds Dub comes with (`tools/samples`), as a folder: the library
+      # copies all of it, whose they are included.
+      - path: Dub/Resources/Samples
         type: folder
         buildPhase: resources
       # Rounded-rect .icns with alpha corners. actool's catalog compile is
@@ -107,6 +113,11 @@ targets:
         NSSupportsAutomaticGraphicsSwitching: true
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication
+        # Where a crash report goes if the DJ sends it: the address of
+        # Dub's project at Sentry. It is not a secret, it can only hand
+        # reports in. Empty, Dub never asks. Debug builds do not read it
+        # (`SentryAddress.ofThisBuild`).
+        DubCrashReportsTo: "https://3d0687411dafefe6d4ca434e326aff6a@o4512672889896960.ingest.de.sentry.io/4512672901496912"
         # M0.5 doesn't talk to the microphone or any audio input yet,
         # but we surface the usage description from the start so the
         # M10 device-picker (which *will* request mic access) inherits

@@ -1,144 +1,121 @@
-//! Musical-key detection (M11c.2).
+//! Musical-key detection.
 //!
 //! Per PRD §8.3.2. Given mono / stereo audio, returns a [`KeyEstimate`]
 //! carrying the detected tonic + mode in canonical Camelot notation.
-//! Pure-Rust on top of [`crate::SpectralFrameStream`]; no FFI; no
-//! licensing encumbrance (Krumhansl-Kessler 1982 templates are
-//! music-theory public-domain coefficients, not a third-party
-//! library).
 //!
-//! ## Pipeline
+//! ## How it listens (2026-12-26)
 //!
-//! 1. **Downmix to mono** if the buffer is stereo. The chroma profile
-//!    of L + R averaged is the same up to magnitude as either channel
-//!    alone for normally-mixed material; combining halves the FFT
-//!    cost and stabilises the chroma against hard-panned synths that
-//!    would otherwise pull the profile sideways.
-//! 2. **Key-specific STFT.** A 4096-point Hann-windowed FFT with
-//!    1024-sample hop, separate from [`crate::SpectralFrameStream`]'s
-//!    1024-point analysis-frame chain. Same `realfft` + Hann +
-//!    `ln(1 + λ · |X|)` magnitude transform — just a longer window.
-//!    The BPM pipeline can afford 1024 because it integrates across
-//!    log-spaced bands; chroma cannot — at 44.1 kHz, a 1024-point
-//!    FFT produces 43 Hz / bin, but a semitone at E4 (329 Hz) is
-//!    only 19 Hz wide. With 1024-point bins, E4's spectral energy
-//!    falls mostly into bins centred on D and F. A 4096-point FFT
-//!    (~10.8 Hz / bin) puts 1.5–3 bins per semitone across the
-//!    `[MIN_KEY_HZ, MAX_KEY_HZ]` band — enough for stable chroma.
-//! 3. **Chroma extraction.** For each frame and each FFT bin in the
-//!    tonal band, compute the *fractional* chromaticity of the bin
-//!    centre and distribute the bin's compressed magnitude into the
-//!    two neighbouring pitch classes by linear interpolation. Two
-//!    consequences: (a) bins that sit on the boundary between two
-//!    semitones don't get rounded entirely into one PC and lost
-//!    from the other; (b) the chroma profile degrades gracefully
-//!    as the FFT-resolution-vs-semitone ratio worsens at higher
-//!    frequencies, instead of cliffing.
-//! 4. **Frame-energy weighting.** Frames whose total tonal-band
-//!    energy is below the median get zero weight. This drops silent
-//!    intros / outros and unvoiced percussion-only sections (the
-//!    BPM analyser handles those; they carry no harmonic content).
-//! 5. **Time-average + L1 normalise** the chroma vector across the
-//!    track.
-//! 6. **24-template correlation.** For each of the 12 major + 12
-//!    minor Krumhansl-Kessler 1982 profiles, rotated by the
-//!    candidate tonic, compute the Pearson correlation against the
-//!    observed chroma. Pick the argmax.
-//! 7. **Confidence = gap between best and second-best correlation,
-//!    normalised against the dynamic range.** A value of 0 means
-//!    "the template fit is ambiguous; ignore this estimate";
-//!    0.3+ is a strong fit.
+//! 1. **Mono, at about 11 kHz.** The notes that say what key a song is in
+//!    are all below 2.6 kHz.
+//! 2. **Fine frequency, not fine time**: windows of three quarters of a
+//!    second, 1.4 Hz a bin, so that two notes a semitone apart in the bass
+//!    are two peaks and not one.
+//! 3. **Peaks only**, each placed between the bins by the parabola through
+//!    its neighbours, and weighed by how far it stands over what is around
+//!    it: a note stands out, a drum doesn't.
+//! 4. **Every window counts the same.** Weighed by energy, a track was
+//!    whatever its loudest kick drum was tuned to.
+//! 5. **The record's own tuning**: of three positions a third of a semitone
+//!    apart the one where most lands on a note.
+//! 6. **Three registers**, the bass, the middle and the top, twelve notes
+//!    each: a bassline says more about the tonic than about major or minor.
+//! 7. **24 keys scored** with two tables ([`MAJOR`], [`MINOR`]), turned to
+//!    each tonic.
+//!
+//! The tables were learnt from 1,083 songs of a DJ's library and the keys
+//! Traktor had given them, with a book's chord progressions beside them. On
+//! the other half of the library the result is Traktor's key for 57 % and
+//! one that mixes with it for 76 %, and 89 % and 96 % in the fifth it is
+//! surest of; the detector this replaced (energy-weighted chroma
+//! against the Krumhansl-Kessler profiles) had 17 % and 35 %, and called a
+//! third of all songs D minor.
 //!
 //! ## Honesty contract
 //!
-//! Identical to `dub-bpm`'s. An audio buffer that doesn't support a
-//! statistically meaningful chroma profile (silence, < 5 s of audio,
-//! pure-noise input, single-pitch test tone) returns
-//! `Ok(KeyEstimate::none())` — i.e. confidence 0 — rather than an
+//! Identical to `dub-bpm`'s. An audio buffer without a key in it (silence,
+//! under 5 s of audio) returns `Ok(KeyEstimate::none())` — i.e. confidence 0 — rather than an
 //! arbitrary guess. The caller treats confidence-0 as "no key
 //! detected" and stamps the analysis as complete-but-empty.
 
-use std::sync::Arc;
+// Counts of samples, bins and notes, all far below where a cast loses any.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
 
-use realfft::num_complex::Complex;
-use realfft::{RealFftPlanner, RealToComplex};
+use realfft::RealFftPlanner;
 use thiserror::Error;
 
 /// Reference frequency for A4 — the equal-temperament anchor.
 pub const A4_HZ: f32 = 440.0;
 
-/// Reference C used for the chromaticity formula. Choosing C rather
-/// than A means `chromaticity(C_n) = 0` for every octave, so the
-/// integer part of the chromaticity is directly the pitch class.
-/// `C5 = 523.25 Hz` is well inside the analysis band; any pitch
-/// class C choice would do — the formula `(12 * log2(f / C)) mod 12`
-/// is octave-invariant.
-const C_REF_HZ: f32 = 523.25;
+/// Lower edge of the tonal band, in Hz: E1, the low string of a bass.
+pub const MIN_KEY_HZ: f32 = 40.0;
 
-/// FFT frame size for chroma extraction, in samples. 4096 was
-/// chosen so the per-bin width at 44.1 kHz (~10.8 Hz) sits
-/// comfortably under a semitone at the lowest analysis frequency
-/// (~15 Hz at C2 → 1.5 bins / semitone). At 48 kHz the ratio is
-/// ~12 Hz / bin, still well under any semitone in the analysis
-/// band. Larger frames buy nothing — chroma is integrated
-/// across all frames, so time resolution is irrelevant; smaller
-/// frames break the binning. See module-level docs.
-const KEY_FRAME_SIZE: usize = 4096;
+/// Upper edge of the tonal band, in Hz: six octaves up, and above it are
+/// overtones and cymbals.
+pub const MAX_KEY_HZ: f32 = 2_570.0;
 
-/// Hop between consecutive analysis frames, in samples. 1024 =
-/// 75 % overlap, matching the `SpectralFrameStream` overlap ratio
-/// (50 %) once the larger frame is accounted for. The chroma
-/// pipeline cares about steady-state averaging, not transient
-/// localisation, so a longer hop would work — but 75 % overlap
-/// suppresses Hann-window scalloping on near-edge tonal content.
-const KEY_HOP_SIZE: usize = 1024;
-
-// The chroma pipeline deliberately does **not** use the BPM
-// analyser's `ln(1 + λ · |X|)` compression. That compression
-// flattens the spectral envelope (mid-amplitude leakage bins end
-// up almost as loud as the tonal peak) which is exactly what the
-// onset detector wants — but the *opposite* of what chroma
-// extraction wants. A pure C4 tone produces a 4-bin Hann main
-// lobe; under log-compression the leakage bin sitting on PC 11
-// (B, one semitone below C) carries ~80 % of the peak bin's
-// compressed magnitude, drowning the chroma profile in
-// neighbouring-semitone bleed. Power (|X|²) sharpens the peak
-// (the leakage bin drops to ~25 %), which is what we need to
-// identify the tonal fundamental cleanly.
-
-/// Lower edge of the tonal band, in Hz. ~ C2; below this lies sub-
-/// bass / kick-drum fundamental, which carries no melodic content
-/// and would bias every track towards `C major` (the strongest bin
-/// is always at the kick).
-pub const MIN_KEY_HZ: f32 = 65.0;
-
-/// Upper edge of the tonal band, in Hz. ~ C8; above this lies
-/// hi-hat / cymbal shimmer where pitch-class binning is unreliable
-/// (the third harmonic of an 8 kHz cymbal lands in a totally
-/// different pitch class than the fundamental).
-pub const MAX_KEY_HZ: f32 = 4_186.0;
-
-/// Minimum analysis window, in seconds. Shorter buffers don't carry
-/// enough harmonic statistics for a stable chroma profile. 5 s is
-/// the empirical floor below which Krumhansl-Kessler correlations
-/// stop separating major from minor reliably.
+/// Minimum analysis window, in seconds. Shorter buffers don't hold enough
+/// notes to tell a key by.
 pub const MIN_ANALYSIS_SECS: f64 = 5.0;
 
-/// Krumhansl-Kessler (1982) major-key probe-tone profile, rooted at
-/// PC 0 (= C major). Rotating these 12 values by the candidate
-/// tonic gives the template for that key. These coefficients are
-/// well-established music-theory data, not a third-party algorithm:
-/// they are the average response listeners gave when asked how
-/// well each of 12 chromatic pitches fits a major-key context.
-const MAJOR_PROFILE: [f32; 12] = [
-    6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
+/// The rate the song is brought down to, or a little over.
+const LOW_RATE: f64 = 11_000.0;
+const FRAME: usize = 8_192;
+const HOP: usize = 2_048;
+
+/// The lowest note counted, as a MIDI number (E1), and how many.
+const LOWEST: usize = 28;
+const SEMITONES: usize = 72;
+/// Where a note is, to a third of a semitone.
+const THIRDS: usize = SEMITONES * 3;
+/// The bass, the middle and the top, two octaves each: a register of any
+/// other width would count some notes more often than others.
+const REGISTERS: usize = 3;
+const REGISTER: usize = SEMITONES / REGISTERS;
+
+/// Windows this far under the loud ones are intros, gaps and run-outs.
+const QUIET: f32 = 0.03;
+/// A peak 60 dB under the strongest of its window is dirt.
+const DIRT: f32 = 1e-3;
+/// How far a peak has to stand over its surroundings to be a note.
+const STANDS_OUT: f32 = 1.5;
+
+/// What each note says for a key, by its distance from the tonic in
+/// semitones: bass, middle and top.
+type Table = [[f32; 12]; REGISTERS];
+
+const MAJOR: Table = [
+    [
+        1.60, -1.31, 0.14, -0.79, 0.25, 0.48, -0.79, 1.13, -0.76, 0.26, -0.45, 0.22,
+    ],
+    [
+        2.30, -1.48, -0.02, -0.48, 1.97, -0.20, -1.91, 1.90, -1.48, 0.01, -1.16, 0.56,
+    ],
+    [
+        2.04, -0.97, 0.88, -1.17, 1.25, -0.50, -0.32, 1.71, -1.33, -0.36, -1.09, -0.14,
+    ],
 ];
 
-/// Krumhansl-Kessler (1982) minor-key probe-tone profile, rooted at
-/// PC 0 (= C minor). Same source as [`MAJOR_PROFILE`].
-const MINOR_PROFILE: [f32; 12] = [
-    6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
+const MINOR: Table = [
+    [
+        1.49, -0.71, 0.23, 0.06, -0.51, -0.03, -0.34, 0.86, -0.31, -0.29, -0.01, -0.45,
+    ],
+    [
+        2.04, -0.98, -0.08, 1.19, -0.64, -0.44, -0.85, 2.01, -0.61, -1.46, 0.42, -0.61,
+    ],
+    [
+        1.12, -0.88, 0.27, 0.44, -0.39, -0.09, -0.68, 1.13, 0.03, -0.50, 0.23, -0.69,
+    ],
 ];
+
+/// Most dance music is in minor, and so were five in six of the songs learnt
+/// from. Those in major counted double there, or the detector would have
+/// learnt to say minor and be right. Added once for each register that has
+/// notes, or a song with few of them would be minor whatever they are.
+const MINOR_LEAD: f32 = 0.837;
 
 /// Pitch class → Camelot major position. `PC 0` (C major) → `"8B"`;
 /// the Camelot wheel walks fifths clockwise (8B → 9B → 10B → … →
@@ -239,11 +216,8 @@ pub struct KeyEstimate {
     /// `true` for a major key, `false` for minor. Meaningful iff
     /// `confidence > 0.0`.
     pub is_major: bool,
-    /// Algorithm confidence in `[0.0, 1.0]`. Computed as the gap
-    /// between the best and second-best template correlation,
-    /// normalised against the worst correlation so the scale stays
-    /// independent of the audio's overall energy. `0.0` = the top
-    /// two keys are indistinguishable; treat as "no key".
+    /// Algorithm confidence in `[0.0, 1.0]`: the share of belief this key
+    /// gets among the 24. `0.0` = no key found.
     pub confidence: f32,
 }
 
@@ -377,315 +351,215 @@ pub fn analyze_key(
 
     let frames = samples.len() / usize::from(channels);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let need_frames = (MIN_ANALYSIS_SECS * f64::from(sample_rate)).ceil() as usize + KEY_FRAME_SIZE;
+    let need_frames = (MIN_ANALYSIS_SECS * f64::from(sample_rate)).ceil() as usize;
     if frames < need_frames {
         return Ok(KeyEstimate::none());
     }
 
-    let downmixed_storage: Vec<f32>;
-    let mono: &[f32] = if channels == 1 {
-        samples
+    let mono: Vec<f32> = if channels == 1 {
+        samples.to_vec()
     } else {
-        downmixed_storage = samples
+        samples
             .chunks_exact(2)
             .map(|c| f32::midpoint(c[0], c[1]))
-            .collect();
-        &downmixed_storage
+            .collect()
     };
-
-    // First pass: stream the mono buffer through the chroma STFT
-    // once. For each frame, compute per-frame total tonal energy
-    // and the per-pitch-class chroma; record both. We can't combine
-    // "drop quiet frames" and "accumulate chroma" into a single pass
-    // because the energy threshold is the median across all frames,
-    // which we don't know until the pass finishes.
-    let bin_to_chroma = build_bin_chroma_table(sample_rate);
-    let mut stft = ChromaStft::new();
-
-    let mut frame_energies: Vec<f32> = Vec::new();
-    let mut frame_chromas: Vec<[f32; 12]> = Vec::new();
-    stft.process(mono, |mags| {
-        let mut chroma = [0.0_f32; 12];
-        let mut energy = 0.0_f32;
-        for (bin, &slot) in bin_to_chroma.iter().enumerate() {
-            let Some(BinChroma {
-                lower_pc,
-                upper_pc,
-                lower_weight,
-            }) = slot
-            else {
-                continue;
-            };
-            let m = mags[bin];
-            chroma[lower_pc as usize] += m * lower_weight;
-            chroma[upper_pc as usize] += m * (1.0 - lower_weight);
-            energy += m;
-        }
-        frame_energies.push(energy);
-        frame_chromas.push(chroma);
-    });
-
-    if frame_chromas.is_empty() {
+    let Some(thirds) = notes(&mono, f64::from(sample_rate)) else {
         return Ok(KeyEstimate::none());
+    };
+    Ok(best_key(&registers(&tuned(&thirds)).map(normalised)))
+}
+
+/// The song at about 11 kHz, and that rate.
+fn brought_down(mono: &[f32], sample_rate: f64) -> (Vec<f32>, f64) {
+    let every = (sample_rate / LOW_RATE).floor().max(1.0);
+    let step = every as usize;
+    let taps = 16 * step + 1;
+    let cut = 3_300.0 / sample_rate;
+    let middle = (taps / 2) as f64;
+    let filter: Vec<f32> = (0..taps)
+        .map(|i| {
+            let x = i as f64 - middle;
+            let sinc = if x == 0.0 {
+                2.0 * cut
+            } else {
+                (std::f64::consts::TAU * cut * x).sin() / (std::f64::consts::PI * x)
+            };
+            let hamming =
+                0.54 - 0.46 * (std::f64::consts::TAU * i as f64 / (taps - 1) as f64).cos();
+            (sinc * hamming) as f32
+        })
+        .collect();
+    let low = mono
+        .windows(taps)
+        .step_by(step)
+        .map(|w| w.iter().zip(&filter).map(|(a, b)| a * b).sum())
+        .collect();
+    (low, sample_rate / every)
+}
+
+/// How much of the song each note takes, to a third of a semitone. `None`
+/// where nothing stands out: silence.
+fn notes(mono: &[f32], sample_rate: f64) -> Option<[f32; THIRDS]> {
+    let (low, rate) = brought_down(mono, sample_rate);
+    let fft = RealFftPlanner::<f32>::new().plan_fft_forward(FRAME);
+    let window: Vec<f32> = (0..FRAME)
+        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FRAME as f32).cos())
+        .collect();
+    let mut wave = fft.make_input_vec();
+    let mut spectrum = fft.make_output_vec();
+    let bin_of = |hz: f32| (f64::from(hz) / rate * FRAME as f64) as usize;
+    let bins = bin_of(MIN_KEY_HZ).max(2)..bin_of(MAX_KEY_HZ).min(FRAME / 2 - 2);
+
+    let mut heard: Vec<(f32, [f32; THIRDS])> = Vec::new();
+    for frame in low.windows(FRAME).step_by(HOP) {
+        for ((w, x), y) in wave.iter_mut().zip(frame).zip(&window) {
+            *w = x * y;
+        }
+        if fft.process(&mut wave, &mut spectrum).is_err() {
+            return None;
+        }
+        let level: Vec<f32> = spectrum[..bins.end + 2].iter().map(|c| c.norm()).collect();
+        let energy = level[bins.clone()]
+            .iter()
+            .map(|x| x * x)
+            .sum::<f32>()
+            .sqrt();
+        heard.push((energy, notes_in(&level, bins.clone(), rate / FRAME as f64)));
     }
 
-    // Compute the energy gate as the median frame energy. Frames
-    // below the gate (silent intros, breakdowns, pauses) contribute
-    // nothing to the aggregate chroma. Median is robust against
-    // outlier-loud frames (a single hot kick on an otherwise quiet
-    // section) without the extra plumbing a percentile would need.
-    let median = median_f32(&frame_energies);
-
-    let mut total = [0.0_f32; 12];
-    let mut weight_sum = 0.0_f32;
-    for (chroma, &energy) in frame_chromas.iter().zip(frame_energies.iter()) {
-        if energy < median || energy <= 0.0 {
+    let mut energies: Vec<f32> = heard.iter().map(|(e, _)| *e).collect();
+    energies.sort_by(f32::total_cmp);
+    let gate = energies.get(energies.len() * 9 / 10)? * QUIET;
+    let mut all = [0.0_f32; THIRDS];
+    for (energy, found) in &heard {
+        let sum: f32 = found.iter().sum();
+        if *energy <= gate || sum <= 0.0 {
             continue;
         }
-        for k in 0..12 {
-            total[k] += chroma[k];
-        }
-        weight_sum += energy;
-    }
-
-    if weight_sum <= 0.0 {
-        return Ok(KeyEstimate::none());
-    }
-
-    // L1-normalise the aggregate chroma so the correlation against
-    // the templates is scale-invariant. Without this the
-    // correlation magnitude is dominated by overall track loudness
-    // and confidence numbers stop comparing across tracks.
-    let chroma_sum: f32 = total.iter().sum();
-    if chroma_sum <= 0.0 {
-        return Ok(KeyEstimate::none());
-    }
-    for v in &mut total {
-        *v /= chroma_sum;
-    }
-
-    // 24-template correlation. For each candidate (tonic, mode),
-    // rotate the appropriate Krumhansl-Kessler profile by the
-    // tonic pitch class and compute the Pearson correlation
-    // against the observed normalised chroma.
-    let mut best: (f32, u8, bool) = (f32::NEG_INFINITY, 0, true);
-    let mut second_best: f32 = f32::NEG_INFINITY;
-    let mut worst: f32 = f32::INFINITY;
-    for is_major in [true, false] {
-        let template = if is_major {
-            &MAJOR_PROFILE
-        } else {
-            &MINOR_PROFILE
-        };
-        for tonic in 0u8..12 {
-            let mut rotated = [0.0_f32; 12];
-            for k in 0..12 {
-                rotated[k] = template[(k + 12 - tonic as usize) % 12];
-            }
-            let r = pearson_12(&total, &rotated);
-            if r > best.0 {
-                second_best = best.0;
-                best = (r, tonic, is_major);
-            } else if r > second_best {
-                second_best = r;
-            }
-            if r < worst {
-                worst = r;
-            }
+        for (a, f) in all.iter_mut().zip(found) {
+            *a += f / sum;
         }
     }
+    all.iter().any(|x| *x > 0.0).then_some(all)
+}
 
-    // Confidence: gap between the top two correlations, normalised
-    // against the dynamic range observed across all 24 templates.
-    // Stays in `[0, 1]` independent of overall track energy. The
-    // 0.0 lower bound also catches the "two ties at the top"
-    // degenerate case.
-    let range = best.0 - worst;
-    let confidence = if range > 1e-6 {
-        ((best.0 - second_best) / range).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+/// The notes of one window.
+fn notes_in(level: &[f32], bins: std::ops::Range<usize>, bin_hz: f64) -> [f32; THIRDS] {
+    let mut up_to = Vec::with_capacity(level.len() + 1);
+    let mut sum = 0.0_f32;
+    up_to.push(sum);
+    for x in level {
+        sum += x;
+        up_to.push(sum);
+    }
+    let strongest = level[bins.clone()].iter().fold(0.0_f32, |m, x| m.max(*x));
+    let mut out = [0.0_f32; THIRDS];
+    for i in bins {
+        let (left, here, right) = (level[i - 1], level[i], level[i + 1]);
+        if here <= left || here < right || here < strongest * DIRT {
+            continue;
+        }
+        // Against the third of an octave on either side of it.
+        let from = (i as f64 / 1.26) as usize;
+        let to = ((i as f64 * 1.26) as usize + 2).min(level.len());
+        let around = (up_to[to] - up_to[from]) / (to - from) as f32;
+        let over = here / around.max(1e-9) - STANDS_OUT;
+        if over <= 0.0 {
+            continue;
+        }
+        let [l, c, r] = [left, here, right].map(|x| x.max(1e-12).ln());
+        let between = f64::from(0.5 * (l - r) / (l - 2.0 * c + r));
+        let hz = (i as f64 + between) * bin_hz;
+        let midi = 69.0 + 12.0 * (hz / f64::from(A4_HZ)).log2();
+        let at = (midi - LOWEST as f64 + 0.5) * 3.0 - 0.5;
+        if at < 0.0 || at >= (THIRDS - 1) as f64 {
+            continue;
+        }
+        let weight = over.ln_1p() * here.powf(0.25);
+        let (slot, part) = (at as usize, at.fract() as f32);
+        out[slot] += weight * (1.0 - part);
+        out[slot + 1] += weight * part;
+    }
+    out
+}
 
-    Ok(KeyEstimate {
-        tonic_pc: best.1,
-        is_major: best.2,
-        confidence,
+/// To semitones, at the tuning where most lands on a note.
+fn tuned(thirds: &[f32; THIRDS]) -> [f32; SEMITONES] {
+    let fits =
+        |offset: usize| -> f32 { thirds.iter().skip(offset).step_by(3).map(|x| x * x).sum() };
+    let offset = (0..3)
+        .max_by(|a, b| fits(*a).total_cmp(&fits(*b)))
+        .unwrap_or(1);
+    std::array::from_fn(|s| {
+        let at = s * 3 + offset;
+        let beside = |i: Option<usize>| i.and_then(|i| thirds.get(i)).copied().unwrap_or(0.0);
+        beside(Some(at)) + 0.5 * (beside(at.checked_sub(1)) + beside(Some(at + 1)))
     })
 }
 
-/// One bin's contribution to the chroma vector. Each FFT bin
-/// contributes to two adjacent pitch classes, weighted by its
-/// fractional chromaticity: a bin sitting exactly on PC `n` puts
-/// all of its magnitude on PC `n`; a bin halfway between PC `n`
-/// and PC `n+1` splits 50/50. This avoids the "bin lands in the
-/// gap between two semitones" failure mode that a round-to-nearest
-/// rule has at moderate FFT resolution.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct BinChroma {
-    lower_pc: u8,
-    upper_pc: u8,
-    /// Weight on `lower_pc`. The upper PC gets `1.0 - lower_weight`.
-    /// Always in `[0.0, 1.0]`.
-    lower_weight: f32,
-}
-
-/// Build the per-bin chroma-distribution table for `sample_rate`.
-/// Bins outside `[MIN_KEY_HZ, MAX_KEY_HZ]` (sub-bass, supra-cymbal)
-/// map to `None`; bins inside carry a `Some(BinChroma)` describing
-/// which two pitch classes share their magnitude and in what ratio.
-/// Hoisted out of the per-frame loop because the mapping is
-/// constant for the entire analysis pass.
-fn build_bin_chroma_table(sample_rate: u32) -> Vec<Option<BinChroma>> {
-    let half_spectrum = KEY_FRAME_SIZE / 2 + 1;
-    let mut table = Vec::with_capacity(half_spectrum);
-    #[allow(clippy::cast_precision_loss)]
-    let bin_hz = sample_rate as f32 / KEY_FRAME_SIZE as f32;
-    for b in 0..half_spectrum {
-        #[allow(clippy::cast_precision_loss)]
-        let freq = b as f32 * bin_hz;
-        if !(MIN_KEY_HZ..=MAX_KEY_HZ).contains(&freq) {
-            table.push(None);
-            continue;
-        }
-        // Chromaticity in `[0, 12)`: octave-invariant pitch-class
-        // coordinate. `C` family (any C_n) maps to 0; A → 9; B → 11.
-        // Decompose into integer + fractional parts: integer = nearest
-        // lower PC, fractional = how far past the lower PC the bin
-        // sits. The fractional part is the weight on the *upper* PC.
-        let chroma_idx = (12.0 * (freq / C_REF_HZ).log2()).rem_euclid(12.0);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let lower_pc = chroma_idx.floor() as u8;
-        let frac_upper = chroma_idx - f32::from(lower_pc);
-        let upper_pc = (lower_pc + 1) % 12;
-        table.push(Some(BinChroma {
-            lower_pc,
-            upper_pc,
-            lower_weight: 1.0 - frac_upper,
-        }));
+/// The twelve notes, in each register.
+fn registers(semitones: &[f32; SEMITONES]) -> Table {
+    let mut out = [[0.0_f32; 12]; REGISTERS];
+    for (s, x) in semitones.iter().enumerate() {
+        out[s / REGISTER][(s + LOWEST) % 12] += x;
     }
-    table
+    out
 }
 
-/// Dedicated chroma STFT pipeline. Same shape as
-/// [`crate::SpectralFrameStream`] but with a 4096-point window and
-/// 1024-sample hop (see module-level docs for the resolution
-/// rationale).
-struct ChromaStft {
-    r2c: Arc<dyn RealToComplex<f32>>,
-    fft_in: Vec<f32>,
-    fft_out: Vec<Complex<f32>>,
-    fft_scratch: Vec<Complex<f32>>,
-    window: Vec<f32>,
-    input_buffer: Vec<f32>,
-    input_read_pos: usize,
-    /// Per-bin power spectrum `|X[b]|²` for the current frame.
-    /// Power (squared magnitude) rather than `ln(1 + λ · |X|)`:
-    /// see module-level comment for why log-compression is wrong
-    /// for chroma.
-    power_mags: Vec<f32>,
+/// Around zero and of length one, so that a loud register counts no more
+/// than a quiet one.
+fn normalised(notes: [f32; 12]) -> [f32; 12] {
+    let mean = notes.iter().sum::<f32>() / 12.0;
+    let length = notes
+        .iter()
+        .map(|x| (x - mean).powi(2))
+        .sum::<f32>()
+        .sqrt()
+        .max(1e-9);
+    notes.map(|x| (x - mean) / length)
 }
 
-impl ChromaStft {
-    fn new() -> Self {
-        let mut planner = RealFftPlanner::<f32>::new();
-        let r2c = planner.plan_fft_forward(KEY_FRAME_SIZE);
-        let fft_in = r2c.make_input_vec();
-        let fft_out = r2c.make_output_vec();
-        let fft_scratch = r2c.make_scratch_vec();
-
-        #[allow(clippy::cast_precision_loss)]
-        let nf = KEY_FRAME_SIZE as f32;
-        let window: Vec<f32> = (0..KEY_FRAME_SIZE)
-            .map(|i| {
-                #[allow(clippy::cast_precision_loss)]
-                let phase = std::f32::consts::TAU * (i as f32) / nf;
-                0.5 * (1.0 - phase.cos())
+/// The key the notes speak for, and how clearly.
+fn best_key(registers: &Table) -> KeyEstimate {
+    let score = |table: &Table, tonic: usize| -> f32 {
+        table
+            .iter()
+            .zip(registers)
+            .map(|(weights, notes)| {
+                weights
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| w * notes[(i + tonic) % 12])
+                    .sum::<f32>()
             })
-            .collect();
-
-        Self {
-            r2c,
-            fft_in,
-            fft_out,
-            fft_scratch,
-            window,
-            input_buffer: Vec::with_capacity(KEY_FRAME_SIZE * 4),
-            input_read_pos: 0,
-            power_mags: vec![0.0; KEY_FRAME_SIZE / 2 + 1],
+            .sum()
+    };
+    let heard = registers
+        .iter()
+        .filter(|notes| notes.iter().any(|n| *n != 0.0))
+        .fold(0.0, |n, _| n + 1.0);
+    let mut best = (f32::NEG_INFINITY, 0, true);
+    let mut scores = [0.0_f32; 24];
+    for tonic in 0..12_u8 {
+        for is_major in [true, false] {
+            let s = if is_major {
+                score(&MAJOR, usize::from(tonic))
+            } else {
+                score(&MINOR, usize::from(tonic)) + MINOR_LEAD * heard
+            };
+            scores[usize::from(tonic) + if is_major { 0 } else { 12 }] = s;
+            if s > best.0 {
+                best = (s, tonic, is_major);
+            }
         }
     }
-
-    fn process<F>(&mut self, block: &[f32], mut on_frame: F)
-    where
-        F: FnMut(&[f32]),
-    {
-        self.input_buffer.extend_from_slice(block);
-        while self.input_buffer.len() - self.input_read_pos >= KEY_FRAME_SIZE {
-            let start = self.input_read_pos;
-            for i in 0..KEY_FRAME_SIZE {
-                self.fft_in[i] = self.input_buffer[start + i] * self.window[i];
-            }
-            self.r2c
-                .process_with_scratch(&mut self.fft_in, &mut self.fft_out, &mut self.fft_scratch)
-                .expect("FFT can't fail on correctly-sized buffers");
-            for (b, slot) in self.power_mags.iter_mut().enumerate() {
-                *slot = self.fft_out[b].norm_sqr();
-            }
-            on_frame(&self.power_mags);
-            self.input_read_pos += KEY_HOP_SIZE;
-        }
-        // Compact the unread tail back to the front to keep the
-        // buffer bounded across calls. Cheap — at most KEY_FRAME_SIZE
-        // - 1 samples move.
-        if self.input_read_pos > 0 {
-            let remaining = self.input_buffer.len() - self.input_read_pos;
-            if remaining > 0 {
-                self.input_buffer.copy_within(self.input_read_pos.., 0);
-            }
-            self.input_buffer.truncate(remaining);
-            self.input_read_pos = 0;
-        }
+    let all: f32 = scores.iter().map(|s| (s - best.0).exp()).sum();
+    KeyEstimate {
+        tonic_pc: best.1,
+        is_major: best.2,
+        confidence: 1.0 / all,
     }
-}
-
-/// Pearson correlation between two length-12 vectors.
-fn pearson_12(a: &[f32; 12], b: &[f32; 12]) -> f32 {
-    let mean_a: f32 = a.iter().sum::<f32>() / 12.0;
-    let mean_b: f32 = b.iter().sum::<f32>() / 12.0;
-    let mut num = 0.0_f32;
-    let mut den_a = 0.0_f32;
-    let mut den_b = 0.0_f32;
-    for k in 0..12 {
-        let da = a[k] - mean_a;
-        let db = b[k] - mean_b;
-        num += da * db;
-        den_a += da * da;
-        den_b += db * db;
-    }
-    let den = (den_a * den_b).sqrt();
-    if den <= 1e-12 {
-        0.0
-    } else {
-        num / den
-    }
-}
-
-/// Median of a `f32` slice. `NaN`-free input assumed (the chroma
-/// pipeline can't produce `NaN`s; squared magnitudes of finite
-/// floats stay finite). Clones the input because `select_nth`
-/// requires `&mut`; the buffer is small (~frame-count) so the
-/// clone is cheap.
-fn median_f32(xs: &[f32]) -> f32 {
-    if xs.is_empty() {
-        return 0.0;
-    }
-    let mut v = xs.to_vec();
-    let mid = v.len() / 2;
-    v.select_nth_unstable_by(mid, |a, b| {
-        a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-    });
-    v[mid]
 }
 
 #[cfg(test)]
@@ -882,6 +756,69 @@ mod tests {
         );
     }
 
+    /// Uneven enough to be nobody's idea of a tone.
+    fn noise(len: usize) -> Vec<f32> {
+        let mut x = 0x2545_F491_u32;
+        std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (f64::from(x) / f64::from(u32::MAX) - 0.5) as f32
+        })
+        .take(len)
+        .collect()
+    }
+
+    #[test]
+    fn noise_is_not_called_with_confidence() {
+        let est = analyze_key(&noise(44_100 * 60), 44_100, 1).unwrap();
+        assert!(
+            est.confidence < 0.4,
+            "called {} at {}",
+            est.camelot(),
+            est.confidence
+        );
+    }
+
+    /// The detector before this one took a bassline for the key: 24 of 36
+    /// such songs wrong.
+    #[test]
+    fn a_loud_bassline_and_a_kick_do_not_hide_the_key() {
+        let sr = 44_100;
+        let hits = noise(sr as usize / 20);
+        let (mut tonics, mut right) = (0, 0);
+        for semitone in 0..12_u8 {
+            let root = 130.81 * 2.0_f32.powf(f32::from(semitone) / 12.0);
+            let mut song = major_i_iv_v_i(root * 2.0, 16.0, sr);
+            let quarter = song.len() / 4;
+            for (i, up) in [0.0_f32, 5.0, 7.0, 0.0].into_iter().enumerate() {
+                let bass = sine(root / 2.0 * 2.0_f32.powf(up / 12.0), 4.0, sr);
+                for (s, b) in song[i * quarter..].iter_mut().zip(&bass) {
+                    *s = 0.3 * *s + 1.5 * b;
+                }
+            }
+            for beat in song.chunks_mut(sr as usize / 2) {
+                for (t, (s, n)) in beat.iter_mut().zip(&hits).enumerate() {
+                    *s += (TAU * 55.0 * t as f32 / sr as f32).sin() + 0.5 * n;
+                }
+            }
+            let est = analyze_key(&song, sr, 1).unwrap();
+            tonics += u8::from(est.tonic_pc == semitone);
+            right += u8::from(est.tonic_pc == semitone && est.is_major);
+        }
+        assert!(tonics == 12, "the tonic of {tonics} in 12");
+        // The kick is an A whatever the song is in, and turns some to minor.
+        assert!(right >= 10, "{right} of 12");
+    }
+
+    #[test]
+    fn the_rate_of_the_file_does_not_change_the_key() {
+        for sr in [22_050, 32_000, 44_100, 96_000, 192_000] {
+            let est = analyze_key(&major_i_iv_v_i(261.63, 12.0, sr), sr, 1).unwrap();
+            assert_eq!(est.camelot(), "8B", "at {sr} Hz");
+        }
+    }
+
     #[test]
     fn stereo_input_is_downmixed() {
         // Stereo of the C major progression must produce the same
@@ -894,64 +831,6 @@ mod tests {
         let est_stereo = analyze_key(&stereo, sr, 2).unwrap();
         assert_eq!(est_mono.tonic_pc, est_stereo.tonic_pc);
         assert_eq!(est_mono.is_major, est_stereo.is_major);
-    }
-
-    #[test]
-    fn chroma_table_covers_tonal_band_only() {
-        let table = build_bin_chroma_table(48_000);
-        assert!(table[0].is_none(), "DC bin must be below MIN_KEY_HZ");
-        assert!(
-            table.last().unwrap().is_none(),
-            "Nyquist bin must be above MAX_KEY_HZ"
-        );
-        assert!(
-            table.iter().any(Option::is_some),
-            "tonal band must produce hits"
-        );
-    }
-
-    #[test]
-    fn chroma_table_places_a440_on_pc_9() {
-        // Regression test for the sign-of-shift error that broke the
-        // first M11c.2 draft. A4 must contribute most of its weight
-        // to PC 9 (A). At 4096-point FFT / 44.1 kHz, A4 lands on
-        // bin ~41 (≈440 Hz exactly because 4096 * 110.25 / 44100 ≈
-        // 41), and the chromaticity formula resolves it to pure
-        // PC 9 with `lower_weight ≈ 1.0`.
-        let table = build_bin_chroma_table(44_100);
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let bin_440 = (440.0_f32 / (44_100.0_f32 / KEY_FRAME_SIZE as f32)).round() as usize;
-        let bc = table[bin_440].expect("A4 must be inside tonal band");
-        let pc_with_more_weight = if bc.lower_weight >= 0.5 {
-            bc.lower_pc
-        } else {
-            bc.upper_pc
-        };
-        assert_eq!(
-            pc_with_more_weight, 9,
-            "bin closest to A4 must put majority weight on PC 9 (A); got BinChroma {bc:?}"
-        );
-
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let bin_c4 = (261.63_f32 / (44_100.0_f32 / KEY_FRAME_SIZE as f32)).round() as usize;
-        let bc = table[bin_c4].expect("C4 must be inside tonal band");
-        let pc_with_more_weight = if bc.lower_weight >= 0.5 {
-            bc.lower_pc
-        } else {
-            bc.upper_pc
-        };
-        assert_eq!(
-            pc_with_more_weight, 0,
-            "bin closest to C4 must put majority weight on PC 0 (C); got BinChroma {bc:?}"
-        );
     }
 
     #[test]

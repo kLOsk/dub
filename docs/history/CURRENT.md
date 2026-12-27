@@ -5,7 +5,7 @@
 > that grows stops being read, and an unread status page is how
 > `docs/html/` drifted ten milestones before anyone noticed.
 >
-> Last updated: 2026-12-26 (alpha.5 + main). Everything shipped up to alpha.2, and
+> Last updated: 2026-12-27 (alpha.5 + main). Everything shipped up to alpha.2, and
 > the rig rounds before it, moved to `SHIPPED.md` on 2026-11-15.
 
 ## Where the branch is
@@ -982,6 +982,85 @@ gate is local-only because GitHub CI has no macOS app job.
   band's first beat. `kind` leaves room for time-stretched tracks, which
   will get their own colour.
 
+**The faults of the 2026-12-23 review, second half (2026-12-26, FFI 108,
+schema 14; none of it on the rig yet).** Keys (PRD §8.3.2: 17 → 57 % Traktor's
+key; about 900 old ones renewed while nothing plays); mono files 3 dB too
+loud; MP3s with no length cut short; a tapped 1 overwritten by a running
+analysis; loops missing from the rekordbox export; the screen going to sleep;
+a jump of the needle leaves the music where it is (PRD §5.4.3); a limiter on
+each deck's way out; Echo Out's laps and a loop let go in its join without a
+click; a hum on THRU is no record; an interface left at a big buffer is asked
+for 512 frames. **Left of that list:** file names in another Unicode form,
+the pitch readout at 96 / 192 kHz, the window waiting while audio stops, beat
+lines waiting for the whole file, m4a cues from Traktor (needs such a file),
+both channels inverted (needs such an interface).
+
+**The pitch shown is the true speed (Daniel, 2026-12-27; PRD §5.4.5, not on
+the rig yet).** The zero anchor is gone (`anchor.rs` deleted): a deck that
+turns fast with its fader at 0 says so. Checked on half of the first set, both
+decks, 592 steady stretches of four turns: the number shown against how far
+the position code went is off by 0.008 % (A) and 0.003 % (B), the same at
+every pitch. At 0 deck A really runs +0.075 %, deck B +0.009 %.
+
+**How much filtering is left between needle and ear / screen (Daniel's
+question, 2026-12-27; measured by switching each stage off on the first
+set).** Sound, LOCK off: there was none. The deck went the distance the
+position code went in each buffer, so the needle's own noise was in the speed:
+a 1 kHz tone carried 0.10 % of flutter over 8 Hz on both decks (0.000 with
+LOCK on). Since then, on Daniel's yes, `dub-engine/src/follow.rs` eases the
+playhead onto the code: 0.02 %, never more than 0.25 ms from the record,
+scratching included (PRD §5.4.3; not on the rig yet, to be judged by ear on
+long held notes). Two dust pops in ten seconds of `steady-nominal` still make
+the deck lurch for 5 ms; on the first set it is three in ten minutes, so they
+are left. Reading the place inside a
+carrier cycle off the phase instead of a counter: 0.10 -> 0.09 %, not worth it.
+The numbers: `RateSmoother`'s 67 ms pole and the median of five are both
+earning their keep. Pole off = 20–70 ms sooner, 6 -> 10 (B) and 37 -> 49 (A)
+changes of the BPM's tenth a minute; median off = 21 ms sooner, 8 -> 13 wild
+readings in 27 min. Without a position code (Traktor MK2, Phase uncounted)
+the deck plays a whole buffer at its last chunk's speed; summing the chunks
+without the pole halved the error under the hand (1.2 -> 0.5 ms, only ten
+stretches): worth doing before MK2 is called good.
+
+**Before v1.0, by Daniel's decision (2026-12-26):** updates (M23) and crash
+reports (M25), PRD §12. **Crash reports are built and reach Sentry (2026-12-27,
+`apple/Dub/Crash/`)**: organisation `dub-w0`, project `dub`, kept in the EU, the
+address in `DubCrashReportsTo` in `apple/project.yml`. Tried with a Dub crashed
+on purpose, from the crash to the page at Sentry: the functions arrive readable
+and need no symbol upload. Sentry reads a town from the connection even with "do
+not store IP addresses" on; a scrubbing rule on `$user.geo` in the project's
+settings drops it, so a new project needs that rule too. A Debug build sends
+only where `DUB_CRASH_REPORTS_TO` says. Sentry's own kit is deliberately not in
+Dub: it sends by itself. Daniel applied for the open-source plan on 2026-12-27.
+
+**Updates are built (2026-12-27, `apple/Dub/Updates/`), and need the
+certificate.** Dub asks GitHub for the newest release 20 s after it starts and
+once a day after that, never while there is music; a line in the status strip
+leads to a page with the notes, **Download** and **Install and restart**. The new
+app is unpacked beside the old one, has to carry the same team's Developer ID as
+the running Dub (`AppSeal`) and the version GitHub named, then the two change
+places in one rename and the old one goes to the Trash. A Dub without our
+signature only leads to the download page, so **the first signed release still has
+to be fetched by hand, and the Developer ID certificate is still to come** (the
+plan said otherwise until 2026-12-27). A Debug build asks by itself only at the address in
+`DUB_UPDATES_FROM`, and there takes an app signed by nobody: that is how the whole
+way was tried without a release (click to new Dub 1.2 s, the old one in the
+Trash). The trial found what no test had: the new Dub was in place and the old
+one stayed, because AppKit drops a quit without a word while a page is open over
+the window (`QuitGuard.letGo`).
+
+**DUB FX: one switch per box (2026-12-27, Daniel).** Bass Bin and Thunder Tank
+went on at a press on their lamp, Seasick and Round Trip at a switch or the
+lamp. All four have a switch with the lamp over it now, and a lamp only shows.
+The pictures of the table in the README and the manual are older than this.
+
+**A first start hung for 22 s (found and fixed 2026-12-27).** The samples Dub
+comes with were laid in beside the first read of the DJ's other libraries,
+and the crate list was then read on the main thread, which waited for the
+whole import: one connection, one lock (`DubLibrary.inner`). Now 0.26 s at
+most. Still open: whatever a DJ changes in the library during a first import
+(a new crate, a track added to one) waits for it on the main thread.
+
 ## Waiting on the rig
 
 **Confirmed by Daniel on the rig, 2026-11-15:** the SL3 plug-in freeze is
@@ -1748,7 +1827,7 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
    under `MidiTests`. Keys and MIDI now go through one door,
    `ActionDispatch.swift`. Tested against a controller made of software: joins,
    plays, lights up, leaves. Still to find out on a real one: whether its lights
-   answer, and whether a knob's catch-up feels right.
+   answer.
    *Daniel's are a Traktor Kontrol X1 (which model is open) and an F1.* From NI's
    Controller Editor 2.8.2 manual, on this Mac: both speak MIDI only after
    SHIFT+HOTCUE (X1), SHIFT+both load (MK2) or SHIFT+BROWSE (F1), through NI's
@@ -1787,9 +1866,69 @@ each other (`siren_bank_shots_are_level_matched`, target moved with it).
    agree): tempo of the master deck, the last 59 s counted down, the knob in
    hand for 1.2 s. Digits and both maps are right (Daniel).
 
-*After the next release: the DDJ-FLX2* (decided by Daniel 2026-12-26, PRD §5.6).
-Its messages are read off Daniel's own and written down, with what is still open:
-`docs/investigations/DDJ-FLX2.md`.
+5. **The DDJ-FLX2 in place of turntables and mixer, and an evening that plays
+   itself. Built 2026-12-26, played for a few minutes by Daniel** (FFI 103). It was to
+   come after the release; Daniel turned that round the same day, because a
+   controller's messages can be made up, and most of what they were asked to test
+   by hand can then test itself. PRD §5.6 has what it does,
+   `docs/investigations/DDJ-FLX2.md` what the unit says.
+   `dub-engine`: `jog.rs` (steps into speed), `platter.rs` (a turntable that
+   writes Serato's signal), `desk.rs` (the mixer), `stand_in.rs` (all of it on the
+   audio thread). `dub-controller/src/flx2.rs` reads the unit,
+   `dub-ffi/src/controller.rs` is the session, `apple/Dub/Midi/Flx2.swift` the
+   buttons that are Dub's. *Found by it on the first run, and fixed:* a deck
+   switched to INT beside a record that stands still played at speed 0; it now
+   starts at 1 unless the platter was turning at a playing speed. Open: how it
+   feels, whether the two level knobs work in the box itself, and the latency.
+
+6. **The built-in samples: out, and fifteen new ones in (2026-12-27).** Daniel on
+   the first 27: "pretty much all trash especially the ahh and scratch". They
+   were made and never heard. The new ones went to their ears first: ten
+   one-shots off Dub's own siren, snares and laser ("all great i think") and
+   five words in their own voice (Ahh, Fresh, Scratch, Ah Yeah, Bass; the
+   closest version of each), shaped like the classic ones as far as measuring
+   goes (`tools/samples`). Their question "can you check for crackles" found
+   some in Bass and Ah Yeah (cycles that did not fit the one before) and a
+   gritty "sh" in Fresh and Scratch; fixed before they went in, and
+   `tools/samples/src/bin/clicks.rs` checks every render now.
+7. **Samples cut in Prep. Built 2026-12-26 (FFI 105) on Daniel's ask, not
+   played with yet** (PRD §7.1). Open for their hands: is the piece it begins with
+   the one they meant, is a beat's pull on an edge right at 6 points, and is
+   it easy enough to find a spot by ear, or does it want to snap to the start
+   of a sound as well as to the beat.
+8. **The sidebar answers a click, and knobs jump. Built 2026-12-26, not tried
+   by Daniel yet.** "Opening a library like dub crates is unbelievably slow":
+   a fold was saved and not drawn, `@AppStorage`'s doing. Every kept setting
+   is `@Stored` now and the tree is lazy: on Daniel's library, clicks that took
+   over a second or showed nothing take 0.04 to 0.1 s. A mapped knob or fader
+   takes over with its first move, no catching up (Daniel, from Native
+   Instruments; PRD §5.6).
+9. **What Daniel missed after first playing on the FLX2. Built 2026-12-26 (FFI
+   106), not tried by them yet.** Jump to start is mappable (`toStart`); with the
+   FLX2 a deck shows ▶ (its PLAY) instead of INT · TC · THRU and no SIGNAL tabs
+   (`ControllerDeckSwitch`); the Debug menus are down to two (`DebugRig`,
+   `DebugSection`), and the FLX2 can be heard on the Mac's speakers
+   (`render_the_room`: one pair gets the room, the headphones are dropped). *Found
+   in their session and fixed:* the FLX2's decks were calibrated like a needle, so
+   the first 3 s after PLAY read 0.00 %. BPM and pitch are read off the fader,
+   not out of the signal (`the_tempo_is_where_the_fader_is`; they lagged a second). *The stalls in that log* (0.2 to 0.5 s)
+   were Preferences opening, closing and changing tabs, the first plugging in and
+   going full screen; none while mixing or loading. They hold up clicks and digits,
+   not the strips or the sound, which have threads of their own. MAP rebuilt every
+   control it covers and takes 0.14 to 0.27 s now, from 0.3 to 0.75 s. Preferences
+   is left: 0.2 s of its 0.35 s is macOS sliding the sheet (`NSWindowResizeTime`
+   does not change that on macOS 14).
+
+10. **After the first scratches on the FLX2. Built 2026-12-26 (FFI 107), not
+   tried by Daniel yet.** The crackle was every deck's and not the FLX2's: a
+   block ended up to 70 frames from where the next began (LESSONS). On the
+   recordings of real records the noise went from −50 to −93 dB under a steady
+   one and from −45 to −74 under a scratch (`tests/vinyl_sound.rs`,
+   `the_wheel_does_not_crackle`); searching has a longer fade. A tap on a
+   following grid stays (PRD-BEATS ▸ *Setting the 1 on it*). HOLD is off the
+   decks' echo, DUB FX is on deck B only, FX2 on the X1 is key lock and PAD FX 8
+   on the FLX2 echo out. KEY LOCK is the key over the strip and STEADY a wave
+   beside the BPM (Daniel agreed to the drawing); Preferences ▸ Decks shows both.
 
 Also waiting: new README, manual and website pictures (they still show the old
 deck layout and siren box).

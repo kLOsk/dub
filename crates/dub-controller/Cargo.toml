@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 repository.workspace = true
-description = "HID/MIDI controller abstractions. Placeholder in v1; lands in v1.x/v2."
+description = "What a DJ controller says, as the moves of a rig: the DDJ-FLX2 in the place of two turntables and a mixer (PRD §5.6)."
 
 [dependencies]
+dub-engine = { workspace = true }

@@ -99,7 +99,8 @@ pub struct LiveStreamConfig {
     /// is a new record.
     pub needle_up_secs: f32,
     /// RMS below which the input is silence — a lifted needle, not a
-    /// quiet passage (−50 dBFS).
+    /// quiet passage (−50 dBFS). A rig that hums is louder than that with
+    /// the needle up; there it is [`UNDER_THE_RECORD`] that tells.
     pub silence_rms: f32,
     /// Seconds after a record's first sound the tracker does not hear:
     /// the needle landing. From silence to a full mix is one onset many
@@ -275,6 +276,8 @@ impl BpmStream {
                 settle_frames,
                 settling: 0,
                 silence_ms: l.silence_rms * l.silence_rms,
+                record_ms: 0.0,
+                record_frames: LOUDNESS_SECS * cfg.sample_rate as f32,
                 quiet: 0,
                 needle_up: false,
                 channels: usize::from(cfg.channels.max(1)),
@@ -362,12 +365,22 @@ impl Drop for BpmStream {
     }
 }
 
+/// This far under the record that was on (−30 dB) is the needle up, whatever
+/// hums on the way in. A break that quiet for as long only costs the tracker
+/// a new start.
+const UNDER_THE_RECORD: f32 = 1e-3;
+/// Over how long a record's loudness is taken.
+const LOUDNESS_SECS: f32 = 3.0;
+
 /// The live-input watch: how long the input has been silent, and
 /// whether that has counted as the needle coming up.
 struct LiveState {
     needle_up_samples: usize,
     /// Mean square below which a block is silence.
     silence_ms: f32,
+    /// Mean square of the record that is on, over [`LOUDNESS_SECS`].
+    record_ms: f32,
+    record_frames: f32,
     /// Consecutive silent samples.
     quiet: usize,
     needle_up: bool,
@@ -416,10 +429,13 @@ fn analysis_loop(
                 // the swap's silence is not part of either record.
                 #[allow(clippy::cast_precision_loss)]
                 let mean_sq = audio.iter().map(|x| x * x).sum::<f32>() / n as f32;
-                if mean_sq < live.silence_ms {
+                if mean_sq < live.silence_ms.max(live.record_ms * UNDER_THE_RECORD) {
                     live.quiet = live.quiet.saturating_add(n / live.channels);
                 } else {
                     live.quiet = 0;
+                    #[allow(clippy::cast_precision_loss)]
+                    let share = (frames as f32 / live.record_frames).min(1.0);
+                    live.record_ms += (mean_sq - live.record_ms) * share;
                     if live.needle_up {
                         live.needle_up = false;
                         shared.needle_up.store(false, Ordering::Relaxed);
@@ -701,6 +717,43 @@ mod tests {
             }),
             "the second record did not lock as a new one: {:?}",
             stream.snapshot()
+        );
+    }
+
+    /// A rig that hums at −45 dBFS with the needle up: louder than silence,
+    /// and the last record's tempo stood there for good.
+    #[test]
+    fn a_hum_with_the_needle_up_is_no_record() {
+        let sr = 48_000u32;
+        let (mut tx, rx) = ring_for_samples(200_000);
+        let stream =
+            BpmStream::spawn_live(rx, cfg_mono(sr), LiveStreamConfig::default()).expect("spawn");
+        let hum = |peak: f32, secs: f32| -> Vec<f32> {
+            (0..(secs * sr as f32) as usize)
+                .map(|i| peak * (std::f32::consts::TAU * 50.0 * i as f32 / sr as f32).sin())
+                .collect()
+        };
+        let record: Vec<f32> = synthetic::click_track(128.0, 12.0, sr)
+            .iter()
+            .zip(hum(0.3, 12.0))
+            .map(|(click, bass)| 0.5 * click + bass)
+            .collect();
+        push_all(&mut tx, &record);
+        assert!(wait_until(Duration::from_secs(10), || {
+            stream.snapshot().consumed_frames >= record.len() as u64
+        }));
+        assert!(!stream.snapshot().needle_up);
+        push_all(&mut tx, &hum(0.008, 2.0));
+        assert!(
+            wait_until(Duration::from_secs(5), || stream.snapshot().needle_up),
+            "a hum was taken for the record: {:?}",
+            stream.snapshot()
+        );
+        push_all(&mut tx, &hum(0.008, 5.0));
+        push_all(&mut tx, &record[..96_000]);
+        assert!(
+            wait_until(Duration::from_secs(5), || !stream.snapshot().needle_up),
+            "the next record was not heard"
         );
     }
 

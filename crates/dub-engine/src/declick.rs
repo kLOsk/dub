@@ -49,6 +49,10 @@ use std::sync::Arc;
 /// enough that transport actions still feel instantaneous.
 pub const DEFAULT_DECLICK_MS: f32 = 2.0;
 
+/// The ramp of a search, which jumps sixteen times a second: at the
+/// transport's 2 ms the joins are ticks one after the other.
+pub const SEARCH_DECLICK_MS: f32 = 12.0;
+
 /// Minimum ramp length in samples. Even at extremely low sample rates
 /// the ramp must be at least this many frames — fewer than ~16 samples
 /// is too short to absorb a click meaningfully.

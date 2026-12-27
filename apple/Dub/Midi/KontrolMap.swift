@@ -11,7 +11,8 @@
 import Foundation
 
 enum KontrolMap {
-    /// Every control that has something to do, on both of them.
+    /// Every control that has something to do, on both of them and on the
+    /// controller that stands in for the rig (`Flx2`).
     static let given: [MidiControl: MidiTarget] = {
         var map: [MidiControl: MidiTarget] = [:]
         for (layout, plays) in [(KontrolLayout.x1, x1), (.f1, f1)] {
@@ -19,7 +20,7 @@ enum KontrolMap {
                 if let (control, style) = layout.find(name) { map[control] = MidiTarget(action: action, style: style) }
             }
         }
-        return map
+        return map.merging(Flx2.given) { own, _ in own }
     }()
 
     static let x1: [String: DubAction] = {
@@ -40,7 +41,7 @@ enum KontrolMap {
             map["\(half) LOOP TURN"] = .loopScale(side, double: true)
             map["\(half) LOOP"] = .loopToggle(side)
             map["\(half) FX1"] = .echoOut(side)
-            map["\(half) FX2"] = .echoHold(side)
+            map["\(half) FX2"] = .keyLock(side)
             // Two rows of two each, in the order the deck has them.
             for (i, name) in ["IN", "OUT", "BEAT◂", "BEAT▸"].enumerated() { map["\(half) \(name)"] = .deckCue(side, i) }
             for (i, name) in ["CUE", "CUP", "PLAY", "SYNC"].enumerated() {

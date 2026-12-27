@@ -20,7 +20,7 @@ use std::time::Instant;
 use dub_io::Track;
 use dub_stretch::TimeStretcher;
 
-use crate::declick::DeclickEnvelope;
+use crate::declick::{DeclickEnvelope, SEARCH_DECLICK_MS};
 use crate::realtime::RealtimeContext;
 
 /// State shared between an audio-thread [`Deck`] and the main-thread
@@ -1130,6 +1130,8 @@ enum DeclickState {
         /// in a sample (a reverse loop engaged on a pitched, key-locked
         /// deck stepped 50–90× a normal sample, 2026-11-22).
         prev_stretched: bool,
+        /// Between two jumps of a search, on the longer envelope.
+        search: bool,
         /// Counts down from `envelope.len()` to 0.
         samples_remaining: u32,
     },
@@ -1174,6 +1176,8 @@ pub struct Deck {
     /// Crossfade table used to absorb transport-induced discontinuities.
     /// Shared (read-only) across decks of the same engine.
     declick_envelope: Arc<DeclickEnvelope>,
+    /// The longer one between the jumps of a search.
+    search_envelope: Arc<DeclickEnvelope>,
 
     /// Current de-click ramp state.
     declick: DeclickState,
@@ -1203,6 +1207,10 @@ pub struct Deck {
     /// advance (`pending_advance`) is never set at the same time, and
     /// the render guards against the two colliding.
     loop_region: Option<(f64, f64)>,
+
+    /// The join of a loop that was let go in the middle of it, for as long
+    /// as it takes to fade out of it.
+    leaving: Option<LoopSeam>,
 
     /// M14 key lock (master tempo): when `true`, render engages the
     /// selected [`Self::stretch_backend`] to hold pitch while tempo
@@ -1266,6 +1274,11 @@ pub struct Deck {
     /// Equal-power envelope ([`KL_XFADE_MS`]) for the bypass↔engaged crossfade.
     lock_xfade: Arc<DeclickEnvelope>,
 }
+
+/// The fastest a block is played to end where the record is, in track frames
+/// a frame. No hand turns one this fast: further off is a jump, and the next
+/// block begins there.
+const MOST_RAW_INCREMENT: f64 = 24.0;
 
 /// Equal-shape seam crossfade applied at the loop wrap so the
 /// waveform discontinuity between `out` and `in` is inaudible. A few
@@ -1451,10 +1464,12 @@ impl Deck {
             playing: false,
             shared,
             declick_envelope,
+            search_envelope: DeclickEnvelope::new(engine_sr, SEARCH_DECLICK_MS),
             declick: DeclickState::Idle,
             pending_disposal: [const { None }; PENDING_DISPOSAL_SLOTS],
             pending_advance: None,
             loop_region: None,
+            leaving: None,
             key_lock_enabled: false,
             steadying: None,
             stretch_backend: dub_stretch::StretchBackend::DubOwn,
@@ -1568,6 +1583,7 @@ impl Deck {
         self.kl_rundown = 0.0;
         // A new track invalidates any loop set against the old one.
         self.loop_region = None;
+        self.leaving = None;
         self.shared.store_loop(false, 0.0, 0.0);
         self.shared.store_position(0.0);
         // Publish (secs=0, rate=0) so a snapshot reader landing
@@ -1598,6 +1614,7 @@ impl Deck {
         self.position = 0.0;
         self.kl_rundown = 0.0;
         self.loop_region = None;
+        self.leaving = None;
         self.shared.store_loop(false, 0.0, 0.0);
         self.shared.store_position(0.0);
         self.shared.publish_position_secs(0.0, 0.0);
@@ -1617,6 +1634,7 @@ impl Deck {
         // this left a region on a sourceless deck (and a loop bracket
         // drawn in the UI) when a looping deck switched to Thru / FX.
         self.loop_region = None;
+        self.leaving = None;
         self.shared.store_loop(false, 0.0, 0.0);
         self.shared.store_position(0.0);
         self.shared.publish_position_secs(0.0, 0.0);
@@ -1653,10 +1671,20 @@ impl Deck {
     /// snapshot each time faded from a state nobody had heard, which cut
     /// off the one they had.
     fn start_declick(&mut self) {
-        let n = self.declick_envelope.len();
+        self.start_ramp(false);
+    }
+
+    fn start_ramp(&mut self, search: bool) {
+        let envelope = if search {
+            &self.search_envelope
+        } else {
+            &self.declick_envelope
+        };
+        let n = envelope.len();
         if matches!(
-            self.declick,
-            DeclickState::Active { samples_remaining, .. } if samples_remaining == n
+            &self.declick,
+            DeclickState::Active { samples_remaining, search, .. }
+                if *samples_remaining == self.ramp(*search).len()
         ) {
             return;
         }
@@ -1674,10 +1702,19 @@ impl Deck {
                 prev_gain: self.gain,
                 prev_playing: self.playing,
                 prev_stretched: stretched,
+                search,
                 samples_remaining: n,
             },
         );
         self.retire_ramp(cut_short);
+    }
+
+    fn ramp(&self, search: bool) -> &DeclickEnvelope {
+        if search {
+            &self.search_envelope
+        } else {
+            &self.declick_envelope
+        }
     }
 
     /// Put `track` on the deck, letting go of the one that was there.
@@ -1859,11 +1896,15 @@ impl Deck {
     /// then moved by more or less than the platter did, on purpose.
     #[must_use]
     pub fn is_steadying(&self) -> bool {
-        self.steadying.is_some()
-            && matches!(
-                self.lock_state,
-                KeyLockState::Engaged | KeyLockState::Engaging { .. }
-            )
+        self.steadying.is_some() && self.is_stretching()
+    }
+
+    /// Whether the last block was heard through the key-lock stretcher.
+    pub(crate) fn is_stretching(&self) -> bool {
+        matches!(
+            self.lock_state,
+            KeyLockState::Engaged | KeyLockState::Engaging { .. }
+        )
     }
 
     /// Current playback position in track frames.
@@ -1897,6 +1938,16 @@ impl Deck {
     /// in a de-click ramp so seek-induced phase jumps don't click.
     pub fn set_position_frames(&mut self, position: f64) {
         self.start_declick();
+        self.go_to(position);
+    }
+
+    /// As [`Self::set_position_frames`], one of the many jumps of a search.
+    pub(crate) fn search_to_frames(&mut self, position: f64) {
+        self.start_ramp(true);
+        self.go_to(position);
+    }
+
+    fn go_to(&mut self, position: f64) {
         self.position = position;
         self.shared.store_position(position);
         // Mirror in seconds so the lock-free
@@ -1970,9 +2021,38 @@ impl Deck {
         self.publish_loop_state();
     }
 
+    /// The join of the active loop. Capped at a quarter of the loop body so
+    /// a short loop keeps some un-crossfaded audio in the middle.
+    fn loop_seam(&self) -> Option<LoopSeam> {
+        let (start, end) = self.loop_region?;
+        let rate = f64::from(self.source.as_ref()?.sample_rate());
+        let len = end - start;
+        Some(LoopSeam {
+            start,
+            end,
+            len,
+            fade: (rate * LOOP_XFADE_SECS).min(len * 0.25).max(0.0),
+            left_at: None,
+        })
+    }
+
     /// Disengage any active loop. Playback continues forward from the
     /// current position. Idempotent.
     pub fn clear_loop(&mut self) {
+        // Let go inside the join, what is heard is part the loop's start
+        // already; gone from one frame to the next, that part is a click.
+        self.leaving = self.loop_seam().and_then(|seam| {
+            let at = if matches!(self.lock_state, KeyLockState::Bypassed) {
+                self.position
+            } else {
+                self.read_cursor
+            };
+            let mix = seam.mix(at, &self.declick_envelope);
+            (mix > 0.0).then_some(LoopSeam {
+                left_at: Some((at, mix)),
+                ..seam
+            })
+        });
         self.loop_region = None;
         self.publish_loop_state();
     }
@@ -2181,6 +2261,19 @@ impl Deck {
         let new_increment = self.source.as_ref().map_or(0.0, |t| {
             self.rate * (f64::from(t.sample_rate()) / engine_sr_f)
         });
+        // What the raw read goes on by: the way the record is known to have
+        // gone in this block, evenly, where the decoder knows it. At the
+        // decoded speed the block ended somewhere else and the next one
+        // began with a jump. On a steady record that was a hundredth of a
+        // frame; at the turn of a scratch it was up to 240, a click at every
+        // one (Daniel, 2026-12-26). The stretcher is told of the difference
+        // instead and repays it at a join.
+        #[allow(clippy::cast_precision_loss)]
+        let raw_increment = advance
+            .filter(|_| loop_region.is_none())
+            .map(|delta| delta / ((out.len() / stride).max(1)) as f64)
+            .filter(|step| step.abs() <= MOST_RAW_INCREMENT)
+            .unwrap_or(new_increment);
         // Track frames per engine frame with the platter at the record's own
         // speed: what the stretcher is fed at, whatever the platter does.
         let feed_increment = self
@@ -2244,18 +2337,10 @@ impl Deck {
         // move the playhead.
         let mut stretched = false;
 
-        // Loop seam window, computed once per block. Capped at a
-        // quarter of the loop body so a short loop keeps some
-        // un-crossfaded audio in the middle. Shared by the bypass and
-        // key-locked paths — both read the source, so both wrap and
-        // both cross-fade through the same definition.
-        let loop_seam: Option<LoopSeam> = loop_region.and_then(|(lin, lout)| {
-            self.source.as_ref().map(|t| {
-                let len = lout - lin;
-                let x = (f64::from(t.sample_rate()) * LOOP_XFADE_SECS).min(len * 0.25);
-                (lin, lout, len, x.max(0.0))
-            })
-        });
+        // Computed once per block and shared by the bypass and key-locked
+        // paths — both read the source, so both wrap and both cross-fade
+        // through the same definition.
+        let loop_seam = self.loop_seam().or(self.leaving);
 
         // === Phase 1: crossfade (if a declick is active). ===
         let mut frames_consumed_in_fade = 0usize;
@@ -2266,11 +2351,13 @@ impl Deck {
             prev_gain,
             prev_playing,
             prev_stretched,
+            search,
             samples_remaining,
         } = &mut self.declick
         {
             let env = &self.declick_envelope;
-            let n_total = env.len();
+            let ramp = if *search { &self.search_envelope } else { env };
+            let n_total = ramp.len();
             // Index into the envelope of the *next* sample to apply.
             // After this method runs, we want `i` to have advanced by
             // however many fade samples we render here.
@@ -2285,7 +2372,7 @@ impl Deck {
 
             for chunk in out.chunks_exact_mut(stride).take(fade_frames) {
                 let i = n_total - *samples_remaining;
-                let fade_in = env.fade_in(i);
+                let fade_in = ramp.fade_in(i);
                 let fade_out = 1.0 - fade_in;
 
                 // Old-side sample (silence if previously paused or no source).
@@ -2334,7 +2421,7 @@ impl Deck {
                 // New-side sample (silence if currently paused or no source).
                 let (new_l, new_r) = if self.playing {
                     if let Some(t) = self.source.as_ref() {
-                        let [l, r] = t.read_at(pos, new_increment);
+                        let [l, r] = t.read_at(pos, raw_increment);
                         #[allow(clippy::cast_precision_loss)]
                         let tlen = t.frames() as f64;
                         let edge = track_tail_fade_scale(tlen, pos, env);
@@ -2358,7 +2445,7 @@ impl Deck {
                     *prev_position += prev_increment;
                 }
                 if self.playing {
-                    pos = wrap_looped(pos + new_increment, loop_seam);
+                    pos = wrap_looped(pos + raw_increment, loop_seam);
                 }
                 *samples_remaining -= 1;
             }
@@ -2418,7 +2505,7 @@ impl Deck {
                         offset,
                         frames_consumed_in_fade,
                         gain,
-                        new_increment,
+                        raw_increment,
                         feed_increment,
                         loop_seam,
                         &mut pos,
@@ -2433,11 +2520,11 @@ impl Deck {
                     // --- Bypass path (raw resampler) — unchanged behaviour. ---
                     let env = &self.declick_envelope;
                     for chunk in out.chunks_exact_mut(stride).skip(frames_consumed_in_fade) {
-                        let (l, r) = read_looped(track, pos, new_increment, loop_seam, env);
+                        let (l, r) = read_looped(track, pos, raw_increment, loop_seam, env);
                         let edge = track_tail_fade_scale(track_len, pos, env);
                         chunk[offset] += l * gain * edge;
                         chunk[offset + 1] += r * gain * edge;
-                        pos = wrap_looped(pos + new_increment, loop_seam);
+                        pos = wrap_looped(pos + raw_increment, loop_seam);
                     }
                 } else {
                     // --- Engaged path (key lock): pitch-correction insert. ---
@@ -2509,15 +2596,10 @@ impl Deck {
             }
         }
 
-        // M6: re-pin the block-end position to the absolute anchor.
-        // The per-sample integrator above shaped the audio (intra-
-        // block slope from `rate`); this corrects the accumulated
-        // sub-frame integration error at the boundary so the playhead
-        // can never drift from the groove. Audio is untouched — the
-        // samples were already written — and the correction is far
-        // below one frame per block in practice, so the next block's
-        // read position is inaudibly close to where integration alone
-        // would have put it.
+        // M6: re-pin the block-end position to the absolute anchor, so
+        // the playhead can never drift from the groove. The raw read has
+        // gone there by itself (`raw_increment`) and is out by rounding;
+        // the stretcher went at the decoded speed and is told the rest.
         // A loop owns the playhead while engaged: the per-sample wrap
         // above already produced the block-end position, so the M6
         // absolute re-pin must not stomp it. In practice `advance` is
@@ -2550,6 +2632,17 @@ impl Deck {
         }
 
         self.position = pos;
+        if let Some(seam) = self.leaving {
+            // The stretcher's cursor is the one it was left at, if it runs.
+            let at = if matches!(self.lock_state, KeyLockState::Bypassed) {
+                pos
+            } else {
+                self.read_cursor
+            };
+            if loop_region.is_some() || seam.mix(at, &self.declick_envelope) <= 0.0 {
+                self.leaving = None;
+            }
+        }
         // Track this block's rate so the next block's key-lock state machine can
         // measure the rate slew (scratch / jog detection).
         self.prev_rate = self.rate;
@@ -2666,19 +2759,47 @@ fn track_tail_fade_scale(track_len: f64, pos: f64, env: &DeclickEnvelope) -> f32
 // === M14 key-lock engaged-render helpers (free fns so the per-block borrow of
 // one `DeckStretchers` backend stays disjoint from the deck's other fields). ===
 
-/// The loop seam window in track frames: `(in, out, len, xfade)`.
+/// A loop's join, in track frames: in the last `fade` frames before `end`
+/// the loop's tail turns into what leads into `start`, one loop-length back.
 ///
 /// Computed once per block and shared by the bypass and key-locked
 /// paths — both read the source, so both must wrap and both must
 /// cross-fade, and one definition means they cannot drift apart.
-type LoopSeam = (f64, f64, f64, f64);
+#[derive(Debug, Clone, Copy)]
+struct LoopSeam {
+    start: f64,
+    end: f64,
+    len: f64,
+    fade: f64,
+    /// Where the loop was let go inside the join, and how much of its start
+    /// was in the sound there: that part fades out over `fade` frames, and
+    /// nothing wraps any more.
+    left_at: Option<(f64, f32)>,
+}
+
+impl LoopSeam {
+    /// How much of what leads into `start` is in the sound at `pos`.
+    fn mix(&self, pos: f64, env: &DeclickEnvelope) -> f32 {
+        if self.fade <= 0.0 {
+            return 0.0;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        if let Some((at, mix)) = self.left_at {
+            return mix * (1.0 - ((pos - at) / self.fade).abs()).max(0.0) as f32;
+        }
+        let into = pos - (self.end - self.fade);
+        if into < 0.0 || pos >= self.end || pos < self.start {
+            return 0.0;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        env.fade_in((into / self.fade * f64::from(env.len())) as u32)
+    }
+}
 
 /// Read the source at `pos`, moving at `step`, with the loop seam applied.
 ///
-/// In the last `x` frames before `out` the loop tail is blended into
-/// the audio that leads into `in` (one loop-length back), so when the
-/// wrap lands the waveform is already continuous. Read backwards the
-/// same blend runs in reverse, which is why a platter pulled back
+/// When the wrap lands the waveform is already continuous. Read backwards
+/// the same blend runs in reverse, which is why a platter pulled back
 /// through the seam is de-clicked too.
 fn read_looped(
     track: &Track,
@@ -2687,26 +2808,23 @@ fn read_looped(
     seam: Option<LoopSeam>,
     env: &DeclickEnvelope,
 ) -> (f32, f32) {
-    let [mut l, mut r] = track.read_at(pos, step);
-    if let Some((lin, lout, len, x)) = seam {
-        if x > 0.0 && pos >= lout - x && pos < lout && pos >= lin {
-            let t = (pos - (lout - x)) / x;
-            let [pl, pr] = track.read_at(pos - len, step);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let idx = (t * f64::from(env.len())) as u32;
-            let fade_in = env.fade_in(idx);
-            let fade_out = 1.0 - fade_in;
-            l = l * fade_out + pl * fade_in;
-            r = r * fade_out + pr * fade_in;
-        }
+    let [l, r] = track.read_at(pos, step);
+    let Some(seam) = seam else { return (l, r) };
+    let mix = seam.mix(pos, env);
+    if mix <= 0.0 {
+        return (l, r);
     }
-    (l, r)
+    let [start_l, start_r] = track.read_at(pos - seam.len, step);
+    let tail = 1.0 - mix;
+    (l * tail + start_l * mix, r * tail + start_r * mix)
 }
 
 /// Confine `pos` to the loop, if there is one.
 fn wrap_looped(pos: f64, seam: Option<LoopSeam>) -> f64 {
     match seam {
-        Some((lin, _, len, _)) if len > 0.0 => crate::looping::wrap_into(pos, lin, len),
+        Some(seam) if seam.left_at.is_none() && seam.len > 0.0 => {
+            crate::looping::wrap_into(pos, seam.start, seam.len)
+        }
         _ => pos,
     }
 }
@@ -3283,6 +3401,46 @@ mod tests {
             step < slope * 8.0,
             "reverse loop wrap clicked: {step} (one frame of ramp is {slope})"
         );
+    }
+
+    /// A loop let go in the middle of its join: half of what is heard there
+    /// is the loop's start, and it must not be gone from one frame to the
+    /// next.
+    #[test]
+    fn a_loop_let_go_inside_its_join_does_not_click() {
+        // One level up to the loop's middle, another after it.
+        let frames = 20_000;
+        let samples: Vec<f32> = (0..frames)
+            .flat_map(|i| [if i < 6_000 { -0.5_f32 } else { 0.5 }; 2])
+            .collect();
+        for into in [40, 96, 150] {
+            let mut deck = test_deck();
+            deck.set_source(const_track(&samples, 2, 48_000));
+            deck.set_position_frames(9_000.0);
+            deck.set_playing(true);
+            deck.set_rate(1.0);
+            deck.set_loop(4_000.0, 10_000.0);
+            deck.quiesce_declick_for_test();
+            let mut rt = RealtimeContext::new();
+            let fade = 192;
+            let mut out = vec![0.0f32; (1_000 - fade + into) * 2];
+            deck.render(&mut rt, &mut out, 48_000.0);
+            deck.clear_loop();
+            let mut after = vec![0.0f32; 1_024 * 2];
+            for block in after.chunks_mut(64 * 2) {
+                deck.render(&mut rt, block, 48_000.0);
+            }
+            out.extend(after);
+            let step = out[out.len() - 2_600..]
+                .chunks_exact(2)
+                .map(|f| f[0])
+                .collect::<Vec<_>>()
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0, f32::max);
+            assert!(step < 0.03, "{into} frames in: a step of {step}");
+            assert!((out[out.len() - 2] - 0.5).abs() < 1e-3, "did not play on");
+        }
     }
 
     /// The forward seam, measured the same way, so the two directions

@@ -170,11 +170,13 @@
   3.6, on every take), but a one-side-reversed record and a truly backward one
   look alike by it.
 - **A mean taken once at session start has to refuse what is not
-  steady.** The zero anchor averaged 3.6 s after calibration, and the
-  SL 3's input stream steps in phase for half a second, a second after
-  it opens: one deck's zero sat 0.085 % off for the session. The capture
-  now restarts when consecutive 0.1 s slices differ by 0.2 % (a resting
-  platter: 0.03 %, 0.12 % at worst) and gives up after 15 s.
+  steady — and better, take none.** The zero anchor averaged 3.6 s after
+  calibration, and the SL 3's input stream steps in phase for half a second,
+  a second after it opens: one deck's zero sat 0.085 % off for the session.
+  Refusing unsteady slices fixed that, and the anchor itself was the bug: the
+  readout went by it, the track by the position code, so a deck 0.2 % fast at
+  0 said 0.0 and ran away from the other. Removed 2026-12-27: the number is
+  the speed.
 - **A capture that is longer than the time it took is not ground truth.**
   The Serato take above ran 0.59 % long with zero overflows, and nothing
   said so for a day; one hold's error and the on-centre gate were chased
@@ -500,6 +502,20 @@
   `band_peaks_extend` (`0` = to-end for the one-shot overview strip; the renderer
   passes its budget). Lesson: if a symptom scales with *remaining* track length,
   suspect per-frame work proportional to "to the end," not the grid math.
+
+## Key detection
+
+- **Score it against keys a DJ trusts, on songs it has not learnt from.** The
+  first detector passed all its tests, on chords made of sines, and named
+  Traktor's key for 17 % of a real library: energy weighting made a track
+  whatever its loudest kick was tuned to, and a third of all songs came out
+  D minor (2026-12-26). A bassline and a kick under the test chords would have
+  shown it.
+- **A prior is worth what the evidence is.** Five in six of the songs are in
+  minor, so the learnt tables lean to minor; added once whatever the song, the
+  lean decided every sparse one. It counts per register that has notes.
+- **Evenness of the twelve notes does not tell noise from a song**: noise 0.11
+  to 0.19, songs from 0.13. Confidence does what can be done.
 
 ## DSP / FX (dub siren, echo-out, vintage chips)
 
@@ -850,6 +866,17 @@
   half a beat from section to section. It looked like a band drifting.
   Anything that pulls a record "to its tempo" has to take the tempo from
   the band's own beats (the middle gap), or it slows a steady record.
+- **`@AppStorage` saves at once and shows late: use `@Stored`.** In Dub's
+  window a value changed through `@AppStorage` was written with the click,
+  and the view was not built again until something else moved it: a fold of
+  the sidebar showed nothing for over a second, four clicks in eight, with
+  the main thread idle, and the next click landed on the row that had been
+  there before (2026-12-26; the waveform's zoom had it on 2026-11-20 and was
+  cured on its own). The list timings and the watchdog were both clean,
+  because nothing was busy: a wait with nothing running is a missing
+  redraw. What showed it was real clicks in front of the user's own
+  library, and the time until the *pixels* changed. A copy in the
+  background proves nothing, since SwiftUI does not redraw there.
 - **`sorted(using: KeyPathComparator)` is slow.** 113 ms for 2,183
   titles against 15 for `localizedStandardCompare` on the same strings,
   same order. For the usual sort — one text column — take the keys out
@@ -882,6 +909,12 @@
   `Group`'s modifiers go to its children, so with no child there was no
   width, and the shut offset threw the tab off the screen. Hang it on
   `Color.clear` and put the content in its overlay.
+
+- **Try the first start, not only the next one.** An empty data folder
+  (`DUB_DATA_DIR`) showed a 22 s hang that no start with a filled library has:
+  only there is an import long enough to get in the way (2026-12-27). A library
+  read on the main thread waits for whatever import is running, however small
+  the read is.
 
 ## Vinyl rip (M26)
 
@@ -1158,8 +1191,9 @@
   thread still runs there**: `detect` collected its candidates into a `Vec`,
   which only the allocation test caught. Testing it, the synthetic position
   code at depth 0.4 biased the read rate +0.2–0.5 % at either speed (0.02 %
-  at 0.15) — the zero anchor hides that at the detent, so a test that checks
-  a rate off the detent needs the shallower depth.
+  at 0.15), so a test that checks a rate needs the shallower depth. (Real
+  records don't do this: over the first set the rate read within 0.008 % of
+  how far the position code went, at every pitch, 2026-12-27.)
 - **A position code that jumps while the carrier doesn't is not always the
   decoder.** A Traktor take read as MK1 relocking 0.35 s off, twice, in
   steady play (2026-11-24). The tell that it was the audio: the record's
@@ -1381,6 +1415,15 @@
 
 ## Memory
 
+- **A block has to end where the next one begins.** A timecode deck played each
+  block at the speed decoded at its end and was then put where the record had
+  really got to. "Far below one frame", said the comment, and at the turn of a
+  scratch it was up to 70: a click at every block's edge, on real vinyl too
+  (−50 dB under a steady record, −45 under a scratch; Daniel heard it on the
+  FLX2, 2026-12-26). The raw read now goes the distance the record went, evenly
+  (`raw_increment` in `Deck::render_into`). Look for clicks block by block,
+  against the first sample of the block, before blaming the decoder or the
+  wheel: two causes were guessed first and neither was it.
 - **Passing every reference through a queue fills the queue.** The audio
   thread may not free a track, so each reference it was done with went to a
   32-place trash the main thread emptied on the next load. A start or a stop
@@ -1410,6 +1453,22 @@
   (no FFI) snapshot for free. The UI regressions each round (footer pill,
   locked-grid BPM colour, stale multi-select label) are exactly the class
   they catch.
+- **A whole evening can be played without hands** (`dub-ffi/src/controller_tests.rs`,
+  2026-12-26): a DDJ-FLX2's messages go into the engine the app uses, and what
+  reaches the speakers is measured. Put a new feature in it. Its first run found a
+  deck on INT playing at speed 0 beside a record that stood still, which nobody had
+  met by hand. Four things it takes for faults and that are not: a track loaded onto
+  a platter that turns starts a second before its beginning; a deck switched to INT
+  starts by itself; on timecode a loop wanders by less than a sample against the
+  record, so compare its rounds by the best lag, not sample for sample; and pitch is
+  measured by how far the phase moves, not by crossings.
+- **A Swift test runs on the DJ's own settings.** The test bundle is hosted in
+  Dub, so `UserDefaults.standard` is the real `com.klos.dub`. On 2026-12-26 a new
+  test called `DubKeymapStore.shared.reset()` and wiped Daniel's own keys; only a
+  changed snapshot gave it away, and a Time Machine snapshot brought them back.
+  The key map's shared store is its own suite under test now
+  (`testATestCannotReachTheDjsMap`). Anything else that writes a setting needs a
+  `UserDefaults(suiteName:)` of its own, passed in.
 - **Never assert on how much wall-clock work a thread got.** The publish-state
   soak (`deck.rs`) read for 300 ms and then asserted it had managed >20 samples.
   That measures the scheduler, not the code: on a loaded CI runner it starved

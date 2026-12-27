@@ -347,7 +347,7 @@ extension LibraryColumnValue {
 /// Display + sort identity for a library browser column. Artist
 /// and title are always shown; the trailing set is user-configurable
 /// via header right-click (`LibraryColumnMenu`) and persisted in
-/// `@AppStorage`.
+/// `@Stored`.
 enum LibraryColumnField: Hashable, Identifiable {
     /// Manual-order rank column (`#`). Injected as a fixed leading
     /// column only while a Dub crate is selected; never part of the
@@ -1004,10 +1004,10 @@ struct LibraryView: View {
     /// What is folded in the sidebar — sections, imported sources and
     /// the folders inside them (`SidebarFolding`). Persisted, so the
     /// sidebar opens the way the DJ left it.
-    @AppStorage("librarySidebarFolding") private var foldingRaw: String = ""
+    @Stored("librarySidebarFolding") private var foldingRaw: String = ""
     /// Read here so a change in Preferences re-evaluates the browser;
     /// the rows take the size itself from `LibraryRowLayout`.
-    @AppStorage(LibraryRowLayout.textSizeKey) private var libraryTextSize =
+    @Stored(LibraryRowLayout.textSizeKey) private var libraryTextSize =
         LibraryRowLayout.defaultTextSize
 
     private var folding: SidebarFolding { SidebarFolding(raw: foldingRaw) }
@@ -1058,24 +1058,24 @@ struct LibraryView: View {
 
     /// Notation mode for the Key column (M11c.2, PRD §8.3.2).
     /// Camelot is canonical; musical notation is opt-in via a
-    /// click on the column header. `@AppStorage` makes the
+    /// click on the column header. `@Stored` makes the
     /// choice persist across app launches per PRD §9 ("settings
     /// the user has set stick").
-    @AppStorage("libraryKeyNotationMode") private var keyNotationMode: KeyNotationMode = .camelot
+    @Stored("libraryKeyNotationMode") private var keyNotationMode: KeyNotationMode = .camelot
 
     /// Visible column order (comma-separated raw values). Includes
     /// Artist + Title; user-reorderable via header drag (PRD §8.5.3.1).
-    @AppStorage("libraryVisibleColumns") private var visibleColumnsStorage: String =
+    @Stored("libraryVisibleColumns") private var visibleColumnsStorage: String =
         "artist,title,duration,bpm,comment"
 
     /// Per-column widths keyed by `LibraryColumnField.rawValue` JSON.
-    @AppStorage("libraryColumnWidths") private var columnWidthsStorage: String = ""
+    @Stored("libraryColumnWidths") private var columnWidthsStorage: String = ""
 
     // v8 filter bar. Enabled box SET + collapsed flag persist (mirror the
     // column config); the active selections are transient (`filterState`).
-    @AppStorage("libraryFilterBoxes") private var filterBoxesStorage: String =
+    @Stored("libraryFilterBoxes") private var filterBoxesStorage: String =
         "genre,bpm,key,rating"
-    @AppStorage("libraryFilterBarCollapsed") private var filterBarCollapsed: Bool = false
+    @Stored("libraryFilterBarCollapsed") private var filterBarCollapsed: Bool = false
 
     /// Active filter selections (transient; reset on source change).
     @State private var filterState = LibraryFilterState()
@@ -1572,9 +1572,12 @@ struct LibraryView: View {
         selectedSource = .importedCrate(id: new)
     }
 
+    /// Lazy: an unfolded Apple Music library is a hundred-odd rows, each
+    /// with its drag, and building them all for the fifteen in sight held
+    /// every fold for up to 0.45 s (Daniel, 2026-12-26).
     private var sidebarRows: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 section(
                     heading: "Library",
                     entries: libraryEntries)
@@ -3310,7 +3313,7 @@ struct LibraryView: View {
 
     // MARK: - Filter bar (v8)
 
-    /// Enabled filter boxes, parsed from `@AppStorage` exactly like
+    /// Enabled filter boxes, parsed from `@Stored` exactly like
     /// `visibleColumns`: drop unknowns, dedupe, fall back to the default
     /// set when empty.
     private var enabledFilterFields: [LibraryFilterField] {
@@ -4019,6 +4022,13 @@ struct LibraryView: View {
                         .foregroundStyle(DubColor.textTertiary)
                 }
             }
+            if libraryModel.keysToHear > 0 {
+                Text("Listening for keys, \(libraryModel.keysToHear) songs to go")
+                    .font(DubFont.micro)
+                    .foregroundStyle(DubColor.textTertiary)
+                    .help("Dub hears keys better than it used to and goes through your songs "
+                        + "again. It waits while a deck plays.")
+            }
             if libraryModel.missingTrackCount > 0 {
                 Button(action: { showRelocateSheet = true }) {
                     HStack(spacing: 4) {
@@ -4550,7 +4560,7 @@ struct LibraryView: View {
 }
 
 /// Notation mode for the LibraryView Key column. Persisted across
-/// app launches via `@AppStorage("libraryKeyNotationMode")`.
+/// app launches via `@Stored("libraryKeyNotationMode")`.
 /// Canonical Camelot is the default — it's the dominant
 /// scratch-DJ convention (MixedInKey + Serato display) and the
 /// notation Dub stores internally (`track_keys.key_notation`).

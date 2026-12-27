@@ -171,6 +171,10 @@ struct WaveformView: View {
     let loopInSecs: Double
     let loopOutSecs: Double
 
+    /// Stand at this moment of the track instead of following the deck, and
+    /// draw no playhead: the still strip a sample is cut on.
+    let heldSecs: Double?
+
     init(engine: DubEngine, deckIdx: UInt64 = 0,
          palette: WaveformPalette = .serato,
          side: DeckSide = .a,
@@ -185,7 +189,8 @@ struct WaveformView: View {
          hotCues: [HotCueMarker] = [],
          loopActive: Bool = false,
          loopInSecs: Double = 0,
-         loopOutSecs: Double = 0) {
+         loopOutSecs: Double = 0,
+         heldSecs: Double? = nil) {
         self.engine = engine
         self.deckIdx = deckIdx
         self.palette = palette
@@ -202,6 +207,7 @@ struct WaveformView: View {
         self.loopActive = loopActive
         self.loopInSecs = loopInSecs
         self.loopOutSecs = loopOutSecs
+        self.heldSecs = heldSecs
     }
 
     var body: some View {
@@ -220,14 +226,15 @@ struct WaveformView: View {
                     hotCues: hotCues,
                     loopActive: loopActive,
                     loopInSecs: loopInSecs,
-                    loopOutSecs: loopOutSecs)
+                    loopOutSecs: loopOutSecs,
+                    heldSecs: heldSecs)
                 if let handler = scrubHandler {
                     scrubGestureOverlay(in: geo.size, handler: handler)
                 }
                 if beatGridOverlayEnabled {
                     beatGridOverlay(in: geo.size)
                 }
-                playheadOverlay(in: geo.size)
+                if heldSecs == nil { playheadOverlay(in: geo.size) }
             }
         }
     }
@@ -787,6 +794,7 @@ private struct WaveformMetalView: NSViewRepresentable {
     let loopActive: Bool
     let loopInSecs: Double
     let loopOutSecs: Double
+    let heldSecs: Double?
 
     @MainActor
     final class Coordinator: NSObject {
@@ -826,6 +834,7 @@ private struct WaveformMetalView: NSViewRepresentable {
             renderer.setLoopRegion(
                 active: lastLoopActive ?? false,
                 inSecs: lastLoopInSecs ?? 0, outSecs: lastLoopOutSecs ?? 0)
+            renderer.setHeld(lastHeldSecs)
             self.renderer = renderer
 
             // M11d.6 round 11 — capture the mach_absolute_time ↔
@@ -904,6 +913,7 @@ private struct WaveformMetalView: NSViewRepresentable {
         private var lastLoopActive: Bool?
         private var lastLoopInSecs: Double?
         private var lastLoopOutSecs: Double?
+        private var lastHeldSecs: Double?
 
         /// Push the new SwiftUI prop values into the renderer
         /// through its thread-safe setters and report whether a
@@ -924,7 +934,8 @@ private struct WaveformMetalView: NSViewRepresentable {
             hotCues: [HotCueMarker],
             loopActive: Bool,
             loopInSecs: Double,
-            loopOutSecs: Double
+            loopOutSecs: Double,
+            heldSecs: Double?
         ) -> Bool {
             guard let renderer else {
                 lastPalette = palette
@@ -939,6 +950,7 @@ private struct WaveformMetalView: NSViewRepresentable {
                 lastLoopActive = loopActive
                 lastLoopInSecs = loopInSecs
                 lastLoopOutSecs = loopOutSecs
+                lastHeldSecs = heldSecs
                 return false
             }
 
@@ -991,6 +1003,11 @@ private struct WaveformMetalView: NSViewRepresentable {
                 lastLoopActive = loopActive
                 lastLoopInSecs = loopInSecs
                 lastLoopOutSecs = loopOutSecs
+                rendererChanged = true
+            }
+            if lastHeldSecs != heldSecs {
+                renderer.setHeld(heldSecs)
+                lastHeldSecs = heldSecs
                 rendererChanged = true
             }
 
@@ -1051,7 +1068,8 @@ private struct WaveformMetalView: NSViewRepresentable {
             hotCues: hotCues,
             loopActive: loopActive,
             loopInSecs: loopInSecs,
-            loopOutSecs: loopOutSecs)
+            loopOutSecs: loopOutSecs,
+            heldSecs: heldSecs)
 
         // The integrated GPU to start with, where there is a choice. On
         // a dual-GPU MacBook Pro the system default is the discrete
@@ -1091,7 +1109,8 @@ private struct WaveformMetalView: NSViewRepresentable {
             hotCues: hotCues,
             loopActive: loopActive,
             loopInSecs: loopInSecs,
-            loopOutSecs: loopOutSecs)
+            loopOutSecs: loopOutSecs,
+            heldSecs: heldSecs)
 
         context.coordinator.applyContinuous(continuouslyRendering)
 

@@ -291,13 +291,17 @@ fn k_weighted(samples: &[f32], fs: f64, ch: usize) -> Vec<Vec<f64>> {
 }
 
 /// Block energy z = Σ_c (mean square of K-weighted channel c) over
-/// frames `start..end`.
+/// frames `start..end`. A mono file comes out of both speakers, so its one
+/// channel counts twice: counted once it read 3 dB too quiet, and auto gain
+/// played it 3 dB louder than the same song in stereo.
 fn block_energy_of(weighted: &[Vec<f64>], start: usize, end: usize) -> f64 {
     let len = (end - start).max(1) as f64;
+    let speakers = if weighted.len() == 1 { 2.0 } else { 1.0 };
     weighted
         .iter()
         .map(|col| col[start..end].iter().map(|s| s * s).sum::<f64>() / len)
-        .sum()
+        .sum::<f64>()
+        * speakers
 }
 
 /// Loudness of a block from its energy. The `-0.691` offset is the
@@ -364,6 +368,17 @@ mod tests {
             out.push(s);
         }
         (out, fs, 2)
+    }
+
+    #[test]
+    fn a_mono_file_is_as_loud_as_the_same_song_in_stereo() {
+        for secs in [4.0, 0.1] {
+            let (stereo, fs, _) = sine(1000.0, 0.5, secs);
+            let mono: Vec<f32> = stereo.chunks_exact(2).map(|f| f[0]).collect();
+            let two = measure_clip_loudness(&stereo, fs, 2).lufs_i.expect("loud");
+            let one = measure_clip_loudness(&mono, fs, 1).lufs_i.expect("loud");
+            assert!((one - two).abs() < 1e-9, "mono {one}, stereo {two}");
+        }
     }
 
     #[test]

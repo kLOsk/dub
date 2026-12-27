@@ -39,7 +39,7 @@ use crate::error::{LibraryError, Result};
 /// The highest schema version this binary knows how to apply. Bump
 /// in lockstep with adding an entry to [`MIGRATIONS`] and updating
 /// `docs/spec/LIBRARY-SCHEMA.md`.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// One migration step. Applied inside a single SQLite transaction;
 /// either every statement lands or none does.
@@ -105,6 +105,10 @@ static MIGRATIONS: &[Migration] = &[
     Migration {
         target_version: 13,
         sql: V13_MIGRATION,
+    },
+    Migration {
+        target_version: 14,
+        sql: V14_MIGRATION,
     },
 ];
 
@@ -819,6 +823,21 @@ ALTER TABLE tracks ADD COLUMN grid_follow INTEGER
     CHECK (grid_follow IS NULL OR grid_follow IN (0, 1));
 "#;
 
+/// v14 — which of Dub's key detectors a key is from (2026-12-26). The first
+/// one agreed with Traktor on one song in six; a row it wrote has NULL here
+/// and is owed another listen (`Library::next_key_owed`). Additive.
+///
+/// And the loudness of mono files put right. They were
+/// measured as one speaker and play on two, which is 3.01 dB more, and
+/// both gates of the measure move along with it: adding it is the same as
+/// measuring again.
+const V14_MIGRATION: &str = r#"
+ALTER TABLE track_keys ADD COLUMN detector INTEGER;
+UPDATE analysis_cache SET lufs_i = lufs_i + 3.0103
+ WHERE lufs_i IS NOT NULL
+   AND fingerprint_id IN (SELECT id FROM fingerprints WHERE channel_count = 1);
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1343,5 +1362,37 @@ mod tests {
             result.is_err(),
             "two active grids on one track must be rejected"
         );
+    }
+
+    #[test]
+    fn v14_puts_the_loudness_of_mono_files_right() {
+        let conn = fresh_db();
+        for (id, channels) in [(1, 1), (2, 2)] {
+            conn.execute(
+                "INSERT INTO fingerprints \
+                 (id, chromaprint_blob, duration_ms, channel_count, computed_at) \
+                 VALUES (?1, X'00', 1000, ?2, 0)",
+                params![id, channels],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO analysis_cache (fingerprint_id, lufs_i, has_lufs) \
+                 VALUES (?1, -12.0, 1)",
+                params![id],
+            )
+            .unwrap();
+        }
+        let again = V14_MIGRATION.split_once(';').unwrap().1;
+        conn.execute_batch(again).unwrap();
+        let lufs = |id: i64| -> f64 {
+            conn.query_row(
+                "SELECT lufs_i FROM analysis_cache WHERE fingerprint_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!((lufs(1) + 8.9897).abs() < 1e-9);
+        assert!((lufs(2) + 12.0).abs() < 1e-9);
     }
 }

@@ -343,23 +343,29 @@ final class MidiTests: XCTestCase {
     }
 
     /// The knob on the controller stands somewhere else than the one on the
-    /// screen: turning it never jumps, always moves, and gets there.
-    func testAKnobCatchesUpWithoutAJump() {
+    /// screen: the first move takes the screen's there, and nothing waits to
+    /// be picked up (Daniel, 2026-12-26).
+    func testAKnobTakesOverWithItsFirstMove() {
         store.bind(.knob(.tripWet), to: MidiBinding(control: cc(21), style: .knob))
         table.knobs[.tripWet] = 0.7
         say(cc(21), 20)
-        XCTAssertEqual(table.knobs[.tripWet] ?? 0, 0.7, accuracy: 1e-9, "the first word only says where it stands")
-        var last = 0.7
-        for v: UInt8 in 21...127 {
-            say(cc(21), v, after: 0.01)
-            let now = table.knobs[.tripWet] ?? 0
-            XCTAssertGreaterThanOrEqual(now, last)
-            XCTAssertLessThan(now - last, 0.03)
-            last = now
-        }
-        XCTAssertEqual(last, 1, accuracy: 1e-9)
-        say(cc(21), 100)
-        XCTAssertEqual(table.knobs[.tripWet] ?? 0, 100.0 / 127, accuracy: 1e-9, "together from here on")
+        XCTAssertEqual(table.knobs[.tripWet] ?? 0, 20.0 / 127, accuracy: 1e-9)
+        table.knobs[.tripWet] = 0.9
+        say(cc(21), 21)
+        XCTAssertEqual(table.knobs[.tripWet] ?? 0, 21.0 / 127, accuracy: 1e-9, "and again after the mouse")
+    }
+
+    /// An endless knob has no place of its own: it goes on from the
+    /// screen's, wherever the mouse left it.
+    func testAnEndlessKnobGoesOnFromWhereTheScreenIs() {
+        store.bind(.knob(.tripWet), to: MidiBinding(control: cc(21), style: .turnTwos))
+        table.knobs[.tripWet] = 0.7
+        say(cc(21), 1)
+        let step = (table.knobs[.tripWet] ?? 0) - 0.7
+        XCTAssertGreaterThan(step, 0)
+        table.knobs[.tripWet] = 0.2
+        say(cc(21), 1)
+        XCTAssertEqual(table.knobs[.tripWet] ?? 0, 0.2 + step, accuracy: 1e-9)
     }
 
     /// Bass Bin has eleven stops, and one step of the knob is less than one.
@@ -441,14 +447,14 @@ final class MidiTests: XCTestCase {
 
     /// One control, one action, whatever controller it is on; and a pad
     /// leaves the key alone.
-    func testMidiSitsBesideTheKeys() {
+    func testMidiSitsBesideTheKeys() throws {
         store.bind(.deckCue(.a, 0), to: MidiBinding(control: note(36), style: .gate))
         XCTAssertEqual(DubKeymap.legend(for: .deckCue(.a, 0)), "1")
         store.bind(.deckCue(.b, 0), to: MidiBinding(control: note(36, on: "Other"), style: .gate))
         XCTAssertNotNil(store.midi(for: .deckCue(.a, 0)), "note 36 on another controller is another pad")
         store.bind(.keyLock(.a), to: MidiBinding(control: note(36), style: .gate))
         XCTAssertNil(store.midi(for: .deckCue(.a, 0)))
-        let again = DubKeymapStore(defaults: UserDefaults(suiteName: suiteName) ?? .standard)
+        let again = DubKeymapStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
         XCTAssertEqual(again.midi, store.midi)
         XCTAssertEqual(again.midiMap[note(36)]?.action, .keyLock(.a))
         store.clear(.keyLock(.a))

@@ -88,11 +88,6 @@ pub const MAX_FEEDBACK: f32 = 0.95;
 
 /// Default feedback (PRD §6.3: 60 %).
 pub const DEFAULT_FEEDBACK: f32 = 0.6;
-/// Feedback while HOLD is on: just under endless. Over a 20 s record swap
-/// at ~90 BPM (~30 laps) the loop loses about 1 dB and darkens a little
-/// through the feedback low-pass — it carries the room across the gap, and
-/// it can never grow.
-pub const HOLD_FEEDBACK: f32 = 0.995;
 
 /// The fastest the delay may glide, in frames of delay per frame: the
 /// read head runs at most this much faster or slower than the tape, which
@@ -146,6 +141,28 @@ const WET_SILENCE_FLOOR: f32 = 1.0e-4;
 /// passage doesn't trip it; the wet tail's own decay supplies most of the
 /// delay anyway.
 const AUTO_OFF_MS: f32 = 300.0;
+
+/// How long the beat's end takes to turn into what comes before its start.
+const SEAM_MS: f32 = 4.0;
+
+#[derive(Debug, Clone, Copy)]
+struct Seam {
+    frames: usize,
+}
+
+impl Seam {
+    /// How much of the lead-in there is with `left` frames of a beat to go:
+    /// nothing until the last few milliseconds, all of it at the end.
+    #[allow(clippy::cast_precision_loss)]
+    fn lead(self, left: usize, beat: usize) -> f32 {
+        let frames = self.frames.min(beat / 8);
+        if left > frames {
+            0.0
+        } else {
+            1.0 - (left as f32 - 1.0) / frames.max(1) as f32
+        }
+    }
+}
 
 /// Engagement state, mirrored to the UI as a `u8` via [`EchoOut::state_code`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +235,8 @@ pub struct EchoOut {
     wet_target: f32,
     /// Per-sample linear ramp step for both gains.
     ramp_inc: f32,
+    /// How a beat's end is turned into its start.
+    seam: Seam,
 
     /// Consecutive frames (while engaged) the muted input *and* the wet tail
     /// have both been silent. When it reaches `ready_frames` the echo reports
@@ -227,8 +246,6 @@ pub struct EchoOut {
     ready_frames: usize,
     /// Frames of the capture beat still to record while `Capturing`.
     capture_left: usize,
-    /// HOLD: recirculate at [`HOLD_FEEDBACK`] instead of `feedback`.
-    hold: bool,
 }
 
 impl EchoOut {
@@ -260,11 +277,14 @@ impl EchoOut {
             dry_gain: 1.0,
             wet_target: 0.0,
             ramp_inc: 1.0 / ramp_frames,
+            seam: Seam {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                frames: (sample_rate * SEAM_MS / 1000.0) as usize,
+            },
             quiet_frames: 0,
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             ready_frames: (sample_rate * AUTO_OFF_MS / 1000.0).max(1.0) as usize,
             capture_left: 0,
-            hold: false,
         }
     }
 
@@ -381,24 +401,6 @@ impl EchoOut {
     pub fn release(&mut self) {
         self.state = EchoState::Idle;
         self.wet_target = 0.0;
-        // The next throw starts as a throw, not still held.
-        self.hold = false;
-    }
-
-    /// HOLD (toggle): keep the captured beat repeating at just-under-endless
-    /// feedback, for the record swap of traditional one-turntable dub —
-    /// throw the last phrase, hold it while the needle is lifted and the
-    /// next record goes down, release (or turn the echo off) to let it go.
-    /// Off returns to the set feedback, so a released hold decays the
-    /// normal way. Cleared by [`EchoOut::release`].
-    pub fn set_hold(&mut self, on: bool) {
-        self.hold = on;
-    }
-
-    /// Whether HOLD is on.
-    #[must_use]
-    pub fn is_held(&self) -> bool {
-        self.hold
     }
 
     /// Live-update feedback and low-pass while engaged or idle (UI sliders).
@@ -505,13 +507,15 @@ impl EchoOut {
                     // beat twice, a stutter — before the decay began (rig,
                     // 2026-11-11). A delay's first repeat is the first
                     // step of the decay.
-                    let feedback = if self.hold {
-                        HOLD_FEEDBACK
-                    } else {
-                        self.feedback
-                    };
-                    self.ring_l[self.write] = in_l * feedback;
-                    self.ring_r[self.write] = in_r * feedback;
+                    //
+                    // Its last moment turns into what led into its first
+                    // one, as loud as that comes round next: the end meets
+                    // the start again on every lap, and cut hard that was a
+                    // click each time.
+                    let lead = self.seam.lead(self.capture_left, self.delay_frames);
+                    let (to_l, to_r) = (echo_l * self.feedback, echo_r * self.feedback);
+                    self.ring_l[self.write] = (in_l + (to_l - in_l) * lead) * self.feedback;
+                    self.ring_r[self.write] = (in_r + (to_r - in_r) * lead) * self.feedback;
                     self.capture_left = self.capture_left.saturating_sub(1);
                     if self.capture_left == 0 {
                         // It is in: from the next sample the read head sits
@@ -527,13 +531,8 @@ impl EchoOut {
                     let fr = self.lp_r + self.lp_coeff * (echo_r - self.lp_r);
                     self.lp_l = flush(fl);
                     self.lp_r = flush(fr);
-                    let feedback = if self.hold {
-                        HOLD_FEEDBACK
-                    } else {
-                        self.feedback
-                    };
-                    self.ring_l[self.write] = flush(fl * feedback);
-                    self.ring_r[self.write] = flush(fr * feedback);
+                    self.ring_l[self.write] = flush(fl * self.feedback);
+                    self.ring_r[self.write] = flush(fr * self.feedback);
 
                     // Auto-off watch: the muted input (`in_*`) AND the wet
                     // tail (`echo_*`) must both be silent. Accumulate while
@@ -694,12 +693,46 @@ mod tests {
         let ramp = (SR * RAMP_MS / 1000.0) as usize + 2;
         for (i, &x) in beat.iter().enumerate() {
             let y = step(&mut echo, 0.77);
-            if i > ramp {
+            if i > ramp && i < delay - delay / 8 {
                 assert!(
                     (y - 0.5 * x).abs() < 1e-3,
                     "echo sample {i}: {y}, want the captured {x} at feedback 0.5"
                 );
             }
+        }
+    }
+
+    /// A held note that does not come round in a beat: where a lap's end meets
+    /// the next one's start nothing may move faster than the note does.
+    #[test]
+    fn a_lap_runs_into_the_next_without_a_click() {
+        let mut echo = EchoOut::new(SR);
+        let delay = 20_123usize;
+        let note = |i: usize| 0.8 * (std::f32::consts::TAU * 110.0 * i as f32 / SR).sin();
+        let mut i = 0;
+        let mut next = |echo: &mut EchoOut| {
+            i += 1;
+            step(echo, note(i))
+        };
+        for _ in 0..delay {
+            next(&mut echo);
+        }
+        echo.engage(delay, 0.7, 1.0);
+        for _ in 0..delay {
+            next(&mut echo);
+        }
+        let laps: Vec<f32> = (0..delay * 5).map(|_| next(&mut echo)).collect();
+        for lap in 1..5 {
+            let note_step = 0.8 * 0.7_f32.powi(lap as i32) * std::f32::consts::TAU * 110.0 / SR;
+            let at = lap * delay;
+            let step = laps[at - 400..at + 400]
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0, f32::max);
+            assert!(
+                step < note_step * 2.5,
+                "lap {lap}: a step of {step}, the note's is {note_step}"
+            );
         }
     }
 
@@ -852,81 +885,6 @@ mod tests {
 
     fn rms(xs: &[f32]) -> f32 {
         (xs.iter().map(|x| x * x).sum::<f32>() / xs.len().max(1) as f32).sqrt()
-    }
-
-    /// Engage at ~90 BPM, capture one beat of a 200 Hz tone, then feed the
-    /// silence of a lifted needle for `secs`. Returns the output.
-    fn throw_and_swap(hold: bool, secs: f32) -> Vec<f32> {
-        let mut echo = EchoOut::new(SR);
-        let beat = (SR * 60.0 / 90.0) as usize;
-        echo.engage(beat, DEFAULT_FEEDBACK, one_pole_coeff(DEFAULT_LPF_HZ, SR));
-        for i in 0..beat {
-            let _ = step(&mut echo, 0.5 * (i as f32 * 2.0 * PI * 200.0 / SR).sin());
-        }
-        echo.set_hold(hold);
-        (0..(SR * secs) as usize)
-            .map(|_| step(&mut echo, 0.0))
-            .collect()
-    }
-
-    /// Traditional one-turntable dub (Daniel, 2026-10-06): throw the last
-    /// phrase into the echo, HOLD it while the record is swapped — 10 to
-    /// 20 s — then drop the needle on the next tune. Held, the echo is
-    /// still there at the end of a 20 s swap, within 3 dB, and never louder
-    /// than it started.
-    #[test]
-    fn hold_keeps_the_echo_alive_through_a_record_swap() {
-        let out = throw_and_swap(true, 20.0);
-        let sr = SR as usize;
-        let early = rms(&out[sr..2 * sr]);
-        let late = rms(&out[19 * sr..20 * sr]);
-        assert!(early > 0.05, "nothing captured: {early}");
-        assert!(late > early * 0.7, "held echo faded: {early} → {late}");
-        assert!(late <= early * 1.01, "held echo grew: {early} → {late}");
-    }
-
-    /// The contrast: at the default feedback it is gone long before the
-    /// next record is down — the reason HOLD exists.
-    #[test]
-    fn without_hold_the_echo_is_gone_before_the_swap_ends() {
-        let out = throw_and_swap(false, 20.0);
-        let sr = SR as usize;
-        let early = rms(&out[sr..2 * sr]);
-        let late = rms(&out[10 * sr..11 * sr]);
-        assert!(
-            late < early * 0.01,
-            "echo outlived the swap: {early} → {late}"
-        );
-    }
-
-    /// HOLD off: the held loop decays the normal way.
-    #[test]
-    fn releasing_hold_lets_the_echo_decay() {
-        let mut echo = EchoOut::new(SR);
-        let beat = (SR * 60.0 / 90.0) as usize;
-        echo.engage(beat, DEFAULT_FEEDBACK, one_pole_coeff(DEFAULT_LPF_HZ, SR));
-        for i in 0..beat {
-            let _ = step(&mut echo, 0.5 * (i as f32 * 2.0 * PI * 200.0 / SR).sin());
-        }
-        echo.set_hold(true);
-        let held: Vec<f32> = (0..SR as usize * 3).map(|_| step(&mut echo, 0.0)).collect();
-        echo.set_hold(false);
-        let after: Vec<f32> = (0..SR as usize * 10)
-            .map(|_| step(&mut echo, 0.0))
-            .collect();
-        let sr = SR as usize;
-        assert!(rms(&after[9 * sr..]) < rms(&held[2 * sr..]) * 0.01);
-    }
-
-    /// Turning the echo off clears HOLD, so the next throw decays as
-    /// normal instead of hanging on forever.
-    #[test]
-    fn turning_the_echo_off_clears_hold() {
-        let mut echo = EchoOut::new(SR);
-        echo.engage(1_000, DEFAULT_FEEDBACK, 1.0);
-        echo.set_hold(true);
-        echo.release();
-        assert!(!echo.is_held());
     }
 
     /// Pressed again inside the capture beat: nothing was muted, nothing

@@ -82,8 +82,6 @@ struct DeckColumnState: Equatable {
     var loopLegends = LoopEngine.Legends()
     var echoEnabled: Bool = false
     var echoEngaged: Bool = false
-    /// HOLD on the echo: the thrown beat sustains through a record swap.
-    var echoHeld: Bool = false
     var hasTrack: Bool = false
     /// THRU: a live record with no track loaded. Echo out is the
     /// one-turntable throw, so it answers here too. The column then draws
@@ -99,15 +97,14 @@ struct DeckColumnState: Equatable {
     var scratch: [ScratchPadState] = (0..<SampleBank.quickScratchCount).map {
         ScratchPadState(pad: $0)
     }
-    /// Whether the source switch grows its `DUB FX` position — the FX
-    /// channel is a Preferences opt-in (F-38).
+    /// Whether the source switch grows its `DUB FX` position: on deck B,
+    /// once it is switched on in Preferences (F-38).
     var fxAvailable: Bool = false
-    /// The key on KEY LOCK, from the map; `nil` until bound.
-    var keyLockLegend: String?
+    /// Whether PLAY is lit on the controller that stands in for the
+    /// turntables; `nil` with no such controller (`ControllerDeckSwitch`).
+    var controllerPlays: Bool?
     /// The key on ECHO OUT, from the map; `nil` until bound.
     var echoLegend: String?
-    /// The key on HOLD, from the map; `nil` until bound.
-    var echoHoldLegend: String?
 }
 
 /// One Quick Scratch pad as the column draws it.
@@ -133,17 +130,8 @@ struct ScratchPadState: Equatable, Identifiable {
 struct DeckColumnHeader: Equatable {
     var trackTitle: String?
     var trackArtist: String?
-    /// M14 key lock: what the DJ set, and what the engine is doing with
-    /// it (0 off · 1 standby · 2 engaged).
-    var keyLockOn: Bool = false
-    var keyLockState: UInt8 = 0
-    /// Steadying, as the engine has it (0 off · 1 on, nothing held for
-    /// now · 2 held to its tempo).
-    var steadyState: UInt8 = 0
     /// A THRU deck's tempo — the record's, tracked or tapped.
     var thruTempo: ThruTempoReadout?
-    /// The grid follows the band: STEADY is offered only then.
-    var gridMoves: Bool = false
     /// A track that goes with the one playing (`MatchSuggestion`), on the
     /// playing deck only; `nil` with none or with it off in Preferences.
     var suggestion: String?
@@ -160,11 +148,7 @@ struct DeckColumnHeader: Equatable {
     init(_ state: DeckHeaderState, suggestion: String? = nil, scratch: ScratchBadge? = nil) {
         trackTitle = state.trackTitle
         trackArtist = state.trackArtist
-        keyLockOn = state.keyLockOn
-        keyLockState = state.keyLockState
-        steadyState = state.steadyState
         thruTempo = state.thruTempo
-        gridMoves = state.followingGrid
         self.suggestion = suggestion
         sourceControl = state.sourceControl
         sourceControlOverridden = state.sourceControlOverridden
@@ -201,7 +185,6 @@ struct DeckColumnCallbacks {
     /// LOOP: into the marked length, or out of the running loop.
     var onToggleLoop: () -> Void = {}
     var onEchoToggle: () -> Void = {}
-    var onEchoHold: () -> Void = {}
     /// A tap on the BPM — THRU or track, `MainViewModel.tapBpm`.
     var onTapTempo: () -> Void = {}
     /// The track BPM's right-click, as in Prep's header: 2×, ½, back to
@@ -228,8 +211,9 @@ struct DeckColumnCallbacks {
     var onSetTimecode: () -> Void = {}
     var onSetThru: () -> Void = {}
     var onSetFx: () -> Void = {}
-    /// M14 key lock on / off. `nil` hides the button — Prep has no
-    /// platter to hold a pitch against.
+    /// ▶ with a controller: its own PLAY.
+    var onControllerPlay: () -> Void = {}
+    /// Key lock on / off: the key over the strip.
     var onToggleKeyLock: (() -> Void)? = nil
     /// Steadying on / off, for a deck whose grid follows its band.
     var onToggleSteady: (() -> Void)? = nil
@@ -520,13 +504,12 @@ struct DeckColumn<Overview: View>: View {
     }
 
     /// Which deck, what drives it, and how: the letter, INT · TC · THRU,
-    /// KEY LOCK, STEADY on a grid that moves, MASTER.
+    /// MASTER. Key lock and steadying are on the numbers they hold
+    /// (`DeckTempoHeader`).
     private var sourceRow: some View {
         HStack(spacing: 6) {
             deckTile
             sourceSwitch
-            keyLockButton
-            steadyButton
             masterChip
         }
         .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
@@ -586,7 +569,18 @@ struct DeckColumn<Overview: View>: View {
         }
     }
 
+    @ViewBuilder
     private var sourceSwitch: some View {
+        if let plays = state.controllerPlays {
+            ControllerDeckSwitch(
+                plays: plays, fx: state.fxAvailable ? false : nil,
+                onPlay: callbacks.onControllerPlay, onFx: callbacks.onSetFx)
+        } else {
+            vinylSwitch
+        }
+    }
+
+    private var vinylSwitch: some View {
         // Always drawn, and `.internalPlay` — not `.off` — when the
         // deck has no timecode input. A deck with no input *is* on its
         // internal clock; `.off` left the INT segment unlit, so it
@@ -607,83 +601,6 @@ struct DeckColumn<Overview: View>: View {
             showFx: state.fxAvailable,
             onFx: callbacks.onSetFx)
             .fixedSize()
-    }
-
-    /// M14 key lock, in words beside the source (Daniel, 2026-12-25): it
-    /// was a note symbol squeezed between the key and the pitch, and a
-    /// switch does not belong between two numbers.
-    ///
-    /// **Two states, not one.** It lights from `keyLockOn` (the DJ's
-    /// switch, immediate on tap); how strongly reports what the engine is
-    /// doing — outlined while the platter sits at unity or a loop has it
-    /// bypassed, filled once the stretcher is holding a pitch. A single lit
-    /// state would claim work that is not happening at +0.0 %.
-    @ViewBuilder
-    private var keyLockButton: some View {
-        if let toggle = callbacks.onToggleKeyLock, !state.isThru {
-            let on = state.header.keyLockOn
-            wordSwitch(
-                "KEY LOCK", on: on, working: state.header.keyLockState == 2,
-                legend: state.keyLockLegend, action: toggle)
-                .help(on
-                      ? "Key lock on — the pitch holds while the platter moves the tempo"
-                      : "Key lock off — pitch rides the platter, like a record")
-                .accessibilityLabel("Key lock")
-                .accessibilityValue(on ? "on" : "off")
-                .mappable(.keyLock(state.side))
-        }
-    }
-
-    /// Steadying (Alpha): hold a record whose grid follows its band at one
-    /// tempo while a second record is brought in, and let the band play as
-    /// it played otherwise. Only on such a record — one with an even grid
-    /// has one tempo already, and a switch that does nothing is a switch
-    /// too many. Lit as the key lock is.
-    @ViewBuilder
-    private var steadyButton: some View {
-        if let toggle = callbacks.onToggleSteady, !state.isThru,
-           state.header.gridMoves || state.header.steadyState != 0 {
-            let on = state.header.steadyState != 0
-            wordSwitch(
-                "STEADY", on: on, working: state.header.steadyState == 2, legend: nil,
-                action: toggle)
-                .help(on
-                      ? "Steady on — the record is held to its tempo; turn it off to let the band play as it played"
-                      : "Steady off — the band plays as it played. Turn it on to hold one tempo while you mix")
-                .accessibilityLabel("Steady")
-                .accessibilityValue(on ? "on" : "off")
-        }
-    }
-
-    /// The control accent, not the deck's tint: a lit control means "on"
-    /// on either deck (`DubColor.controlAccent`).
-    private func wordSwitch(
-        _ title: String, on: Bool, working: Bool, legend: String?, action: @escaping () -> Void
-    ) -> some View {
-        let tint = DubColor.controlAccent
-        let filled = on && working
-        return HStack(spacing: DubSpacing.xs) {
-            Text(title)
-                .font(DubFont.caps)
-                .tracking(DubFont.controlTracking)
-                .foregroundStyle(filled ? DubColor.surface0 : on ? tint : DubColor.textSecondary)
-            if let legend, mapping == nil {
-                DubKeycap(key: legend, lit: on)
-            }
-        }
-        .fixedSize()
-        // Map mode puts its cap at the leading end: the word moves over.
-        .padding(.leading, mapping == nil ? 0 : DubSpacing.lg)
-        .padding(.horizontal, 6)
-        .frame(height: 22)
-        .background(filled ? tint : on ? tint.opacity(0.16) : DubColor.surface2)
-        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(on ? tint : DubColor.divider, lineWidth: 1))
-        .contentShape(Rectangle())
-        .onPressDown(perform: action)
-        .accessibilityAddTraits(.isButton)
     }
 
     /// One line each: the numbers that shared these rows are over the
@@ -942,14 +859,7 @@ struct DeckColumn<Overview: View>: View {
                 }
                 .frame(width: geo.size.width - (echo > 0 ? echo + DubSpacing.sm : 0))
                 if state.echoEnabled {
-                    // HOLD belongs to the one-turntable dub set the DUB FX
-                    // channel is for; without that opt-in the echo is the
-                    // one ECHO OUT it always was (Daniel, 2026-10-06).
-                    HStack(spacing: DubSpacing.xs) {
-                        echoButton
-                        if state.fxAvailable { holdButton }
-                    }
-                    .frame(width: echo)
+                    echoButton.frame(width: echo)
                 }
             }
         }
@@ -971,62 +881,21 @@ struct DeckColumn<Overview: View>: View {
     }
 
     private var echoButton: some View {
-        echoFace(
-            state.fxAvailable ? "OUT" : "ECHO OUT", legend: state.echoLegend,
-            on: state.echoEngaged, live: state.hasTrack || state.isThru, tint: DubColor.controlAccent)
-            .onPressDown(enabled: state.hasTrack || state.isThru) { callbacks.onEchoToggle() }
-            .help("Echo out — cut the dry signal and hand the deck to the echo")
-            .mappable(.echoOut(state.side))
-    }
-
-    /// HOLD — a toggle, live only while the echo is on. The thrown beat
-    /// sustains just under endless, so it carries the room while the
-    /// needle comes up and the next record goes down; HOLD again lets it
-    /// decay, OUT cuts it. Violet, the echo's own colour, not the amber
-    /// every "on" on the surface wears: a different state of the same
-    /// sound, and the one you must not forget is on.
-    private var holdButton: some View {
-        echoFace(
-            "HOLD", legend: state.echoHoldLegend, on: state.echoHeld, live: state.echoEngaged,
-            tint: DubColor.echo)
-            .onPressDown(enabled: state.echoEngaged) { callbacks.onEchoHold() }
-            .help("Hold the echo through a record swap — tap again to let it go")
-            .mappable(.echoHold(state.side))
-    }
-
-    /// The key beside the words, or under them when two buttons share the
-    /// place — the way ÷2 and ×2 carry theirs.
-    private func echoFace(
-        _ title: String, legend: String?, on: Bool, live: Bool, tint: Color
-    ) -> some View {
-        let ink = on ? DubColor.surface0 : live ? DubColor.textPrimary : DubColor.textPlaceholder
-        let split = state.fxAvailable
-        let word = Text(title)
-            .font(.system(size: split ? 12 : 13, weight: .bold))
-            .tracking(0.4)
-            .foregroundStyle(ink)
-            .fixedSize()
-        return Group {
-            if split {
-                VStack(spacing: 0) {
-                    word
-                    if let legend {
-                        Text(legend)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(on ? DubColor.surface0 : DubColor.textSecondary)
-                            .opacity(mapping == nil ? 1 : 0)
-                    }
-                }
-            } else {
-                HStack(spacing: DubSpacing.xs) {
-                    word
-                    if let legend {
-                        DubKeycap(
-                            key: legend, size: .lead, fill: on ? DubColor.surface0 : nil,
-                            ink: on ? tint : live ? DubColor.textPrimary : DubColor.textSecondary)
-                            .opacity(mapping == nil ? 1 : 0)
-                    }
-                }
+        let on = state.echoEngaged
+        let live = state.hasTrack || state.isThru
+        let tint = DubColor.controlAccent
+        return HStack(spacing: DubSpacing.xs) {
+            Text("ECHO OUT")
+                .font(.system(size: 13, weight: .bold))
+                .tracking(0.4)
+                .foregroundStyle(
+                    on ? DubColor.surface0 : live ? DubColor.textPrimary : DubColor.textPlaceholder)
+                .fixedSize()
+            if let legend = state.echoLegend {
+                DubKeycap(
+                    key: legend, size: .lead, fill: on ? DubColor.surface0 : nil,
+                    ink: on ? tint : live ? DubColor.textPrimary : DubColor.textSecondary)
+                    .opacity(mapping == nil ? 1 : 0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1037,6 +906,9 @@ struct DeckColumn<Overview: View>: View {
                 .strokeBorder(on ? tint : DubColor.divider, lineWidth: 1))
         .contentShape(Rectangle())
         .accessibilityAddTraits(.isButton)
+        .onPressDown(enabled: live) { callbacks.onEchoToggle() }
+        .help("Echo out — cut the dry signal and hand the deck to the echo")
+        .mappable(.echoOut(state.side))
     }
 }
 

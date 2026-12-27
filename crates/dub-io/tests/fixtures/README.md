@@ -12,6 +12,15 @@ Each file is the same source signal — a 0.5-second 440 Hz stereo tone at
 | `tone-aac.m4a` | M4A (AAC) | AAC-LC @ 192 kbps | ISO MP4 |
 | `tone-alac.m4a` | M4A (ALAC) | Apple Lossless | ISO MP4 |
 
+`noise-then-tone-no-header.mp3` is another thing: a second of noise, then a
+tone, variable bitrate and no Xing header. Its length can only be worked out
+from the loud start and comes out a second short:
+
+    ffmpeg -f lavfi -i "anoisesrc=d=1.2:a=0.8:r=44100:seed=1,lowpass=16000" \
+      -f lavfi -i "sine=f=440:d=2.4:r=44100" \
+      -filter_complex "[0][1]concat=n=2:v=0:a=1" -ac 1 -q:a 5 \
+      -write_xing 0 -id3v2_version 0 noise-then-tone-no-header.mp3
+
 Used by `crates/dub-io/tests/format_coverage.rs`. Total ≈ 224 KB; small
 enough to live in the repo without bloating clones.
 

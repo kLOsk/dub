@@ -212,7 +212,13 @@ pub struct AnalysisJob {
     /// The DJ asked for this pass by name ([`Library::reanalyze_prepare`]),
     /// so its grid takes the active slot from an imported one.
     claims_grid: bool,
+    /// The grid the DJ had tapped when the pass began. Another one at the
+    /// end was tapped while it ran, and is newer than what it found.
+    tapped: Option<TappedGrid>,
 }
+
+/// A tapped grid by its content: anchor, tempo and where the 1 is.
+type TappedGrid = (f64, f64, i64);
 
 /// Chromaprint computed during the lock-free phase, pending
 /// upsert + attach in [`Library::analyze_commit`].
@@ -297,6 +303,47 @@ pub struct LoudnessJob {
 pub struct MeasuredLoudness {
     lufs_i: Option<f64>,
     sample_peak_dbfs: f64,
+}
+
+/// Which detector writes the `auto` keys. Raise it with a better one and
+/// every key it didn't write is heard again.
+const KEY_DETECTOR: i64 = 2;
+
+/// A song to hear the key of again: what [`Library::next_key_owed`] hands
+/// to [`hear_key`], which needs no database.
+pub struct KeyJob {
+    track_id: String,
+    file_path: PathBuf,
+}
+
+impl KeyJob {
+    /// The song.
+    #[must_use]
+    pub fn track_id(&self) -> &str {
+        &self.track_id
+    }
+}
+
+/// What [`hear_key`] heard, for [`Library::key_commit`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeardKey {
+    /// The key in Camelot.
+    pub camelot: &'static str,
+    /// The detector's belief in it, 0 to 1.
+    pub confidence: f32,
+}
+
+/// Decode the job's file and hear its key, and nothing else. Lock-free,
+/// like [`analyze_compute`]. `None` where there is no key, or no song.
+#[must_use]
+pub fn hear_key(job: &KeyJob) -> Option<HeardKey> {
+    let track = dub_io::Track::load_from_path(&job.file_path).ok()?;
+    let key =
+        dub_spectral::analyze_key(track.samples(), track.sample_rate(), track.channels()).ok()?;
+    (key.confidence > 0.0).then(|| HeardKey {
+        camelot: key.camelot(),
+        confidence: key.confidence,
+    })
 }
 
 /// Decode the job's file and measure its loudness, and nothing else.
@@ -526,6 +573,7 @@ impl Library {
             file_path,
             octave,
             claims_grid: false,
+            tapped: self.active_tap(track_id)?,
         })
     }
 
@@ -620,8 +668,18 @@ impl Library {
         // the next auto pass. Demotion now happens at commit (not
         // before compute), so an analysis that fails mid-flight no
         // longer strands the track without its user_tap grid.
+        //
+        // A grid tapped while the pass ran is the DJ's newest word, not a
+        // stale one: it stays, and the pass files its own beside it.
         let mut outcome = AnalysisOutcome::EMPTY;
-        let demoted = self.deactivate_user_tap_beatgrid(track_id)?;
+        let tapped_meanwhile = self
+            .active_tap(track_id)?
+            .is_some_and(|now| job.tapped != Some(now));
+        let demoted = if tapped_meanwhile {
+            0
+        } else {
+            self.deactivate_user_tap_beatgrid(track_id)?
+        };
         if demoted > 0 {
             eprintln!(
                 "dub-library: reanalyze demoted {demoted} active user_tap \
@@ -630,7 +688,7 @@ impl Library {
             );
         }
         if let Some(grid) = computed.grid {
-            let claims = job.claims_grid && !self.is_grid_locked(track_id)?;
+            let claims = job.claims_grid && !tapped_meanwhile && !self.is_grid_locked(track_id)?;
             if claims {
                 self.connection()
                     .execute(
@@ -1066,6 +1124,19 @@ impl Library {
             )
             .map_err(|e| LibraryError::sqlite("has_non_auto_active_key", e))?;
         Ok(n > 0)
+    }
+
+    /// The grid the DJ tapped, while it is the active one.
+    fn active_tap(&self, track_id: &str) -> Result<Option<TappedGrid>> {
+        self.connection()
+            .query_row(
+                "SELECT anchor_secs, bpm, bar_phase FROM track_beatgrids \
+                 WHERE track_id = ?1 AND source = 'user_tap' AND is_active = 1",
+                params![track_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| LibraryError::sqlite("active_tap", e))
     }
 
     /// Demote any active `user_tap` beatgrid row for `track_id` to
@@ -1691,23 +1762,104 @@ impl Library {
         self.connection()
             .execute(
                 "INSERT INTO track_keys \
-                 (track_id, source, key_notation, original_notation, confidence, is_active, captured_at) \
-                 VALUES (?1, 'auto', ?2, ?2, ?3, ?4, strftime('%s','now')) \
+                 (track_id, source, key_notation, original_notation, confidence, is_active, \
+                  captured_at, detector) \
+                 VALUES (?1, 'auto', ?2, ?2, ?3, ?4, strftime('%s','now'), ?5) \
                  ON CONFLICT(track_id, source) DO UPDATE SET \
                      key_notation      = excluded.key_notation, \
                      original_notation = excluded.original_notation, \
                      confidence        = excluded.confidence, \
                      is_active         = excluded.is_active, \
-                     captured_at       = excluded.captured_at",
+                     captured_at       = excluded.captured_at, \
+                     detector          = excluded.detector",
                 params![
                     track_id,
                     camelot,
                     f64::from(confidence),
-                    if is_active { 1 } else { 0 }
+                    if is_active { 1 } else { 0 },
+                    KEY_DETECTOR
                 ],
             )
             .map_err(|e| LibraryError::sqlite("upsert_auto_key", e))?;
         Ok(())
+    }
+
+    /// A song whose key is from an older detector, or `None` once there is
+    /// none left. The DJ's collection first, and the songs on a disk that is
+    /// away not at all.
+    pub fn next_key_owed(&self) -> Result<Option<KeyJob>> {
+        let mut query = self
+            .connection()
+            .prepare(
+                "SELECT t.id FROM track_keys k JOIN tracks t ON t.id = k.track_id \
+                 WHERE k.source = 'auto' AND COALESCE(k.detector, 1) < ?1 \
+                   AND EXISTS (SELECT 1 FROM track_files f \
+                               WHERE f.track_id = t.id AND f.is_missing = 0) \
+                 ORDER BY t.in_collection DESC, k.is_active DESC, t.updated_at DESC",
+            )
+            .map_err(|e| LibraryError::sqlite("next_key_owed_prepare", e))?;
+        let ids = query
+            .query_map(params![KEY_DETECTOR], |r| r.get::<_, String>(0))
+            .map_err(|e| LibraryError::sqlite("next_key_owed", e))?;
+        for id in ids {
+            let track_id = id.map_err(|e| LibraryError::sqlite("next_key_owed_row", e))?;
+            if let Ok((_, file_path)) = self.track_analysis_keys(&track_id) {
+                if file_path.exists() {
+                    return Ok(Some(KeyJob {
+                        track_id,
+                        file_path,
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// How many songs are owed one, those on a disk that is away included.
+    pub fn keys_owed(&self) -> Result<u32> {
+        self.connection()
+            .query_row(
+                "SELECT COUNT(*) FROM track_keys \
+                 WHERE source = 'auto' AND COALESCE(detector, 1) < ?1",
+                params![KEY_DETECTOR],
+                |r| r.get(0),
+            )
+            .map_err(|e| LibraryError::sqlite("keys_owed", e))
+    }
+
+    /// Store what [`hear_key`] heard: a key in place of the old one, which
+    /// stays active or not as it was, or none where there is none. Songs the
+    /// detector could not read count as done too, or they would be tried for
+    /// ever. Says whether Dub's key is the one the song shows, not an
+    /// import's.
+    pub fn key_commit(&self, job: &KeyJob, heard: Option<HeardKey>) -> Result<bool> {
+        let conn = self.connection();
+        match heard {
+            Some(key) => conn.execute(
+                "UPDATE track_keys SET key_notation = ?2, original_notation = ?2, \
+                     confidence = ?3, captured_at = strftime('%s','now'), detector = ?4 \
+                 WHERE track_id = ?1 AND source = 'auto'",
+                params![
+                    job.track_id,
+                    key.camelot,
+                    f64::from(key.confidence),
+                    KEY_DETECTOR
+                ],
+            ),
+            None => conn.execute(
+                "UPDATE track_keys SET detector = ?2 WHERE track_id = ?1 AND source = 'auto'",
+                params![job.track_id, KEY_DETECTOR],
+            ),
+        }
+        .map_err(|e| LibraryError::sqlite("key_commit", e))?;
+        conn.query_row(
+            "SELECT is_active FROM track_keys WHERE track_id = ?1 AND source = 'auto'",
+            params![job.track_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map(|active| active.unwrap_or(false))
+        .map_err(|e| LibraryError::sqlite("key_commit_active", e))
     }
 
     /// Upsert an imported key row, idempotent on `(track_id, source)`.
@@ -2986,6 +3138,73 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tap_active, 0, "stale user_tap row must be demoted");
+    }
+
+    #[test]
+    fn a_key_from_the_old_detector_is_heard_again_once() {
+        let lib = Library::open_in_memory().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let (track_id, _, _) = seed_track_with_file(&lib, &tmp, 120.0, 8.0);
+        assert!(lib.next_key_owed().unwrap().is_none(), "never analysed");
+        lib.upsert_auto_key(&track_id, "7A", 0.1, true).unwrap();
+        assert!(lib.next_key_owed().unwrap().is_none(), "the new one's");
+        let was_old = || {
+            lib.connection()
+                .execute("UPDATE track_keys SET detector = NULL", [])
+                .unwrap();
+        };
+        let key = || -> String {
+            lib.connection()
+                .query_row(
+                    "SELECT key_notation FROM track_keys WHERE is_active = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+
+        was_old();
+        let job = lib.next_key_owed().unwrap().expect("owed");
+        assert_eq!(job.track_id(), track_id);
+        let heard = HeardKey {
+            camelot: "8B",
+            confidence: 0.7,
+        };
+        assert_eq!(lib.keys_owed().unwrap(), 1);
+        assert!(lib.key_commit(&job, Some(heard)).unwrap());
+        assert_eq!(lib.keys_owed().unwrap(), 0);
+        assert_eq!(key(), "8B");
+        assert!(lib.next_key_owed().unwrap().is_none());
+
+        was_old();
+        let job = lib.next_key_owed().unwrap().expect("owed");
+        lib.key_commit(&job, None).unwrap();
+        assert_eq!(key(), "8B", "no key heard keeps the one there is");
+        assert!(lib.next_key_owed().unwrap().is_none(), "and asks no more");
+    }
+
+    /// The first analysis of a song takes seconds, and a DJ who taps the
+    /// tempo in the meantime means it: the tap used to go when it ended.
+    #[test]
+    fn a_grid_tapped_while_the_analysis_runs_stays() {
+        let lib = Library::open_in_memory().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let (track_id, _, _) = seed_track_with_file(&lib, &tmp, 120.0, 8.0);
+        for (claims, tap) in [(false, 120.5), (true, 60.0)] {
+            let job = if claims {
+                lib.reanalyze_prepare(&track_id).unwrap()
+            } else {
+                lib.analyze_prepare(&track_id).unwrap()
+            };
+            let computed = analyze_compute(&job).unwrap();
+            lib.upsert_user_tap_beatgrid(&track_id, 0.123, tap, 0)
+                .unwrap();
+            let outcome = lib.analyze_commit(&job, computed).unwrap();
+            assert!(outcome.wrote_grid && !outcome.grid_auto_is_active);
+            let grid = lib.active_beatgrid_for_track(&track_id).unwrap().unwrap();
+            assert_eq!(grid.source, "user_tap");
+            assert!((grid.bpm - tap).abs() < 1e-9);
+        }
     }
 
     /// *My Boo*, 2026-11-22: Traktor's grid at 130.09 slid 49 ms over

@@ -326,6 +326,16 @@ These are `dev-dependencies` only. They do **not** appear in any shipped binary.
   a project whose first principle is reliability on stage.
 * **License effect:** none. Permissive, GPL-compatible, no copyleft obligation.
 
+## Sounds that ship in the app
+
+All our own (`tools/samples`): Dub's gear recorded, and Daniel's voice. They are
+distributed with the app and out of a public repository, so whatever joins them
+is our own too, or under a licence or a signed agreement that allows passing the
+files on. A "royalty-free" pack usually allows using its sounds in music and not
+that.
+
+---
+
 ## Forward-looking license commitments
 
 These are not in the dep graph today. They are documented here so future work knows the constraints they will impose.

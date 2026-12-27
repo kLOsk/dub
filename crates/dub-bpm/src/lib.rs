@@ -82,7 +82,10 @@ pub use confidence::{
 };
 pub use downbeat::{refine_downbeat_backbeat, DownbeatRefinement};
 pub use estimator::{BpmEstimator, BpmEstimatorError, TempoCandidates};
-pub use follow::{follow_grid, follow_grid_always, followed_beats, local_bpm};
+pub use follow::{
+    follow_grid, follow_grid_always, followed_beats, half_a_beat_over, line_by_tap, local_bpm,
+    TappedLine,
+};
 pub use octave_profile::{
     octave_profile_from_genre, octave_profile_from_label, OctaveProfile, TempoOctave,
 };

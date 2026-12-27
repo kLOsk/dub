@@ -296,9 +296,11 @@ struct OnboardingSheet: View {
     private var audioPage: some View {
         VStack(alignment: .leading, spacing: DubSpacing.lg) {
             title("Audio")
-            micLine
+            if model.activeInterface.map(model.isController) != true { micLine }
             if let device = model.activeInterface {
-                if model.knownInterface(device) != nil {
+                if model.isController(device) {
+                    ControllerSection(name: device.name)
+                } else if model.knownInterface(device) != nil {
                     OnboardingStatusLine(
                         state: .good,
                         title: "Dub knows the \(device.name) — routing is ready",

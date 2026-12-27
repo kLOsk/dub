@@ -26,7 +26,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 
-const USAGE: &str = "usage: dub rig-coach [--tag hands|robot|loop] [--section N] \
+const USAGE: &str = "usage: dub rig-coach [--tag hands|robot|loop|suite] [--section N] \
      [--checklist PATH] [--out DIR] [--fresh] [--mute] [--list] \
      [--record [--device NAME] [--takes DIR]]";
 
@@ -52,7 +52,7 @@ struct Item {
     id: String,
     section: u32,
     section_title: String,
-    /// `hands`, `robot` or `loop`; empty when the item carries none.
+    /// `hands`, `robot`, `loop` or `suite`; empty when the item carries none.
     tag: String,
     /// The item's text with its markdown, joined onto one line.
     text: String,
@@ -1050,7 +1050,7 @@ Some prose between the heading and the items.
         assert!(items.len() > 50, "only {} items parsed", items.len());
         for i in &items {
             assert!(
-                matches!(i.tag.as_str(), "hands" | "robot" | "loop"),
+                matches!(i.tag.as_str(), "hands" | "robot" | "loop" | "suite"),
                 "item {} has tag {:?}: {}",
                 i.id,
                 i.tag,

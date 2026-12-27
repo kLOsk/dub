@@ -148,9 +148,14 @@ extension PerformanceView {
                     // `Spacer(minLength: 0)` siblings from competing
                     // with `playingColumn`'s `maxWidth: .infinity` and
                     // collapsing the strip.
-                    playingColumn(
-                        side: side, deckIdx: deckIdx,
-                        hasSource: hasSource, zoom: zoom)
+                    if model.isCuttingSample {
+                        SampleCutPane(
+                            model: model, cutter: model.sampleCutter, deck: deckState)
+                    } else {
+                        playingColumn(
+                            side: side, deckIdx: deckIdx,
+                            hasSource: hasSource, zoom: zoom)
+                    }
                 }
             }
             loadErrorOverlay(side: side, deckState: deckState)
@@ -166,9 +171,10 @@ extension PerformanceView {
         // the stack: it takes the pane's size and never sets it. As a
         // sibling, an open panel taller than the pane stretched its whole
         // deck row and pushed the other deck down (2026-11-26). Prep mode
-        // is file-only — no timecode chrome there.
+        // is file-only — no timecode chrome there, and a controller has no
+        // needle to look after.
         .overlay {
-            if waveformOrientation == .vertical, !deckState.isDubFx {
+            if waveformOrientation == .vertical, !deckState.isDubFx, !model.isOnController {
                 DeckSignalSlideOut(
                     engine: model.engine, side: side, deckIdx: deckIdx,
                     drawer: model.signalDrawer(for: side),
@@ -201,10 +207,12 @@ extension PerformanceView {
             HStack(spacing: DubSpacing.xs) {
                 OverviewJumpToStart(
                     height: DubLayout.deckColumnOverviewHeight,
-                    enabled: (side == .a ? model.deckA : model.deckB).hasTrack
+                    enabled: (side == .a ? model.deckA : model.deckB).hasTrack,
+                    legend: DubKeymap.legend(for: .toStart(side))
                 ) {
-                    model.seekDeck(side: side, absoluteSecs: 0)
+                    model.perform(.toStart(side))
                 }
+                .mappable(.toStart(side))
                 TrackOverviewView(
                     model: model, side: side, deckIdx: deckIdx,
                     orientation: .horizontal,
@@ -239,8 +247,10 @@ extension PerformanceView {
     /// Tempo, key and pitch over the deck's own strip.
     func tempoHeader(side: DeckSide, deckIdx: UInt64) -> some View {
         let deck = side == .a ? model.deckA : model.deckB
+        var state = DeckTempoState(headerState(side: side), side: side, hasTrack: deck.hasTrack)
+        state.fromFader = model.isOnController
         return DeckTempoHeader(
-            state: DeckTempoState(headerState(side: side), side: side, hasTrack: deck.hasTrack),
+            state: state,
             live: DeckTempoLive(engine: model.engine, deckIdx: deckIdx),
             callbacks: deckColumnCallbacks(side: side),
             tapSession: model.tapSession(for: side))

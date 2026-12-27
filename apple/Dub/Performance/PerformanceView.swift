@@ -55,6 +55,10 @@ struct PerformanceView: View {
     /// Callback the status-strip wordmark hits to open the About
     /// sheet — also owned by `MainView`.
     let openAbout: () -> Void
+    /// Set while a crash report waits for an answer (`CrashDesk`).
+    let openCrashReport: (() -> Void)?
+    /// Set while there is a new version (`UpdateDesk`).
+    let openUpdate: (() -> Void)?
 
     /// The decks and the sampler, observed by the whole surface; the
     /// library and the root do not, which is what the split
@@ -71,8 +75,14 @@ struct PerformanceView: View {
     @ObservedObject private var deckStoreB: DeckStore
     @ObservedObject private var samplerStore: SamplerStore
 
-    init(model: WaveformAppModel, openPreferences: @escaping () -> Void, openAbout: @escaping () -> Void) {
+    init(
+        model: WaveformAppModel, openPreferences: @escaping () -> Void,
+        openAbout: @escaping () -> Void, openCrashReport: (() -> Void)? = nil,
+        openUpdate: (() -> Void)? = nil
+    ) {
         self.model = model
+        self.openCrashReport = openCrashReport
+        self.openUpdate = openUpdate
         self.openPreferences = openPreferences
         self.openAbout = openAbout
         _deckStoreA = ObservedObject(wrappedValue: model.deckStoreA)
@@ -251,6 +261,10 @@ struct PerformanceView: View {
             // Performance only: Prep is prepared with the mouse and has
             // nothing to map, and recording less so (rig, 2026-09-26).
             showsMap: model.engineMode == .timecode && model.ripPhase == .none,
+            // Not during the music: a Dub that crashed mid-set is back for
+            // the set.
+            openCrashReport: model.hasMusic ? nil : openCrashReport,
+            openUpdate: model.hasMusic ? nil : openUpdate,
             openPreferences: openPreferences,
             openAbout: openAbout)
     }
@@ -376,7 +390,6 @@ struct PerformanceView: View {
                 double: DubKeymap.legend(for: .loopScale(side, double: true))),
             echoEnabled: model.echoOutEnabled,
             echoEngaged: deck.echoDivision != nil,
-            echoHeld: deck.echoHeld,
             hasTrack: deck.hasTrack,
             isThru: deck.isThru,
             thruHasRecord: deck.thruHasRecord,
@@ -392,10 +405,9 @@ struct PerformanceView: View {
                     legend: DubKeymap.legend(for: .quickScratch(side, pad)),
                     fault: slot.flatMap { model.sampleFaults[$0] })
             },
-            fxAvailable: model.dubFxAvailable,
-            keyLockLegend: DubKeymap.legend(for: .keyLock(side)),
-            echoLegend: DubKeymap.legend(for: .echoOut(side)),
-            echoHoldLegend: DubKeymap.legend(for: .echoHold(side)))
+            fxAvailable: model.dubFxAvailable && side == WaveformAppModel.dubFxSide,
+            controllerPlays: model.isOnController ? deck.controllerPlays : nil,
+            echoLegend: DubKeymap.legend(for: .echoOut(side)))
     }
 
     /// Where a THRU deck's record comes in, as the DJ patched it: the
@@ -437,7 +449,6 @@ struct PerformanceView: View {
             onExitLoop: { model.exitLoop(side) },
             onToggleLoop: { model.toggleLoop(side) },
             onEchoToggle: { model.toggleEchoOut(side) },
-            onEchoHold: { model.toggleEchoHold(side) },
             onTapTempo: { model.tapBpm(side) },
             onDoubleBpm: { model.scaleLoadedDeckBpm(side: side, multiplier: 2.0) },
             onHalveBpm: { model.scaleLoadedDeckBpm(side: side, multiplier: 0.5) },
@@ -466,7 +477,8 @@ struct PerformanceView: View {
             onPause: header.onPause,
             onSetTimecode: { header.onSetTimecode?() },
             onSetThru: { header.onSetThru?() },
-            onSetFx: { model.setDeckDubFx(side: side) },
+            onSetFx: { model.setDeckDubFx() },
+            onControllerPlay: { model.pressControllerPlay(side: side) },
             onToggleKeyLock: { model.toggleKeyLock(side: side) },
             onToggleSteady: { model.toggleSteady(side: side) })
     }
@@ -491,20 +503,24 @@ struct PerformanceView: View {
             hands: rigHands,
             read: rigReading(side: side)
         ) {
-            SourceControlView(
-                status: .fx,
-                overridden: deck.controlOverridden,
-                isPlaying: deck.isPlaying,
-                side: side,
-                onInternal: {
-                    header.onSetInternal?()
-                    model.play(side: side)
-                },
-                onPause: header.onPause,
-                onTimecode: { header.onSetTimecode?() },
-                onThru: { header.onSetThru?() },
-                showFx: true)
-            .fixedSize()
+            if model.isOnController {
+                ControllerDeckSwitch(fx: true, onFx: { header.onSetTimecode?() })
+            } else {
+                SourceControlView(
+                    status: .fx,
+                    overridden: deck.controlOverridden,
+                    isPlaying: deck.isPlaying,
+                    side: side,
+                    onInternal: {
+                        header.onSetInternal?()
+                        model.play(side: side)
+                    },
+                    onPause: header.onPause,
+                    onTimecode: { header.onSetTimecode?() },
+                    onThru: { header.onSetThru?() },
+                    showFx: true)
+                .fixedSize()
+            }
         }
     }
 
@@ -577,14 +593,14 @@ struct PerformanceView: View {
 
     /// The rack bar folded to its one-line strip — "I am browsing now".
     /// Remembered across launches, like the library's filter bar.
-    @AppStorage("dub.rackFolded") private var rackFolded: Bool = false
+    @Stored("dub.rackFolded") private var rackFolded: Bool = false
 
     // MARK: Browse mode
 
     /// Preferences ▸ Decks ▸ Browse mode: in Performance, a click in the
     /// library raises it over the deck controls, up to the track
     /// overviews; a load or a click outside it lowers it again.
-    @AppStorage(Self.browseModeKey) private var browseMode = false
+    @Stored(Self.browseModeKey) private var browseMode = false
     static let browseModeKey = "dub.browseMode"
     @State private var libraryRaised = false
     /// The library's frame in window coordinates (top-left origin), for
@@ -640,7 +656,7 @@ struct PerformanceView: View {
         browseMonitor = nil
     }
     /// The library's FILTER bar, read from the key `LibraryView` keeps.
-    @AppStorage("libraryFilterBarCollapsed") private var filterBarCollapsed: Bool = false
+    @Stored("libraryFilterBarCollapsed") private var filterBarCollapsed: Bool = false
     /// The DJ opened the rack while the filter has it folded. Session
     /// state, and dropped when the filter closes.
     @State private var rackOpenedOverFilter = false
@@ -739,7 +755,8 @@ struct PerformanceView: View {
             onUnload: { index in model.clearSampleSlot(index) },
             onQuickScratch: { index, pad in model.sampleBank.setQuickScratch(pad, for: index) },
             onRename: { index in renameSample(index) },
-            onOutput: { output in model.samplerOutput = output })
+            onOutput: { output in model.samplerOutput = output },
+            onCut: { model.beginSampleCut() })
     }
 
     /// Name a sampler slot — on its SAMPLES tile and on any Quick
@@ -772,9 +789,15 @@ struct PerformanceView: View {
             },
             cuesFrom: model.deckA.hotCuesFrom,
             cueHit: model.deckA.cueHit,
-            samples: sampleShelfState(output: nil),
+            samples: prepSampleShelfState,
             hasTrack: model.deckA.hasTrack,
             isPlaying: model.deckA.isPlaying)
+    }
+
+    private var prepSampleShelfState: SampleShelfState {
+        var shelf = sampleShelfState(output: nil)
+        shelf.cutter = model.isCuttingSample ? .marking : model.canCutSample ? .ready : .off
+        return shelf
     }
 
     private var prepRackCallbacks: PrepRackCallbacks {

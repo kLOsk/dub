@@ -1,0 +1,1194 @@
+//! Dub played without anyone at the decks: what an FLX2 says goes in as the
+//! bytes it sends, the app's calls come in between as the app makes them, and
+//! what the room and the headphones get is measured. No sound card, so an
+//! evening takes seconds.
+
+use std::f64::consts::TAU;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use assert_no_alloc::{assert_no_alloc, AllocDisabler};
+use dub_engine::realtime::RealtimeContext;
+
+use super::*;
+use crate::{
+    lock_state, ControlMode, EngineState, LibraryBeatGrid, RigBox, RigChange, RigMove,
+    SamplerOutput,
+};
+
+#[global_allocator]
+static A: AllocDisabler = AllocDisabler;
+
+const SR: f64 = 48_000.0;
+const BLOCK: usize = 256;
+/// The FLX2's sound card.
+const CHANNELS: usize = 4;
+
+/// The app's level for the siren.
+const SIREN: f32 = 0.5;
+
+const PLAY: u8 = 0x0B;
+const CUE: u8 = 0x0C;
+const TOUCH: u8 = 0x36;
+const PHONES: u8 = 0x54;
+
+struct Evening {
+    dub: Arc<DubEngine>,
+    rt: RealtimeContext<'static>,
+    records: tempfile::TempDir,
+    /// What the sound card asks for at a time.
+    block: usize,
+    frames: u64,
+    /// Left side of the room and of the headphones, all evening.
+    room: Vec<f32>,
+    phones: Vec<f32>,
+}
+
+/// What `secs` of a record sound like, sample by sample from its start.
+type Sound<'a> = &'a dyn Fn(f64) -> f64;
+
+fn sine(hz: f64) -> impl Fn(f64) -> f64 {
+    move |t| 0.4 * (TAU * hz * t).sin()
+}
+
+/// Something that is never the same twice, so a place in it is a place. Up
+/// to 4 kHz: twenty millionths of a second off are 8 dB below it.
+fn babble(t: f64) -> f64 {
+    let f = 300.0 + 200.0 * (TAU * 0.037 * t).sin() + 90.0 * (TAU * 0.71 * t).sin();
+    0.3 * (TAU * f * t).sin() + 0.1 * (TAU * 61.7 * t + 3.0 * (0.9 * t).sin()).sin()
+}
+
+fn even_grid(bpm: f64) -> LibraryBeatGrid {
+    LibraryBeatGrid {
+        source: "user_tap".into(),
+        bpm,
+        anchor_secs: 0.0,
+        captured_at: 0,
+        grid_locked: true,
+        grid_drift_quality: None,
+        waveform_sidecar_path: None,
+        bar_phase: 0,
+        grid_follow: None,
+        tempo_map: None,
+    }
+}
+
+impl Evening {
+    fn begin() -> Self {
+        Self::on_blocks_of(BLOCK)
+    }
+
+    fn on_blocks_of(block: usize) -> Self {
+        let dub = DubEngine::new();
+        let (engine, handle, live_taps, link) =
+            build(DeskClock::Counted, &dub.deck_shared).unwrap();
+        dub.install_session(|| Ok(session(handle, live_taps, None, Some(Box::new(engine)))))
+            .unwrap();
+        *dub.controller_link() = Some(link);
+        let mut evening = Self {
+            dub,
+            rt: RealtimeContext::new(),
+            records: tempfile::tempdir().unwrap(),
+            block,
+            frames: 0,
+            room: Vec::new(),
+            phones: Vec::new(),
+        };
+        evening.go(0.05);
+        evening
+    }
+
+    /// Two decks with a record each, at 120, the mixer open.
+    fn with(a: Sound, b: Sound, secs: f64) -> Self {
+        let mut evening = Self::begin();
+        evening.put_on(0, a, secs, 120.0);
+        evening.put_on(1, b, secs, 120.0);
+        evening
+    }
+
+    fn record(&self, name: &str, sound: Sound, secs: f64) -> String {
+        let path = self.records.path().join(format!("{name}.wav"));
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..(secs * SR) as usize {
+            let s = sound(i as f64 / SR) as f32;
+            wav.write_sample(s).unwrap();
+            wav.write_sample(s).unwrap();
+        }
+        wav.finalize().unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Load a record and wait for its waveform and its grid.
+    fn put_on(&mut self, deck: u64, sound: Sound, secs: f64, bpm: f64) {
+        self.put_on_with(deck, sound, secs, even_grid(bpm));
+    }
+
+    fn put_on_with(&mut self, deck: u64, sound: Sound, secs: f64, grid: LibraryBeatGrid) {
+        let path = self.record(&format!("{deck}-{}", self.frames), sound, secs);
+        self.dub
+            .load_track(deck, path, Some(grid), None, Some(1.0))
+            .unwrap();
+        let since = Instant::now();
+        while self.dub.beat_grid(deck).beats.is_empty() || self.dub.peaks_len(deck) == 0 {
+            assert!(since.elapsed() < Duration::from_secs(20), "never analysed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.go(0.02);
+    }
+
+    fn now(&self) -> f64 {
+        self.frames as f64 / SR
+    }
+
+    fn says_at(&mut self, at: f64, message: [u8; 3]) {
+        let at_ns = (at * 1e9) as u64;
+        let mut link = self.dub.controller_link();
+        link.as_mut().unwrap().hear(message, at_ns);
+    }
+
+    fn says(&mut self, message: [u8; 3]) -> &mut Self {
+        self.says_at(self.now(), message);
+        self
+    }
+
+    /// Press and let go.
+    fn press(&mut self, deck: u8, note: u8) -> &mut Self {
+        self.says([0x90 | deck, note, 127]);
+        self.go(0.04);
+        self.says([0x90 | deck, note, 0])
+    }
+
+    /// Put a knob or a fader somewhere, both halves of it.
+    fn set(&mut self, channel: u8, control: u8, at: f64) -> &mut Self {
+        let value = (at * 16_383.0).round() as u16;
+        self.says([0xB0 | channel, control, (value >> 7) as u8]);
+        self.says([0xB0 | channel, control + 32, (value & 127) as u8])
+    }
+
+    fn volume(&mut self, deck: u8, at: f64) -> &mut Self {
+        self.set(deck, 0x13, at)
+    }
+
+    fn crossfader(&mut self, at: f64) -> &mut Self {
+        self.set(6, 0x1F, at)
+    }
+
+    fn tempo(&mut self, deck: u8, at: f64) -> &mut Self {
+        self.set(deck, 0x00, at)
+    }
+
+    /// Where the session keeps an engine that has no sound card.
+    fn parked<T>(&self, then: impl FnOnce(&mut Option<Box<Engine>>) -> T) -> T {
+        match &mut *lock_state(&self.dub.state) {
+            EngineState::Running(running) => then(&mut running.parked_engine),
+            EngineState::Stopped => panic!("the session is gone"),
+        }
+    }
+
+    fn block(&mut self) {
+        let mut engine = self.parked(Option::take).expect("an engine");
+        let mut out = vec![0.0_f32; self.block * CHANNELS];
+        let rt = &mut self.rt;
+        let mut render = || engine.render_routed(rt, &mut out, CHANNELS, &[Some(0), Some(2)]);
+        // The inputs arrive in boxes that the first block frees.
+        if self.frames == 0 {
+            render();
+        } else {
+            assert_no_alloc(render);
+        }
+        self.parked(|slot| *slot = Some(engine));
+        for frame in out.chunks_exact(CHANNELS) {
+            for s in frame {
+                assert!(s.is_finite() && s.abs() <= 1.0, "{s} at {} s", self.now());
+            }
+            self.room.push(frame[0]);
+            self.phones.push(frame[2]);
+        }
+        self.frames += self.block as u64;
+    }
+
+    fn go(&mut self, secs: f64) -> &mut Self {
+        let end = self.now() + secs;
+        while self.now() < end - 1e-9 {
+            self.block();
+        }
+        self
+    }
+
+    /// The top of `deck`'s wheel under a hand that goes along `hand` (seconds
+    /// of record, from 0) for `secs`. Looked at once a millisecond, as USB
+    /// does, and a block hears what was said before it began: told of the
+    /// hand while it renders, it had no gaps to guess in, and the crackle of
+    /// 2026-12-26 passed every test.
+    fn hand(&mut self, deck: u8, hand: impl Fn(f64) -> f64, secs: f64) -> &mut Self {
+        const STEP: f64 = 1.8 / 415.0;
+        /// From the wheel to the audio thread.
+        const ON_ITS_WAY: f64 = 0.001;
+        let (start, mut said, mut ms) = (self.now(), 0.0, 0);
+        while f64::from(ms) * 0.001 <= secs {
+            loop {
+                let t = f64::from(ms) * 0.001;
+                if t > secs || start + t + ON_ITS_WAY > self.now() {
+                    break;
+                }
+                let x = (hand(t) / STEP + 0.4).floor();
+                if x != said {
+                    let value = 64.0 + (x - said).clamp(-60.0, 60.0);
+                    self.says_at(start + t, [0xB0 | deck, 0x22, value as u8]);
+                }
+                said = x;
+                ms += 1;
+            }
+            self.block();
+        }
+        self
+    }
+
+    fn place(&self, deck: u64) -> f64 {
+        self.dub.deck_shared[deck as usize].load_position_secs()
+    }
+
+    fn last(&self, secs: f64) -> &[f32] {
+        &self.room[self.room.len() - (secs * SR) as usize..]
+    }
+
+    fn last_phones(&self, secs: f64) -> &[f32] {
+        &self.phones[self.phones.len() - (secs * SR) as usize..]
+    }
+}
+
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0, |m, s| m.max(s.abs()))
+}
+
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+}
+
+/// How much of `hz` is in `x`: the amplitude of that sine.
+fn level(x: &[f32], hz: f64) -> f64 {
+    let (mut re, mut im, mut w) = (0.0, 0.0, 0.0);
+    for (i, s) in x.iter().enumerate() {
+        let window = 0.5 - 0.5 * (TAU * i as f64 / x.len() as f64).cos();
+        let at = TAU * hz * i as f64 / SR;
+        re += f64::from(*s) * window * at.cos();
+        im += f64::from(*s) * window * at.sin();
+        w += window;
+    }
+    2.0 * re.hypot(im) / w
+}
+
+/// The frequency of the sine in `x`, near `hz`: how far its phase moves
+/// from the first half to the second.
+fn pitch(x: &[f32], hz: f64) -> f64 {
+    let half = x.len() / 2;
+    let phase = |part: &[f32]| {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, s) in part.iter().enumerate() {
+            let window = 0.5 - 0.5 * (TAU * i as f64 / part.len() as f64).cos();
+            let at = TAU * hz * i as f64 / SR;
+            re += f64::from(*s) * window * at.cos();
+            im -= f64::from(*s) * window * at.sin();
+        }
+        im.atan2(re)
+    };
+    let moved = phase(&x[half..]) - phase(&x[..half]) - TAU * hz * half as f64 / SR;
+    let moved = moved - TAU * (moved / TAU).round();
+    hz + moved / TAU * SR / half as f64
+}
+
+/// The worst sample that is not what a sine of `hz` goes on with, as a part
+/// of its level: a click, a gap, a jump.
+fn worst_break(x: &[f32], hz: f64) -> f64 {
+    let k = 2.0 * (TAU * hz / SR).cos();
+    let top = f64::from(peak(x));
+    x.windows(3)
+        .map(|w| (f64::from(w[2]) - k * f64::from(w[1]) + f64::from(w[0])).abs() / top)
+        .fold(0.0, f64::max)
+}
+
+/// What of `x` is above `hz`, in dB of all of it: 24 dB an octave.
+fn above(x: &[f32], hz: f64) -> f64 {
+    let mut y: Vec<f64> = x.iter().map(|s| f64::from(*s)).collect();
+    for q in [0.541, 1.307] {
+        let w = TAU * hz / SR;
+        let (alpha, cos) = (w.sin() / (2.0 * q), w.cos());
+        let (b, a0, a1, a2) = ((1.0 + cos) / 2.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        for s in &mut y {
+            let out = (b * (*s - 2.0 * x1 + x2) - a1 * y1 - a2 * y2) / a0;
+            (x2, x1, y2, y1) = (x1, *s, y1, out);
+            *s = out;
+        }
+    }
+    let top = y.iter().map(|s| s * s).sum::<f64>() / y.len() as f64;
+    20.0 * (top.sqrt() / rms(x)).log10()
+}
+
+/// How many samples later than `lag` the last half of `x` is itself again,
+/// and how far off it is even so, in dB.
+fn repeats(x: &[f32], lag: usize) -> (i64, f64) {
+    let x = &x[x.len() - lag * 2 - 100..];
+    let miss = |later: i64| {
+        let from = lag as i64 + later;
+        let off = (100 + lag..x.len()).map(|i| x[i] - x[(i as i64 - from) as usize]);
+        rms(&off.collect::<Vec<_>>())
+    };
+    let later = (-50..=50)
+        .min_by(|a, b| miss(*a).total_cmp(&miss(*b)))
+        .unwrap();
+    (later, 20.0 * (miss(later) / rms(x)).log10())
+}
+
+#[test]
+fn a_mix_from_one_record_into_the_next() {
+    let mut dub = Evening::with(&sine(220.0), &sine(330.0), 60.0);
+    dub.volume(1, 0.0).press(0, PLAY).go(1.0);
+    assert!((level(dub.last(0.5), 220.0) - 0.4).abs() < 0.004);
+    // The next one, in the headphones only.
+    dub.press(1, PHONES).press(1, PLAY).go(1.0);
+    assert!(level(dub.last(0.5), 330.0) < 1e-4, "heard before its time");
+    assert!((level(dub.last_phones(0.5), 330.0) - 0.4).abs() < 0.004);
+    // In with it, then the first one out with the crossfader.
+    for i in 0..=100 {
+        dub.volume(1, f64::from(i) / 100.0).go(0.02);
+    }
+    dub.go(0.5);
+    assert!((level(dub.last(0.4), 220.0) - 0.4).abs() < 0.01);
+    assert!((level(dub.last(0.4), 330.0) - 0.4).abs() < 0.01);
+    for i in 0..=100 {
+        dub.crossfader(0.5 + f64::from(i) / 200.0).go(0.01);
+    }
+    dub.go(0.5);
+    assert!(level(dub.last(0.4), 220.0) < 1e-4);
+    assert!((level(dub.last(0.4), 330.0) - 0.4).abs() < 0.004);
+}
+
+#[test]
+fn a_loop_is_its_beats_long_and_has_no_seam() {
+    // 200 Hz goes into a beat of 120 a whole number of times, so a loop that
+    // is right to the sample has nothing to hear in it.
+    let mut dub = Evening::with(&sine(200.0), &babble, 60.0);
+    for deck in 0..2 {
+        dub.press(deck, PLAY);
+    }
+    dub.go(9.0);
+    for beats in [1.0, 2.0, 4.0, 8.0, 0.5, 0.25] {
+        let lag = (beats * 0.5 * SR) as usize;
+        for (deck, other) in [(0_u8, 1_u8), (1, 0)] {
+            dub.volume(other, 0.0).volume(deck, 1.0).go(0.1);
+            dub.dub.set_reverse_loop(u64::from(deck), beats).unwrap();
+            dub.go(beats * 0.5 + 0.2);
+            dub.go(beats + 0.2);
+            let heard = dub.last(beats + 0.2);
+            if deck == 0 {
+                let seam = worst_break(heard, 200.0);
+                assert!(seam < 0.004, "{beats} beats: a break of {seam}");
+            } else {
+                let (later, same) = repeats(heard, lag);
+                println!("{beats} beats: {later} samples late, {same:.1} dB off");
+                assert!(later.abs() <= 2, "{beats} beats: {later} samples late");
+                assert!(same < -8.0, "{beats} beats: {same} dB");
+            }
+            dub.dub.clear_loop(u64::from(deck)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_loop_halved_and_doubled_while_it_runs() {
+    let mut dub = Evening::with(&babble, &babble, 60.0);
+    dub.volume(1, 0.0).press(0, PLAY).go(8.0);
+    dub.dub.set_reverse_loop(0, 4.0).unwrap();
+    dub.go(2.5);
+    let start = (dub.place(0) / 2.0).floor() * 2.0;
+    for beats in [2.0, 1.0, 0.5, 1.0, 2.0, 4.0, 8.0] {
+        let len = beats * 0.5;
+        dub.dub.set_manual_loop(0, start, start + len).unwrap();
+        dub.go(len + 0.1);
+        for _ in 0..40 {
+            dub.go(len / 20.0);
+            let at = dub.place(0);
+            assert!((start..start + len + 0.001).contains(&at), "{beats}: {at}");
+        }
+        dub.go(len);
+        let (later, same) = repeats(dub.last(len * 2.0 + 0.01), (len * SR) as usize);
+        assert!(
+            later.abs() <= 2 && same < -8.0,
+            "{beats}: {later}, {same} dB"
+        );
+    }
+    // Out of it, and on from there.
+    dub.dub.clear_loop(0).unwrap();
+    let from = dub.place(0);
+    dub.go(10.0);
+    assert!((dub.place(0) - from - 10.0).abs() < 0.003);
+}
+
+#[test]
+fn a_hot_cue_is_where_it_was_set() {
+    let mut dub = Evening::with(&babble, &babble, 120.0);
+    for deck in 0..2 {
+        dub.press(deck, PLAY);
+    }
+    dub.go(3.0);
+    let mut worst = 0.0_f64;
+    for i in 0..60_u32 {
+        let deck = u64::from(i % 2);
+        let cue = f64::from(i * 37 % 100) + 0.123;
+        dub.dub.seek(deck, cue).unwrap();
+        dub.go(0.5);
+        worst = worst.max((dub.place(deck) - cue - 0.5).abs());
+        // And stays: nothing pulls it back to where the record was.
+        dub.go(1.0);
+        worst = worst.max((dub.place(deck) - cue - 1.5).abs());
+    }
+    println!("worst cue {:.2} ms off", worst * 1e3);
+    assert!(worst < 0.006, "{worst} s");
+}
+
+#[test]
+fn echo_out_fifty_times_is_the_same_fifty_times() {
+    let mut dub = Evening::with(&sine(440.0), &sine(110.0), 200.0);
+    dub.volume(1, 0.0).press(0, PLAY).go(2.0);
+    let mut tails = Vec::new();
+    for _ in 0..50 {
+        dub.dub
+            .engage_echo_out(0, 1.0, 120.0, 0.7, 3_000.0)
+            .unwrap();
+        dub.go(1.25);
+        let early = rms(dub.last(0.25));
+        dub.go(0.75);
+        let late = rms(dub.last(0.25));
+        tails.push((early, late));
+        dub.dub.release_echo_out(0).unwrap();
+        dub.go(1.0);
+        let back = level(dub.last(0.25), 440.0);
+        assert!((back - 0.4).abs() < 0.08, "the record came back at {back}");
+    }
+    let (first_early, first_late) = tails[2];
+    assert!(first_late < first_early * 0.8, "it does not die away");
+    for (i, (early, late)) in tails.iter().enumerate().skip(2) {
+        let off = 20.0 * (early / first_early).log10();
+        assert!(off.abs() < 1.0, "throw {i}: {off} dB off the first");
+        assert!((late / first_late - 1.0).abs() < 0.15, "throw {i}'s tail");
+    }
+}
+
+#[test]
+fn key_lock_holds_the_key_at_both_ends_of_the_fader() {
+    let mut dub = Evening::with(&sine(440.0), &sine(110.0), 120.0);
+    dub.volume(1, 0.0).press(0, PLAY).go(1.0);
+    for on in [false, true] {
+        dub.dub.set_deck_key_lock(0, on).unwrap();
+        for (at, rate) in [(1.0, 1.08), (0.0, 0.92), (0.5, 1.0)] {
+            dub.tempo(0, at).go(2.0);
+            let from = dub.place(0);
+            dub.go(4.0);
+            let ran = (dub.place(0) - from) / 4.0;
+            assert!((ran - rate).abs() < 3e-4, "runs at {ran}, not {rate}");
+            let want = if on { 440.0 } else { 440.0 * rate };
+            let heard = pitch(dub.last(0.2), want);
+            println!("key lock {on}, tempo {rate}: {heard:.2} Hz");
+            assert!((heard / want - 1.0).abs() < 1.5e-3, "{heard} for {want}");
+        }
+    }
+}
+
+#[test]
+fn the_sirens_sound_and_stop() {
+    let mut dub = Evening::with(&sine(220.0), &sine(330.0), 60.0);
+    for deck in 0..2_u64 {
+        for preset in 0..7 {
+            for knob in 0..=5_u8 {
+                dub.dub
+                    .set_siren_dub_macro(deck, f32::from(knob) / 5.0, SIREN)
+                    .unwrap();
+                dub.dub.fire_siren_preset(deck, preset, 0.0, 120.0).unwrap();
+                dub.go(0.6);
+                let heard = peak(dub.last(0.5));
+                assert!(heard > 0.05, "siren {preset} at {knob}: {heard}");
+                dub.dub.let_go_siren(deck, preset).unwrap();
+                dub.go(0.2);
+            }
+        }
+        // Whatever still echoes at the top of the knob dies away.
+        dub.dub.set_siren_dub_macro(deck, 0.0, SIREN).unwrap();
+        dub.go(20.0);
+        let rest = peak(dub.last(1.0));
+        assert!(rest < 0.01, "still at {rest} after 20 s");
+    }
+}
+
+#[test]
+fn samples_come_out_where_they_are_sent() {
+    let mut dub = Evening::with(&sine(220.0), &sine(330.0), 20.0);
+    let hits = [700.0, 900.0, 1_100.0, 1_300.0];
+    for (slot, hz) in hits.iter().enumerate() {
+        let path = dub.record(&format!("hit{slot}"), &sine(*hz), 0.4);
+        dub.dub.sampler_load(slot as u64, path).unwrap();
+    }
+    dub.go(0.1);
+    dub.crossfader(0.0).go(0.1);
+    for (slot, hz) in hits.iter().enumerate() {
+        let slot = slot as u64;
+        for (output, heard) in [
+            (SamplerOutput::DeckA, true),
+            (SamplerOutput::DeckB, false),
+            (SamplerOutput::Both, true),
+        ] {
+            dub.dub.sampler_trigger(slot, output).unwrap();
+            dub.go(0.3);
+            let at = level(dub.last(0.2), *hz);
+            assert_eq!(at > 0.05, heard, "slot {slot} on {output:?}: {at}");
+            dub.go(0.4);
+            assert!(peak(dub.last(0.1)) < 1e-4, "slot {slot} goes on");
+        }
+    }
+    // Stopped by hand.
+    dub.dub.sampler_trigger(0, SamplerOutput::Both).unwrap();
+    dub.go(0.1);
+    dub.dub.sampler_stop(0).unwrap();
+    dub.go(0.1);
+    assert!(peak(dub.last(0.05)) < 1e-3);
+}
+
+#[test]
+fn quick_scratch_gives_the_tune_back_where_it_would_be() {
+    let mut dub = Evening::with(&babble, &sine(330.0), 60.0);
+    let path = dub.record("ahh", &sine(800.0), 3.0);
+    dub.dub.sampler_load(0, path).unwrap();
+    for deck in 0..2_u8 {
+        let idx = u64::from(deck);
+        dub.press(deck, PLAY).go(4.0);
+        let (from, since) = (dub.place(idx), dub.now());
+        dub.dub.quick_scratch_engage(idx, 0).unwrap();
+        dub.says([0x90 | deck, TOUCH, 127]).go(0.1);
+        let other = 1 - deck;
+        dub.volume(other, 0.0).go(0.1);
+        dub.hand(deck, |t| 0.15 * (TAU * 2.0 * t).sin().abs(), 3.0);
+        assert!(peak(dub.last(2.0)) > 0.2, "nothing under the hand");
+        // Off the platter, and once that is up to speed again the tune back.
+        dub.says([0x90 | deck, TOUCH, 0]).go(0.4);
+        dub.dub.quick_scratch_release(idx).unwrap();
+        dub.volume(other, 1.0).go(1.0);
+        let off = dub.place(idx) - from - (dub.now() - since);
+        println!("deck {deck}: back {:+.1} ms off", off * 1e3);
+        assert!(off.abs() < 0.03, "deck {deck}: {off} s off");
+        dub.press(deck, PLAY).go(0.3);
+    }
+}
+
+#[test]
+fn dub_fx_on_one_deck_and_the_record_swap() {
+    let mut dub = Evening::with(&sine(220.0), &sine(330.0), 120.0);
+    dub.press(0, PLAY).go(1.0);
+    dub.dub.set_deck_control_mode(1, ControlMode::Fx).unwrap();
+    dub.dub.rig_move(1, RigMove::Beat { secs: 0.5 }).unwrap();
+    dub.go(1.0);
+    let clean = level(dub.last(0.5), 220.0);
+    assert!(
+        (clean - 0.4).abs() < 0.03,
+        "deck A at {clean} with every box out"
+    );
+    let boxes = [
+        RigBox::BassBin,
+        RigBox::Seasick,
+        RigBox::ThunderTank,
+        RigBox::RoundTrip,
+    ];
+    for of in boxes {
+        for on in [true, false] {
+            dub.dub.rig_move(1, RigMove::Switch { of, on }).unwrap();
+            dub.go(1.5);
+            assert!(peak(dub.last(1.0)) > 0.02, "{of:?} {on}: silence");
+        }
+    }
+    for step in 0..=10 {
+        for tops_out in [false, true] {
+            dub.dub
+                .rig_move(1, RigMove::BassBin { step, tops_out })
+                .unwrap();
+            dub.go(0.1);
+        }
+    }
+    dub.dub
+        .rig_move(1, RigMove::HitTank { level: 1.0 })
+        .unwrap();
+    dub.go(1.0);
+    // CHANGE: the echo holds the room, the next record goes on in the quiet,
+    // and CHANGE drops it.
+    dub.dub
+        .rig_move(
+            1,
+            RigMove::Switch {
+                of: RigBox::RoundTrip,
+                on: true,
+            },
+        )
+        .unwrap();
+    dub.go(2.0);
+    dub.dub.rig_change_record(1).unwrap();
+    dub.go(3.0);
+    let state = dub.dub.rig_state(1);
+    assert!(
+        state.held && matches!(state.change, RigChange::Holding | RigChange::Cueing),
+        "{state:?}"
+    );
+    assert!(peak(dub.last(1.0)) > 0.02, "nothing holds the room");
+    dub.press(0, PLAY).go(1.0);
+    dub.put_on(0, &sine(550.0), 60.0, 120.0);
+    dub.press(0, PLAY).go(3.0);
+    dub.dub.rig_change_record(1).unwrap();
+    dub.go(6.0);
+    assert_eq!(dub.dub.rig_state(1).change, RigChange::Playing);
+    assert!(
+        level(dub.last(1.0), 550.0) > 0.3,
+        "the next record is not on"
+    );
+}
+
+#[test]
+fn a_deck_through_all_its_modes_and_back() {
+    let mut dub = Evening::with(&sine(220.0), &sine(330.0), 60.0);
+    dub.press(0, PLAY).go(1.0);
+    for round in 0..3 {
+        for mode in [
+            ControlMode::Fx,
+            ControlMode::Thru,
+            ControlMode::InternalPlay,
+            ControlMode::Timecode,
+        ] {
+            dub.dub.set_deck_control_mode(1, mode).unwrap();
+            dub.go(0.5);
+            let at = level(dub.last(0.3), 220.0);
+            assert!(
+                (at - 0.4).abs() < 0.03,
+                "round {round}, {mode:?}: A at {at}"
+            );
+        }
+        dub.put_on(1, &sine(330.0), 20.0, 120.0);
+        // INT starts the deck by itself, and PLAY is its own there.
+        dub.dub
+            .set_deck_control_mode(1, ControlMode::InternalPlay)
+            .unwrap();
+        dub.go(1.0);
+        assert!(level(dub.last(0.5), 330.0) > 0.35, "INT plays");
+        dub.press(1, PLAY).go(0.5);
+        assert!(level(dub.last(0.3), 330.0) < 1e-3, "PLAY stops it");
+        dub.press(1, PLAY).go(1.0);
+        assert!(level(dub.last(0.5), 330.0) > 0.35, "and starts it");
+        dub.dub
+            .set_deck_control_mode(1, ControlMode::Timecode)
+            .unwrap();
+        dub.go(0.1).press(1, PLAY).go(1.0);
+        assert!(level(dub.last(0.5), 330.0) > 0.35, "PLAY on TC");
+        dub.press(1, PLAY).go(0.5);
+    }
+}
+
+#[test]
+fn loading_a_deck_leaves_the_other_one_alone() {
+    let mut dub = Evening::with(&sine(220.0), &sine(330.0), 60.0);
+    dub.volume(1, 0.0).press(0, PLAY).go(1.0);
+    let from = dub.room.len();
+    for _ in 0..4 {
+        dub.put_on(1, &babble, 30.0, 120.0);
+        dub.press(1, PLAY).go(0.5);
+        // Onto a platter that runs: a second before the start, to leave the
+        // hand time to get back to it.
+        dub.put_on(1, &babble, 30.0, 120.0);
+        dub.go(2.0);
+        let at = dub.place(1);
+        assert!((1.0..1.05).contains(&at), "on a running platter: {at}");
+        dub.press(1, PLAY).go(0.5);
+    }
+    let worst = worst_break(&dub.room[from..], 220.0);
+    println!("worst break on the deck that plays: {worst:.5}");
+    assert!(worst < 0.004, "{worst}");
+}
+
+#[test]
+fn the_cable_out_and_in_again() {
+    let mut dub = Evening::with(&sine(220.0), &sine(330.0), 60.0);
+    dub.press(0, PLAY).go(3.0);
+    let at = dub.place(0);
+    // It is not back yet: the engine has to come out of it whole.
+    for _ in 0..3 {
+        let gone = dub.dub.reconnect_with(|engine| {
+            Err((
+                EngineError::AudioStartFailed("not there".into()),
+                Some(engine),
+            ))
+        });
+        assert!(matches!(gone, Err(EngineError::AudioStartFailed(_))));
+    }
+    assert_eq!(dub.place(0), at);
+    dub.go(1.0);
+    assert!((dub.place(0) - at - 1.0).abs() < 0.005);
+    assert!((level(dub.last(0.5), 220.0) - 0.4).abs() < 0.01);
+}
+
+#[test]
+fn the_app_gets_what_is_its_own_and_only_that() {
+    let dub = Evening::begin();
+    let pad = [0x97, 0x00, 127];
+    let shift = [0x90, 0x3F, 127];
+    let said = [[0x90, PLAY, 127], pad, [0xB0, 0x22, 65], shift].concat();
+    assert_eq!(dub.dub.controller_midi(said, 0), [pad, shift].concat());
+    // Without a session the rig's messages still are not the app's.
+    let idle = DubEngine::new();
+    assert!(idle.controller_midi(vec![0x90, PLAY, 127], 0).is_empty());
+    assert!(idle.controller_lights().is_empty());
+    assert!(idle.is_controller("DDJ-FLX2".into()));
+    assert!(!idle.is_controller("SL 3".into()));
+}
+
+#[test]
+fn the_lights_follow() {
+    let mut dub = Evening::with(&sine(220.0), &sine(330.0), 20.0);
+    let light = |dub: &Evening, message: [u8; 2]| {
+        let lights = dub.dub.controller_lights();
+        let one = lights.chunks_exact(3).find(|m| m[..2] == message);
+        one.unwrap()[2] == 127
+    };
+    assert!(light(&dub, [0x90, CUE]) && !light(&dub, [0x90, PLAY]));
+    dub.press(0, PLAY).press(1, PHONES).go(0.5);
+    assert!(light(&dub, [0x90, PLAY]) && !light(&dub, [0x90, CUE]));
+    assert!(light(&dub, [0x91, PHONES]) && !light(&dub, [0x91, PLAY]));
+    dub.dub.stop_thru();
+    assert!(dub.dub.controller_lights().is_empty());
+}
+
+/// A minute of someone who presses everything, as fast as two hands can
+/// (longer with `DUB_EVENING_SECS`).
+/// Nothing is asked of the sound but that it stays in bounds, and of Dub that
+/// it is still there afterwards: [`Evening::block`] sees to both.
+fn everything_at_once(mut seed: u64) {
+    let mut dub = Evening::with(&babble, &sine(110.0), 40.0);
+    let hit = dub.record("hit", &sine(900.0), 0.5);
+    let records = [
+        dub.record("one", &babble, 20.0),
+        dub.record("two", &sine(110.0), 9.0),
+    ];
+    for slot in 0..4 {
+        dub.dub.sampler_load(slot, hit.clone()).unwrap();
+    }
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let secs = std::env::var("DUB_EVENING_SECS").ok();
+    let end = dub.now() + secs.and_then(|s| s.parse().ok()).unwrap_or(60.0);
+    while dub.now() < end {
+        let deck = random(2) as u8;
+        let idx = u64::from(deck);
+        let at = random(1_001) as f64 / 1_000.0;
+        let on = random(2) == 1;
+        match random(27) {
+            0 | 1 => drop(dub.press(deck, PLAY)),
+            2 => drop(dub.press(deck, CUE)),
+            3 => drop(dub.says([0x90 | deck, CUE, if on { 127 } else { 0 }])),
+            4 => drop(dub.press(deck, PHONES)),
+            5 => drop(dub.says([0x90 | deck, TOUCH, if on { 127 } else { 0 }])),
+            6 | 7 => {
+                let (depth, hz) = (0.02 + at * 0.3, 0.5 + at * 5.0);
+                dub.says([0x90 | deck, TOUCH, 127]);
+                dub.hand(deck, |t| depth * (TAU * hz * t).sin(), 0.7);
+                dub.says([0x90 | deck, TOUCH, 0]);
+            }
+            8 => drop(dub.says([0xB0 | deck, 0x21, 60 + random(9) as u8])),
+            9 => drop(dub.tempo(deck, at)),
+            10 => drop(dub.volume(deck, at.max(0.3))),
+            11 => drop(dub.crossfader(at)),
+            12 => drop(dub.set(deck, [0x07, 0x0B, 0x0F][random(3) as usize], at)),
+            13 => drop(dub.set(6, 0x17 + deck, at)),
+            14 => dub
+                .dub
+                .set_reverse_loop(idx, 0.25 * (1 << random(6)) as f64)
+                .unwrap(),
+            15 => dub.dub.clear_loop(idx).unwrap(),
+            16 => dub.dub.seek(idx, at * 45.0 - 2.0).unwrap(),
+            17 => dub
+                .dub
+                .engage_echo_out(idx, 0.75, 120.0, 0.8, 3_000.0)
+                .unwrap(),
+            18 => dub.dub.release_echo_out(idx).unwrap(),
+            19 => dub.dub.set_deck_key_lock(idx, on).unwrap(),
+            20 => {
+                let preset = random(7) as u32;
+                dub.dub.set_siren_dub_macro(idx, at as f32, SIREN).unwrap();
+                dub.dub.fire_siren_preset(idx, preset, 0.0, 120.0).unwrap();
+                dub.go(0.2);
+                dub.dub.let_go_siren(idx, preset).unwrap();
+            }
+            21 => dub
+                .dub
+                .sampler_trigger(random(4), SamplerOutput::Both)
+                .unwrap(),
+            22 => drop(dub.dub.quick_scratch_engage(idx, random(4)).unwrap()),
+            23 => drop(dub.dub.quick_scratch_release(idx).unwrap()),
+            24 => {
+                let mode = [
+                    ControlMode::Fx,
+                    ControlMode::Thru,
+                    ControlMode::InternalPlay,
+                    ControlMode::Timecode,
+                    ControlMode::Timecode,
+                    ControlMode::Timecode,
+                ][random(6) as usize];
+                dub.dub.set_deck_control_mode(idx, mode).unwrap();
+            }
+            25 => dub.dub.rig_change_record(idx).unwrap(),
+            _ => {
+                let path = records[random(2) as usize].clone();
+                dub.dub.load_track(idx, path, None, None, None).unwrap();
+            }
+        }
+        dub.go(random(40) as f64 / 100.0);
+    }
+    // And it still plays, once it is a turntable again.
+    for deck in 0..2_u8 {
+        let idx = u64::from(deck);
+        dub.dub.quick_scratch_release(idx).unwrap();
+        dub.dub.release_echo_out(idx).unwrap();
+        dub.dub
+            .set_deck_control_mode(idx, ControlMode::Timecode)
+            .unwrap();
+        dub.says([0x90 | deck, TOUCH, 0])
+            .says([0x90 | deck, CUE, 0]);
+        dub.tempo(deck, 0.5).volume(deck, 1.0).crossfader(0.5);
+        for eq in [0x07, 0x0B, 0x0F] {
+            dub.set(deck, eq, 0.5);
+        }
+        dub.set(6, 0x17 + deck, 0.5).go(3.0);
+        dub.put_on(idx, &sine(440.0), 30.0, 120.0);
+        if dub.dub.controller_lights()[usize::from(deck) * 3 + 2] == 0 {
+            dub.press(deck, PLAY);
+        }
+        dub.go(3.0);
+        let ran = dub.place(idx);
+        dub.go(1.0);
+        assert!((dub.place(idx) - ran - 1.0).abs() < 0.005, "deck {deck}");
+        assert!(level(dub.last(0.5), 440.0) > 0.3, "deck {deck} is silent");
+        dub.press(deck, PLAY);
+    }
+}
+
+#[test]
+fn everything_at_once_one() {
+    everything_at_once(0x1234_5678_9ABC);
+}
+
+#[test]
+fn everything_at_once_two() {
+    everything_at_once(0xDEAD_BEEF_0001);
+}
+
+#[test]
+fn everything_at_once_three() {
+    everything_at_once(0x00F1_0F2A_4C21);
+}
+
+/// Daniel's own hands: the walk over every control of the unit, as recorded,
+/// with two records on. Only the waits for the next question are shortened.
+#[test]
+fn the_walk_over_the_real_unit() {
+    let mut dub = Evening::with(&babble, &sine(330.0), 120.0);
+    let (mut start, mut last) = (dub.now(), 0.0);
+    for line in include_str!("../../dub-controller/testdata/flx2-walk.txt").lines() {
+        let mut words = line.split_whitespace();
+        let at: f64 = words.next().unwrap().parse().unwrap();
+        let m: Vec<u8> = words.map(|w| u8::from_str_radix(w, 16).unwrap()).collect();
+        start -= (at - last - 0.25).max(0.0);
+        last = at;
+        while dub.now() < start + at {
+            dub.block();
+        }
+        dub.says_at(start + at, [m[0], m[1], m[2]]);
+    }
+    dub.go(1.0);
+}
+
+/// ▶ on the screen is the controller's PLAY: the platter runs and stops, the
+/// deck stays on it, and the button's own light says so.
+#[test]
+fn play_on_the_screen_is_play_on_the_controller() {
+    let mut evening = Evening::with(&babble, &babble, 20.0);
+    let light = |evening: &Evening| evening.dub.controller_lights()[2] > 0;
+    let playing = |evening: &Evening| evening.dub.position_snapshot(0).is_playing;
+    evening.dub.controller_play(0);
+    evening.go(1.0);
+    assert!(playing(&evening) && light(&evening));
+    assert!(evening.dub.controller_plays(0) && !evening.dub.controller_plays(1));
+    // The wheel still has the deck: PLAY on the unit stops what the screen began.
+    evening.says([0x90, PLAY, 127]).go(1.0);
+    assert!(!playing(&evening) && !light(&evening) && !evening.dub.controller_plays(0));
+    // No such deck, and no controller.
+    evening.dub.controller_play(7);
+    assert!(!evening.dub.controller_plays(7));
+    let bare = DubEngine::new();
+    bare.controller_play(0);
+    assert!(!bare.controller_plays(0));
+}
+
+/// There is no needle to measure: the deck has its tempo as soon as the
+/// platter turns, and CALIBRATE changes nothing.
+#[test]
+fn nothing_is_measured_before_the_first_record() {
+    let mut evening = Evening::with(&babble, &babble, 20.0);
+    evening.tempo(0, 0.0).press(0, PLAY);
+    let mut slow = 0.0;
+    for tenth in 0..40 {
+        evening.go(0.1);
+        let deck = evening.dub.deck_telemetry(0);
+        assert!(!deck.calibrating, "measuring at {tenth}");
+        assert!(
+            deck.calibrated && deck.pitch_settled,
+            "not ready at {tenth}"
+        );
+        if tenth == 15 {
+            slow = deck.pitch_percent;
+        }
+        if tenth == 20 {
+            evening.dub.calibrate_deck(0).expect("a deck to calibrate");
+        }
+    }
+    assert!(slow.abs() > 5.0, "the fader is at its end: {slow} %");
+    let later = evening.dub.deck_telemetry(0).pitch_percent;
+    assert!((slow - later).abs() < 0.05, "{slow} % became {later} %");
+}
+
+/// Its own sound card has the room and the headphones; any other gets the
+/// room on its first pair.
+#[test]
+fn another_sound_card_gets_one_pair() {
+    let (options, routing) = way_out("DDJ-FLX2", Some("uid".into()));
+    assert_eq!((options.channels, routing), (4, [Some(0), Some(2)]));
+    assert_eq!(options.buffer_frames, Some(BLOCK as u32));
+    let (options, routing) = way_out("MacBook Pro Speakers", Some("uid".into()));
+    assert_eq!((options.channels, routing), (2, [Some(0), Some(0)]));
+    assert_eq!(options.device_name.as_deref(), Some("MacBook Pro Speakers"));
+}
+
+/// The tempo is the fader's: there within a hundredth of a second, on a deck
+/// that stands too, and a hand on the wheel leaves it alone.
+#[test]
+fn the_tempo_is_where_the_fader_is() {
+    let mut evening = Evening::with(&babble, &babble, 40.0);
+    let read = |evening: &Evening| evening.dub.deck_telemetry(0).pitch_percent;
+    evening.tempo(0, 1.0).go(0.01);
+    assert!((read(&evening) - 8.0).abs() < 0.002, "{}", read(&evening));
+    evening.press(0, PLAY).go(1.0);
+    for at in [0.0, 0.25, 0.75, 0.5] {
+        evening.tempo(0, at).go(0.01);
+        let wanted = (at - 0.5) * 16.0;
+        assert!(
+            (read(&evening) - wanted).abs() < 0.002,
+            "{wanted}: {}",
+            read(&evening)
+        );
+        // What is heard gets there as fast as the motor does.
+        evening.go(0.5);
+        let from = (evening.now(), evening.place(0));
+        evening.go(1.0);
+        let real = (evening.place(0) - from.1) / (evening.now() - from.0);
+        assert!(
+            (real - 1.0 - wanted / 100.0).abs() < 1e-4,
+            "{wanted}: {real}"
+        );
+    }
+    evening.hand(0, |t| (t * 9.0).sin() * 0.3, 1.0);
+    assert!(read(&evening).abs() < 0.002, "{}", read(&evening));
+}
+
+/// A hand on the wheel is heard as the record it moves, whatever block the
+/// sound card asks for. The record is a 220 Hz sine, so under a hand it is
+/// nowhere near 4 kHz, and what is there is crackle.
+#[test]
+fn the_wheel_does_not_crackle() {
+    let hands: [(&str, &dyn Fn(f64) -> f64); 4] = [
+        ("scratch", &|t| 0.26 * (1.0 - (TAU * 2.0 * t).cos())),
+        ("baby scratch", &|t| 0.06 * (1.0 - (TAU * 5.0 * t).cos())),
+        ("braking", &|t| t - 0.11 * t * t),
+        ("wound on", &|t| 3.0 * t + 0.4 * (TAU * 1.5 * t).sin()),
+    ];
+    for block in [128, BLOCK, 512, 1024] {
+        for (what, hand) in &hands {
+            let mut evening = Evening::on_blocks_of(block);
+            evening.put_on(0, &sine(220.0), 40.0, 120.0);
+            evening.press(0, PLAY).go(1.0);
+            evening.says([0x90, TOUCH, 127]).hand(0, hand, 4.0);
+            let crackle = above(evening.last(3.5), 4_000.0);
+            // Six times the speed is 1.3 kHz by itself.
+            let clean = if *what == "wound on" { -38.0 } else { -48.0 };
+            assert!(crackle < clean, "{block} frames, {what}: {crackle:.1} dB");
+            // And the record went as fast as the hand.
+            if *what == "wound on" {
+                let top = above(evening.last(3.5), 1_500.0);
+                assert!(
+                    top > -12.0,
+                    "{block} frames, {what}: left behind, {top:.1} dB"
+                );
+            }
+        }
+    }
+}
+
+/// The jumps of a search are places one after the other, not ticks.
+#[test]
+fn a_search_does_not_tick() {
+    for key_lock in [false, true] {
+        let low = |t: f64| 0.3 * (TAU * 110.0 * t).sin() + 0.1 * (TAU * 61.7 * t).sin();
+        let mut evening = Evening::with(&low, &low, 200.0);
+        evening.dub.set_deck_key_lock(0, key_lock).unwrap();
+        evening.press(0, PLAY).go(1.0);
+        for step in 0..300 {
+            let way = if step < 200 { 66 } else { 62 };
+            evening.says([0xB0, 0x29, way]).go(0.01);
+        }
+        let thump = above(evening.last(2.8), 500.0);
+        assert!(thump < -42.0, "key lock {key_lock}: {thump:.1} dB");
+    }
+}
+
+/// Seconds of a drummer who starts at 100 and ends at 105.
+const BAND_SECS: f64 = 90.0;
+
+fn band_beat(t: f64) -> f64 {
+    (100.0 * t + 2.5 * t * t / BAND_SECS) / 60.0
+}
+
+/// Where the drummer's beat `n` is.
+fn band_at(n: f64) -> f64 {
+    let (mut lo, mut hi) = (0.0, BAND_SECS * 1.1);
+    for _ in 0..60 {
+        let mid = f64::midpoint(lo, hi);
+        *(if band_beat(mid) < n { &mut lo } else { &mut hi }) = mid;
+    }
+    lo
+}
+
+fn drummer(t: f64) -> f64 {
+    let since = t - band_at(band_beat(t).floor());
+    0.8 * (-since * 80.0).exp()
+}
+
+/// An evening with the drummer on deck A and a grid that follows them.
+fn with_a_band(tempo_map: Option<crate::LibraryTempoMap>) -> Evening {
+    crate::FOLLOWING_GRID.store(true, std::sync::atomic::Ordering::Release);
+    let mut evening = Evening::begin();
+    let grid = LibraryBeatGrid {
+        grid_locked: false,
+        grid_follow: Some(true),
+        tempo_map,
+        ..even_grid(102.5)
+    };
+    evening.put_on_with(0, &drummer, BAND_SECS, grid);
+    assert!(evening.dub.beat_grid(0).follows);
+    evening
+}
+
+/// How far the nearest 1 on the deck is from `at`.
+fn one_from(evening: &Evening, at: f64) -> f64 {
+    let grid = evening.dub.beat_grid(0);
+    let ones = grid.beats.iter().skip(grid.bar_phase as usize).step_by(4);
+    ones.map(|one| (one - at).abs()).fold(f64::MAX, f64::min)
+}
+
+/// The 1 goes where it is tapped, wherever in the song, at once and for good
+/// (Daniel, *Bam Bam*, 2026-12-26: it went there and came back).
+#[test]
+fn a_tap_on_a_band_sets_its_one_and_it_stays() {
+    let evening = with_a_band(None);
+    let before = evening.dub.beat_grid(0);
+    for (n, tapped_early) in [(41.0, 0.06), (82.0, 0.02), (131.0, -0.05)] {
+        let generation = evening.dub.beat_grid_generation(0);
+        evening
+            .dub
+            .set_bar_phase(0, band_at(n) - tapped_early, true)
+            .unwrap();
+        assert!(one_from(&evening, band_at(n)) < 0.03, "beat {n}");
+        let after = evening.dub.beat_grid(0);
+        assert_eq!(after.beats, before.beats, "the band is where it was");
+        assert!(after.follows);
+        assert_eq!(
+            evening.dub.beat_grid_generation(0),
+            generation + 1,
+            "one step"
+        );
+        // What the library keeps goes through the same beat.
+        let period = 60.0 / after.bpm;
+        let one = after.even_anchor_secs + f64::from(after.even_bar_phase) * period;
+        let off = (band_at(n) - one).rem_euclid(4.0 * period);
+        assert!(off.min(4.0 * period - off) < 0.03, "beat {n}: {off}");
+    }
+}
+
+/// Tapped between the lines, they were on the off-beat.
+#[test]
+fn a_tap_between_the_lines_takes_them_over() {
+    let evening = with_a_band(None);
+    let over = band_at(60.5);
+    evening.dub.set_bar_phase(0, over - 0.02, true).unwrap();
+    assert!(one_from(&evening, over) < 0.06);
+    assert!(evening.dub.beat_grid(0).follows);
+    evening
+        .dub
+        .set_bar_phase(0, band_at(62.0) - 0.02, true)
+        .unwrap();
+    assert!(one_from(&evening, band_at(62.0)) < 0.03, "and back");
+}
+
+/// Three taps and more find the tempo again. The first is the 1.
+#[test]
+fn the_first_of_a_run_of_taps_on_a_band_is_the_one() {
+    let evening = with_a_band(None);
+    let generation = evening.dub.beat_grid_generation(0);
+    let taps = (0..5)
+        .map(|i| band_at(95.0 + f64::from(i)) - 0.03)
+        .collect();
+    evening.dub.install_beat_grid_from_taps(0, taps).unwrap();
+    assert!(evening.dub.beat_grid(0).follows);
+    assert!(one_from(&evening, band_at(95.0)) < 0.03);
+    assert_eq!(
+        evening.dub.beat_grid_generation(0),
+        generation + 1,
+        "one step"
+    );
+}
+
+/// The next time the record goes on, the 1 is still the DJ's.
+#[test]
+fn a_tapped_one_is_there_the_next_time() {
+    let evening = with_a_band(None);
+    evening
+        .dub
+        .set_bar_phase(0, band_at(83.0) - 0.03, true)
+        .unwrap();
+    let tapped = evening.dub.beat_grid(0);
+    let map = crate::LibraryTempoMap {
+        beats: tapped.beats.clone(),
+        bar_phase: tapped.bar_phase,
+        base_source: "user_tap".into(),
+        base_bpm: 102.5,
+        base_anchor_secs: 0.0,
+    };
+    let again = with_a_band(Some(map.clone()));
+    assert!(one_from(&again, band_at(83.0)) < 0.03);
+    // Followed from some other grid, it is not theirs any more.
+    let old = with_a_band(Some(crate::LibraryTempoMap {
+        base_source: "auto".into(),
+        bar_phase: (map.bar_phase + 1) % 4,
+        ..map
+    }));
+    assert!(one_from(&old, band_at(84.0)) > 0.2);
+}

@@ -10,11 +10,11 @@ still a FAIL until it is explained.
 
 ## Who runs what
 
-Every item carries one tag. The tag says who *can* run it; nothing here has
-been run by the agent yet (2026-11-27).
+Every item carries one tag. The tag says who *can* run it.
 
 | Tag | Who | Needs |
 |---|---|---|
+| `suite` | `make test`, on every build and before every push: a DDJ-FLX2's own messages played into the engine, and what reaches the speakers measured (`crates/dub-ffi/src/controller_tests.rs`, 2026-12-26). | Nothing. Red means no push, so a cut has it done. |
 | `robot` | The agent: launches Dub, clicks and types in it, screenshots its window, reads the stall logs. | Nobody at the Mac while it runs: its clicks land on whatever app is in front. |
 | `loop` | The agent, playing a recorded take into the real app through the interface and recording what comes out. | The cable loop below, and nobody at the decks. |
 | `hands` | The DJ. | A needle, a platter, a plug or an ear. |
@@ -38,6 +38,10 @@ why the loop wants LINE and not PHONO.
 It stands for the item on a cut that didn't touch the decoder or
 calibration (`dub-timecode`, the deck's calibration). On a cut that did, run
 sections 2–4 with needles as well.
+
+**A suite PASS covers the engine from the platter to the speakers**: the deck
+reads a control record's signal there as it does here. It does not cover a needle,
+the interface, the screen, or whether it sounds good.
 
 **The scratch library.** The agent's runs never use the DJ's library:
 loading a track writes set history, and a finished rip imports into it.
@@ -89,7 +93,7 @@ front and the screen is unlocked. The measurements are `dub` commands:
   reproduced, and fixed, at the desk.
 
 `scripts/rig/` runs whole items: `loops.sh` (4.1), `echo-out.sh` (0.10,
-5.1), `soak.sh` (3.1, 9.3).
+5.1), `soak.sh` (3.1, 9.6).
 
 **Order of a run.**
 
@@ -255,14 +259,19 @@ Clear these first; they are the open items in `history/CURRENT.md`.
 - [ ] `hands` Two decks beatmatched → the strips scroll at the same speed and the
       beat spacing matches; the phase meter reads late below the line.
 - [ ] `hands` Waveforms never jump left/right while a deck plays steadily.
-- [ ] `loop` Key lock at a pitched platter (the −8 % and +8 % steps, a
-      test tone on the deck) → the tone comes out at its own pitch.
+- [ ] `suite` Key lock at a pitched platter (−8 % and +8 %, a test tone on the
+      deck) → the tone comes out at its own pitch, and at the platter's with it off.
+- [ ] `suite` A track loaded onto one deck, stopped or turning → nothing is heard
+      of it on the other.
 - [ ] `hands` Key lock at a pitched platter, on music → no warble.
 
 ## 4. Loops and hot cues
 
-- [ ] `loop` Loop 1 · 2 · 4 · 8 on a timecode deck → no click at the
-      seam, each loop its length in beats.
+- [ ] `suite` Loop ¼ to 8 on both decks on timecode → no click at the
+      seam, each loop its length in beats. Halved and doubled while it runs → the
+      same, and the track carries on from there.
+- [ ] `suite` Sixty hot cues in a row on two decks → each lands where it was set
+      and stays there.
 - [ ] `hands` Lift the needle mid-loop, drop it → loop and lock behave.
 - [ ] `robot` Set, fire and clear hot cues on both decks; reload the track → cues
       survive.
@@ -270,17 +279,19 @@ Clear these first; they are the open items in `history/CURRENT.md`.
       hit a cue, a scratch and a loop on each deck by the key printed on the
       pad → nothing has to be searched for, and the numbers do not cover
       anything you want to see.
-- [ ] `hands` Press W, then E twice, then R, then W, on a playing record (O, U, I
+- [ ] `robot` Press W, then E twice, then R, then W, on a playing record (O, U, I
       on deck B) → it loops, halves twice, doubles, and carries on from there.
       Press R with no loop running → only the outlined length moves.
 
 ## 5. Echo Out, siren, sampler
 
-- [ ] `loop` Echo Out 50 times in a row → no degradation; each tail decays
-      cleanly; the deck comes back at its slipped position.
+- [ ] `suite` Echo Out 50 times in a row → no degradation; each tail decays
+      cleanly; the record comes back.
 - [ ] `loop` Echo Out on a THRU deck (a recorded side) → the record
       **mutes**, the echo plays out; off → the record is back. The side goes
       silent while it rings → the echo finishes before it turns itself off.
+- [ ] `suite` Siren: all seven keys at six stops of the DUB knob → each sounds, and
+      dies away once the key is up.
 - [ ] `loop` Siren: all seven keys, the DUB knob end to end →
       level-matched, no clicks.
 - [ ] `hands` Siren: hold each tone and let go → it sounds exactly as long
@@ -293,9 +304,12 @@ Clear these first; they are the open items in `history/CURRENT.md`.
 - [ ] `hands` Snare over a tune, each of the three in Preferences ▸ FX, DUB from
       DRY to full → fat, no metal in the tail, not too loud against the tune.
       Hold Laser → it fires on the beat until the key comes up (2026-12-23).
+- [ ] `suite` Samples sent to A, to B and to both → heard there and nowhere else,
+      stopped at once.
 - [ ] `robot` Sampler pads on both decks → fire, swap, release.
-- [ ] `hands` Quick Scratch on both decks → the sample is under the hand;
-      release gives the track back.
+- [ ] `suite` Quick Scratch on both decks → the sample follows the hand; release
+      gives the track back where it would be by then.
+- [ ] `hands` Quick Scratch with a record → it feels right under the hand.
 - [ ] `robot` Every mapped key fires its control; map mode rebinds and
       unbinds.
 
@@ -306,8 +320,11 @@ DUB FX: its output pair needs a mixer channel, and its input only for SEND
 and MIC. Offline, `dub-engine/tests/dub_rig.rs` measures the wiring, the
 record swap, clicks and bounds on every build; the ear still judges the sound.
 
-- [ ] `hands` DUB FX on deck B, every box out → deck A sounds as it did, deck
-      B's channel is silent.
+- [ ] `suite` DUB FX on deck B, every box out → deck A comes through as it was.
+      Each box in and out, all eleven clicks of BASS BIN, HIT IT!, and one record
+      swap from CHANGE to CHANGE → the next record is on.
+- [ ] `hands` DUB FX on deck B, every box out → deck B's channel on the mixer is
+      silent.
 - [ ] `hands` BASS BIN in, all eleven clicks up and down while a tune plays, then
       the same with TOP OUT → the tune itself loses its bass / its top, no zipper.
 - [ ] `hands` SEASICK in, SPEED from one end to the other → the discs turn
@@ -328,8 +345,10 @@ record swap, clicks and bounds on every build; the ear still judges the sound.
 - [ ] `hands` Siren and samples → heard dry on deck B and in the echo and springs.
 - [ ] `hands` SEND with the mixer's send patched in, MIC with a mic on one side of
       the pair → each reaches the boxes; the mic is in both channels.
-- [ ] `robot` Deck B back to INT / TC / THRU, also with a loop held → deck A is
-      never left silent.
+- [ ] `suite` Deck B through DUB FX / THRU / INT / TC and round again → deck A is
+      never left silent, INT starts by itself, TC takes the record back.
+- [ ] `robot` Deck B back to INT / TC / THRU with a loop held → deck A is never left
+      silent.
 
 - [ ] `hands` A MIDI controller, plugged in while Dub runs. MAP on, click LOOP,
       press a pad; click a DUB FX knob, turn a knob → both caps show it, and the
@@ -348,6 +367,32 @@ record swap, clicks and bounds on every build; the ear still judges the sound.
       header, `74.` for 174, the last minute counted down, a turned knob's place.
 - [ ] `hands` Hold a siren on a pad and pull the controller's cable → the siren
       stops. Plug it back → it plays, and its lights are back.
+
+### A DDJ-FLX2 in place of the rig (PRD §5.6)
+
+- [ ] `suite` A mix with it, from the first record in the headphones to the second
+      alone in the room; the lights of PLAY, CUE and the headphone buttons; the
+      whole recorded walk over the unit; three evenings of pressing everything →
+      in bounds, no allocation on the audio thread, no crash.
+- [ ] `hands` Plug it in with Dub open and nothing else connected → the two decks
+      come up by themselves, macOS asks nothing, both turntables lock as soon as
+      PLAY is pressed. Speakers on MASTER, headphones on PHONES.
+- [ ] `hands` The decks with it: ▶ instead of INT · TC · THRU, no SIGNAL tabs. ▶
+      starts and stops the deck like PLAY, and lights it; the wheel still scratches.
+      The tempo is right as soon as it plays. Unplug it, plug in the interface →
+      the switch and SIGNAL are back.
+- [ ] `hands` MAP on, ⏮ beside the overview, press a button → it jumps to the
+      start, playing or not.
+- [ ] `hands` Debug build: Preferences ▸ Audio ▸ Sound from ▸ MacBook Pro Speakers
+      while it plays → the sound moves over, decks and mixer go on working.
+- [ ] `hands` Scratch, nudge and stop a record on the wheels → it follows the hand,
+      with no delay worth a word. Two tracks beatmatched with TEMPO alone hold.
+- [ ] `hands` MASTER LEVEL and HEADPHONES LEVEL → does each turn the sound down?
+      (Dub leaves both to the unit.)
+- [ ] `hands` All four pad modes, with SHIFT and without → they do what the manual
+      says (Hardware) and light up for it.
+- [ ] `hands` Pull its cable while both decks play, plug it back → both decks are
+      still loaded, and play on.
 
 ## 7. Vinyl rip
 
@@ -409,6 +454,8 @@ and its import all stay inside the scratch folder.
 
 ## 9. Robustness
 
+- [ ] `suite` The interface gone and not back at the first three tries → the engine
+      comes out whole, and the record carries on from where it was.
 - [ ] `hands` One deck on INT, one on TC, both playing. Pull the interface's
       USB cable → a plate says it is gone, both tracks stay on their decks.
       Plug it back → the INT deck plays on from where it stopped, the TC deck
@@ -434,7 +481,8 @@ and its import all stay inside the scratch folder.
 
 ## Sign-off
 
-A dash means the section has no item with that tag.
+A dash means the section has no item with that tag. `suite` items need no column:
+the cut is built from a commit whose tests are green.
 
 | Section | Robot | Loop | Hands | Notes |
 |---|---|---|---|---|

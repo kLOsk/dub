@@ -56,6 +56,7 @@ pub mod rekordbox;
 pub mod rekordbox_export;
 mod rekordbox_import;
 mod relocate;
+mod samples;
 mod schema;
 /// Serato library parsers (M11e). Public so the fuzz targets and the import
 /// adapter can consume the pure `parse_*` entry points.
@@ -76,8 +77,9 @@ mod version_tokens;
 mod volumes;
 
 pub use analysis::{
-    analyze_compute, analyze_compute_with_track, analyze_decode, measure_loudness, ActiveBeatgrid,
-    AnalysisComputed, AnalysisJob, AnalysisOutcome, LoudnessJob, MeasuredLoudness,
+    analyze_compute, analyze_compute_with_track, analyze_decode, hear_key, measure_loudness,
+    ActiveBeatgrid, AnalysisComputed, AnalysisJob, AnalysisOutcome, HeardKey, KeyJob, LoudnessJob,
+    MeasuredLoudness,
 };
 pub use backup::{back_up, list_backups, restore_backup, BackupReason, LibraryBackup};
 pub use columns::{
@@ -99,10 +101,11 @@ pub use import_order::{DEFAULT_IMPORT_ORDER, IMPORT_SOURCES};
 pub use importer::{import_file, import_folder, ImportError, ImportSummary, ImportedTrack};
 pub use itunes_import::import_itunes;
 pub use paths::{
-    data_dir_override, default_library_db_path, default_rips_dir, default_waveforms_cache_dir,
-    waveform_sidecar_path, DATA_DIR_ENV,
+    data_dir_override, default_library_db_path, default_own_samples_dir, default_rips_dir,
+    default_samples_dir, default_waveforms_cache_dir, waveform_sidecar_path, DATA_DIR_ENV,
 };
 pub use rekordbox_import::import_rekordbox;
+pub use samples::{give_samples, keep_sample, OWN_SAMPLE_CRATE, SAMPLE_CRATE};
 pub use schema::SCHEMA_VERSION;
 pub use serato_import::import_serato;
 pub use sources::{discover_default_sources, discover_source, DiscoveredSource, SourceKind};

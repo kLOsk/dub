@@ -1000,6 +1000,10 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
     /// exact time→NDC mapping. Pushed in via `setLoopRegion`.
     private let loopRegion = OSAllocatedUnfairLock<(Double, Double)?>(initialState: nil)
 
+    /// Where the strip stands while a sample is cut on it; `nil` follows the
+    /// deck. Pushed in via `setHeld`.
+    private let heldSecs = OSAllocatedUnfairLock<Double?>(initialState: nil)
+
     /// One-shot repaint request, set once by `WaveformView` after
     /// the render thread exists. The beat-grid fetch in
     /// `refreshBeatGridIfNeeded` is async, so the frame that
@@ -1450,6 +1454,11 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         loopRegion.withLock { $0 = (active && outSecs > inSecs) ? (inSecs, outSecs) : nil }
     }
 
+    /// Stand at `secs` of the track, or follow the deck again with `nil`.
+    func setHeld(_ secs: Double?) {
+        heldSecs.withLock { $0 = secs }
+    }
+
     /// Drop cached beat-grid state on source swap. GPU ring slots
     /// are overwritten on the next playhead-centred ingest — no
     /// full-buffer zero (that was ~16 MB on the main thread and
@@ -1664,12 +1673,15 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         // scheduling jitter. The fallback "now" path keeps
         // generation-bump repaints and one-shots working when
         // there is no vsync to target.
-        let pos: PositionInfo
+        var pos: PositionInfo
         if let targetEngineHostTimeNs {
             pos = engine.positionSnapshotAtHostTime(
                 deckIdx: deckIdx, hostTimeNs: targetEngineHostTimeNs)
         } else {
             pos = engine.positionSnapshot(deckIdx: deckIdx)
+        }
+        if let held = heldSecs.withLock({ $0 }) {
+            pos.playheadSecsUnclamped = held
         }
         // A deck with no track (THRU, a rip capture) has no playhead: the
         // strip draws the newest chunk, so that is where the ring must be.

@@ -32,7 +32,7 @@ Goals (in priority order):
 ## Schema versioning and migration policy
 
 A single `schema_version` row tracks the current applied schema. The
-v1.0 baseline is **version 1**; the current applied version is **13**.
+v1.0 baseline is **version 1**; the current applied version is **14**.
 Each bump is additive (new tables / columns with safe defaults / indexes),
 so a third-party reader that ignores the new columns keeps working. Any
 change to the table set, column set, indexes, FTS5 definition, or trigger
@@ -55,6 +55,7 @@ logic requires a version bump and a migration step.
 | 11      | Saved following grid | `track_tempo_maps (track_id PK, kind CHECK ('followed'), beats BLOB f64 LE, bar_phase, base_source / base_bpm / base_anchor_secs, bpm_min / bpm_max, created_at)` — the band-followed beats the deck played, kept with the even grid they were followed from. Reused while that grid is active; always on a locked track. `kind` leaves room for time-stretched tracks. Additive. |
 | 12      | Tags inside the file | `track_files.tags_read_mtime INTEGER` — the file's `mtime` when its embedded DJ tags (Traktor's `TRAKTOR4` frame) were last read; NULL = never. An import reads them only when it differs, so an unchanged library costs one indexed read per file. Also `track_beatgrids.source_locked INTEGER NOT NULL DEFAULT 0` (the app locked that grid) and `library_settings (key PK, value)` (`import_order`: which app comes first). Additive. |
 | 13      | The DJ's word on following | `tracks.grid_follow INTEGER` — NULL leaves a track's grid to the tracker's own test, 1 follows the band whatever it says, 0 keeps the even grid (Beat grid ▸ Automatic / Follow the band / Even grid). Additive. |
+| 14      | Keys heard again | `track_keys.detector INTEGER` — which of Dub's detectors an `auto` key is from; NULL is the first one, whose keys are owed another listen (done one by one while no deck plays). Additive. Also `analysis_cache.lufs_i` of files with one channel goes up by 3.01 dB: they were measured as one speaker and play on two. |
 
 ### Backward compatibility contract
 
@@ -457,7 +458,7 @@ Same `(source, is_active, captured_at)` shape as `track_beatgrids`.
 PRD §8.3.2 cross-validation is relative-major aware: the browser only
 flags ⚠ when two sources sit in **different** Camelot families (`8B`
 vs `5A`); relative-major pairs (`8B` vs `8A` — C major vs A minor)
-are a legitimate Krumhansl-Kessler template ambiguity and are not
+share all seven notes and mix, and are not
 flagged. The flag is computed at query time in the track SELECT
 via `COUNT(DISTINCT substr(key_notation, 1, length-1)) > 1`.
 
@@ -942,6 +943,8 @@ pruned.
 | Waveform sidecars (M10.5j → M11a) | `~/Library/Caches/Dub/waveforms/{fingerprint_hex}.wf` |
 | Per-session log | `~/Library/Logs/Dub/session.log` (per PRD §2.2.7) |
 | Rip sessions (M26a + M26b, shipped) | `~/Music/Dub/Rips/{YYYYMMDD-HHMMSS}/` — see "Rip session artifacts" below |
+| Samples cut in Prep | `~/Music/Dub/My Samples/{track} {n}.flac` |
+| Samples Dub comes with | `~/Library/Application Support/Dub/Samples/` |
 
 The Caches directory is intentionally separate from Application
 Support: macOS treats `~/Library/Caches/Dub/` as evictable under disk

@@ -1125,32 +1125,13 @@ struct DeckHeader: View {
         .contextMenu { bpmContextMenu }
     }
 
-    /// Steadying, as on the Performance strip: a metronome beside the
-    /// tempo it holds, only on a record whose grid follows its band.
-    /// Outside the BPM's tap target, so a press meant for it is not a tap.
+    /// Steadying, the switch the Performance strips have, only on a record
+    /// whose grid follows its band. Outside the BPM's tap target, so a press
+    /// meant for it is not a tap.
     @ViewBuilder
     private var steadySwitch: some View {
         if let toggle = callbacks.onToggleSteady, state.followingGrid || state.steadyState != 0 {
-            let on = state.steadyState != 0
-            let tint = DubColor.controlAccent
-            Image(systemName: "metronome")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(
-                    on ? tint.opacity(state.steadyState == 2 ? 1.0 : 0.55) : DubColor.textTertiary)
-                .frame(width: 20, height: 16)
-                .background(on ? tint.opacity(0.16) : DubColor.surface2)
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .stroke(on ? tint.opacity(0.55) : DubColor.divider, lineWidth: 1))
-                .contentShape(Rectangle())
-                .onPressDown(perform: toggle)
-                .help(on
-                      ? "Steady on — the record is held to its tempo; turn it off to let the band play as it played"
-                      : "Steady off — the band plays as it played. Turn it on to hold one tempo while you mix")
-                .accessibilityLabel("Steady")
-                .accessibilityValue(on ? "on" : "off")
-                .accessibilityAddTraits(.isButton)
+            SteadyChip(on: state.steadyState != 0, action: toggle)
         }
     }
 

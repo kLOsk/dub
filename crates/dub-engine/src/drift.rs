@@ -27,11 +27,9 @@
 //! is **sustained silence**: a needle in the groove keeps producing
 //! carrier (the dips at turnarounds last well under a second), while a
 //! lift goes quiet for seconds. So the monitor re-anchors only when the
-//! gap contained a sustained-silence lift *and* the offset moved
-//! ([`REMAP_THRESHOLD_SECS`]) — a lift dropped back on the sticker
-//! keeps the anchor and the running measurement. A magnitude fallback
-//! ([`FALLBACK_REMAP_SECS`]) catches programmatic jumps (cue/seek/track
-//! load) that bypass the needle entirely.
+//! gap contained a sustained-silence lift *and* the needle came down
+//! elsewhere ([`RELOCATION_SECS`]) — a lift dropped back on the sticker
+//! keeps the anchor and the running measurement.
 //!
 //! **A needle skip keeps the sticker.** That is what relative mode is
 //! for: a skip must not ruin the performance. A skip moves the needle by
@@ -41,6 +39,13 @@
 //! is left over — motion the decode lost in the same gap — reads as
 //! drift. Read as drift whole, a skip inside a scratch was healed toward
 //! the skipped groove for three minutes.
+//!
+//! **So does any other jump.** A needle that slid, was knocked, or came
+//! down again too quickly to be a lift leaves an offset that is no whole
+//! number of turns. Up to [`LANDED_ELSEWHERE_SECS`] at once that is motion
+//! the decode lost, and is healed; beyond, the record is somewhere else and
+//! the music stays where it is. It used to be healed up to 5 s, which is
+//! the track running off tempo for minutes with the readout at 0.0.
 //!
 //! The engine heals what this measures (PRD §5.4.3); the monitor itself
 //! never touches transport. **RT-safety**: a few scalar fields, pure
@@ -59,23 +64,11 @@
 /// display says 0.2 ms").
 const RELOCATION_SECS: f64 = 1.5;
 
-/// Offset jumps beyond this re-anchor even without a lift — a cue
-/// jump, seek, or track load moved the playhead programmatically.
-const FALLBACK_REMAP_SECS: f64 = 5.0;
-
-/// Net groove travel across a gap beyond which the gesture was a
-/// *travel* move — a backspin, a spin-forward, a power-down ride. Those
-/// physically skid the needle across grooves (normal vinyl behavior),
-/// so a large offset jump after one is a needle skip, not decode loss:
-/// re-anchor silently. Relative mode must never move the song to chase
-/// a skipped needle — and any late correction after a release is
-/// audibly a song jump (the on-rig report). In-place scratching stays
-/// well under this, so precision healing is unaffected.
-const TRAVEL_GESTURE_SECS: f64 = 3.0;
-
-/// Offset jump beyond this after a travel gesture is treated as needle
-/// skid. Below it, even a travel gesture heals (small decode loss).
-const SKID_JUMP_SECS: f64 = 0.25;
+/// An offset that moves by more than this between two readings, and not by
+/// whole turns, is the needle being elsewhere. The most a scratch ever cost
+/// was 170 ms, over thirty seconds without a lock and before the decoder
+/// held one through a scratch.
+const LANDED_ELSEWHERE_SECS: f64 = 0.25;
 
 /// One turn of the record at 33⅓ rpm, in seconds. Every pressing Dub
 /// reads is a 12" cut at 33⅓, so a turn always holds the same groove;
@@ -89,7 +82,7 @@ const TURN_SECS: f64 = 1.8;
 const SKIP_TOLERANCE_SECS: f64 = 0.15;
 
 /// The most turns one skip is taken for. Further than that the needle
-/// was moved, and the lift and fallback rules decide. A scratch skips a
+/// was moved, and what little was lost with it goes too. A scratch skips a
 /// turn (182 of 194 skips on the first set), a hard spin back skids up
 /// to three.
 const MAX_SKIP_TURNS: f64 = 4.0;
@@ -176,10 +169,6 @@ impl DriftMonitor {
         // drift the gap's strokes accumulated.
         let groove_gap = (groove_secs - self.last_groove).abs();
         let relocated = self.lift_seen && groove_gap > RELOCATION_SECS;
-        // Travel gestures (backspins etc.) skid the needle across
-        // grooves with no silence — a big jump after one is physical,
-        // not decode loss. Re-anchor; never late-correct it as drift.
-        let skidded = groove_gap > TRAVEL_GESTURE_SECS && jump.abs() > SKID_JUMP_SECS;
         // A skip: since the last reading the offset moved by whole turns.
         let step = if self.drift.is_nan() {
             jump
@@ -194,8 +183,8 @@ impl DriftMonitor {
             self.anchor = offset;
         } else if skipped {
             self.anchor += turns * self.turn_secs;
-        } else if skidded || jump.abs() > FALLBACK_REMAP_SECS {
-            self.anchor = offset;
+        } else if step.abs() > LANDED_ELSEWHERE_SECS {
+            self.anchor += step;
         }
         self.pending_remap = false;
         self.lift_seen = false;
@@ -309,7 +298,7 @@ mod tests {
         m.observe(42.0, 10.0);
         // A cue/seek moved the playhead 30 s with no silence at all.
         let d = m.observe(43.0, 41.0);
-        assert!(d.abs() < 1e-12, "seek must re-anchor via fallback: {d}");
+        assert!(d.abs() < 1e-12, "seek must re-anchor: {d}");
     }
 
     #[test]
@@ -426,26 +415,28 @@ mod tests {
         m.set_platter_speed(1.35);
         m.observe(42.0, 10.0);
         let d = m.observe(42.5 + TURN_SECS, 10.48);
-        assert!(
-            (d - 0.02 - TURN_SECS).abs() < 1e-9,
-            "a 33⅓ turn kept at 45: {d}"
-        );
+        assert!(d.abs() < 1e-9, "a 33⅓ turn is no skip at 45: {d}");
     }
 
     #[test]
-    fn a_jump_between_whole_turns_is_not_a_skip() {
-        // 0.9 s is half a turn: no skip makes that. With no lift and no
-        // long travel it stays drift, to be reported and healed.
-        let mut m = DriftMonitor::new();
-        m.observe(42.0, 10.0);
-        let d = m.observe(43.9, 11.0);
-        assert!((d - 0.9).abs() < 1e-9, "half a turn taken for a skip: {d}");
+    fn a_jump_between_whole_turns_leaves_the_music_where_it_is() {
+        // 0.9 s is half a turn: the needle slid, with no lift to tell. The
+        // 10 ms from before are still owed.
+        for jump in [-0.9, -0.3, 0.3, 0.9, 2.7] {
+            let mut m = DriftMonitor::new();
+            m.observe(42.0, 10.0);
+            m.observe(43.0, 10.99);
+            let d = m.observe(43.0 + jump, 10.99);
+            assert!((d - 0.01).abs() < 1e-9, "{jump} s: {d} to heal");
+            let d = m.observe(44.0 + jump, 11.99);
+            assert!((d - 0.01).abs() < 1e-9, "{jump} s, later: {d}");
+        }
     }
 
     #[test]
     fn small_loss_during_travel_gesture_still_heals() {
         // A clean (no-skid) long backward ride: groove travels far but
-        // the decode only lost 80 ms — under the skid threshold, so it
+        // the decode only lost 80 ms, so it
         // is decode loss and must be reported/healed.
         let mut m = DriftMonitor::new();
         m.observe(42.0, 10.0);
@@ -459,14 +450,14 @@ mod tests {
         m.observe(42.0, 10.0);
         let d = m.observe(47.0, 14.95); // 50 ms of real drift so far
         assert!((d - 0.05).abs() < 1e-9);
-        // A cue jump of 1 s — too small for the magnitude fallback, no
+        // A cue jump of 0.2 s — small enough to be decode loss, no
         // lift involved. The command path flags it; the move must be
         // absorbed, not reported (or healed) as drift.
         m.note_remap();
-        let d = m.observe(48.0, 14.95);
+        let d = m.observe(47.0, 15.15);
         assert!(d.abs() < 1e-12, "seek counted as drift: {d}");
         // Accounting continues from the new anchor afterwards.
-        let d = m.observe(49.0, 15.94);
+        let d = m.observe(48.0, 16.14);
         assert!((d - 0.01).abs() < 1e-9, "post-seek drift misread: {d}");
     }
 

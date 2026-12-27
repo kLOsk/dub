@@ -185,8 +185,8 @@ final class PerformanceLayoutTests: XCTestCase {
 
     /// The column at its floor holds every row side by side: the loop with
     /// all eight lengths, and the switches with everything on at once — DUB
-    /// FX, a grid that moves, the master chip and a key on KEY LOCK. None of
-    /// them wraps, so a row too wide runs over its neighbour.
+    /// FX and the master chip. None of them wraps, so a row too wide runs
+    /// over its neighbour.
     func test_deckColumn_floorHoldsItsRows() {
         let padding = DubLayout.deckSignalTabWidth + DubSpacing.sm + DubSpacing.md
         let inner = DubLayout.performanceDeckColumnMinWidth - padding
@@ -197,16 +197,12 @@ final class PerformanceLayoutTests: XCTestCase {
 
         var state = Self.columnFixture
         state.fxAvailable = true
-        state.keyLockLegend = "K"
-        state.header.gridMoves = true
-        state.header.keyLockOn = true
         // A fixed-width frame hides an overflow from `fittingSize`, so ask
         // the column for the width it would like at least.
         let host = NSHostingView(
-            rootView: DeckColumn(
-                state: state,
-                callbacks: DeckColumnCallbacks(onToggleKeyLock: {}, onToggleSteady: {})
-            ) { Color.clear.frame(height: DubLayout.deckColumnOverviewHeight) })
+            rootView: DeckColumn(state: state) {
+                Color.clear.frame(height: DubLayout.deckColumnOverviewHeight)
+            })
         host.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(
             host.fittingSize.width, DubLayout.performanceDeckColumnMinWidth + 0.5)
@@ -242,20 +238,29 @@ final class PerformanceLayoutTests: XCTestCase {
     /// slots reserve their widest value, so the width asked for is the same
     /// for every one — and it is measured here against the strip's floor.
     func test_tempoHeader_fitsTheStrip() {
-        for (size, strip, edge) in [
-            (DeckTempoHeader.bpmSize, DeckTempoHeader.narrow, DubSpacing.sm),
-            (DeckTempoHeader.narrowBpmSize, DubLayout.performanceWaveformMinWidth, DubSpacing.xs),
-        ] {
-            func width(_ text: String, _ size: CGFloat) -> CGFloat {
-                (text as NSString).size(withAttributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: size, weight: .semibold)
-                ]).width
-            }
-            XCTAssertLessThanOrEqual(
-                width("888.8", size) + DubSpacing.xs + 14, strip, "BPM and its padlock on \(strip) pt")
-            XCTAssertLessThanOrEqual(
-                width("12B", 13) + width("-888.8", 13) + edge * 2, strip, "key and pitch on \(strip) pt")
+        func width(_ text: String, _ size: CGFloat) -> CGFloat {
+            (text as NSString).size(withAttributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: size, weight: .semibold)
+            ]).width
         }
+        func lock(compact: Bool) -> CGFloat {
+            let host = NSHostingView(rootView: KeyLockChip(key: "12B", on: true, compact: compact))
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.width
+        }
+        let cap = DubLayout.performanceWaveformWidthCap - DeckTempoHeader.edge * 2
+        XCTAssertLessThanOrEqual(
+            SteadyChip.size.width + width("888.8", DeckTempoHeader.bpmSize) + DeckTempoHeader.markWidth, cap,
+            "STEADY, BPM and padlock")
+        XCTAssertLessThanOrEqual(lock(compact: false) + width("-888.8", 13), cap, "key lock and pitch")
+
+        // Under a window of 1240 pt: no padlock beside STEADY, and the pitch
+        // of a hard scratch may lean over the key.
+        let floor = DubLayout.performanceWaveformMinWidth - DeckTempoHeader.narrowEdge * 2
+        let small = width("888.8", DeckTempoHeader.narrowBpmSize)
+        XCTAssertLessThanOrEqual(small + SteadyChip.size.width, floor + 2, "STEADY and BPM on the floor")
+        XCTAssertLessThanOrEqual(small + DeckTempoHeader.markWidth, floor, "BPM and padlock on the floor")
+        XCTAssertLessThanOrEqual(lock(compact: true) + width("-88.8", 12), floor, "key lock and pitch on the floor")
     }
 
     /// The header stands clear of the play line, a quarter down the strip.

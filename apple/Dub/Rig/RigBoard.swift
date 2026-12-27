@@ -160,7 +160,7 @@ final class RigBoard {
     private func buildSprings() {
         guard let at = art.spots["springs"]?.at else { return }
         for dy in [CGFloat(-23.7), 0.4, 25.4] {
-            let window = CGRect(x: at.x - 116, y: at.y + dy - 11, width: 232, height: 22)
+            let window = CGRect(x: at.x - 98, y: at.y + dy - 11, width: 196, height: 22)
             let clip = CALayer()
             clip.frame = window
             clip.masksToBounds = true
@@ -378,8 +378,9 @@ final class RigBoard {
         }
         cuts["hold.lit"]?.isHidden = !look.isHolding
         throwOver("binBat", look.controls.topsOut)
-        throwOver("seaBat", look.controls.on.contains(.seasick))
-        throwOver("tripBat", look.controls.on.contains(.roundTrip))
+        for (box, name) in [(RigBox.bassBin, "binPower"), (.seasick, "seaBat"), (.thunderTank, "tankBat"), (.roundTrip, "tripBat")] {
+            throwOver(name, look.controls.on.contains(box))
+        }
         for i in 0...RigControls.lastStep { cuts["step\(i)"]?.isHidden = i != look.controls.binStep }
         let source = look.controls.source
         cuts["selector1"]?.isHidden = source != .send

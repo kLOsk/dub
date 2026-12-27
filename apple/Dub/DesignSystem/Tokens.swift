@@ -129,6 +129,14 @@ enum DubColor {
     static let deckATint = Color(hex: 0xC49157)
     static let deckBTint = Color(hex: 0x5A8088)
 
+    // The boxes of the DUB FX table, where they are named away from it: the
+    // paint each has in its picture (`tools/rig-art`).
+    static let rigBassBin = Color(hex: 0x4C5953)
+    static let rigSeasick = Color(hex: 0x0E6A70)
+    static let rigTank = Color(hex: 0xA9ABAB)
+    static let rigRoundTrip = Color(hex: 0x4A5528)
+    static let rigSiren = Color(hex: 0x9A1F27)
+
     /// Pick a deck's accent by deck index. Asserts in debug for
     /// out-of-range indices so misuse fails loudly instead of
     /// silently falling back to deck A.
@@ -274,6 +282,16 @@ enum DubColor {
             hue: hue,
             saturation: minor ? 0.62 : 0.52,
             brightness: minor ? 0.72 : 0.90)
+    }
+
+    /// The same key lit up, for KEY LOCK: as the ground under dark type, and
+    /// as type on the dark. A minor key's own colour is too dark for either in
+    /// the blues (2.8 : 1 on `5A`).
+    static func camelotKeyLit(_ notation: String?) -> Color? {
+        guard let own = camelotKey(notation) else { return nil }
+        guard let hsb = NSColor(own).usingColorSpace(.sRGB) else { return own }
+        return Color(
+            hue: hsb.hueComponent, saturation: min(hsb.saturationComponent, 0.54), brightness: 0.92)
     }
 
     static func trackLabel(_ token: String?) -> Color? {
@@ -622,7 +640,7 @@ enum DubLayout {
 
     /// The tempo, key and pitch over each strip (`DeckTempoHeader`). It
     /// covers the strip's top, which is what has already played.
-    static let deckTempoHeight: CGFloat = 48
+    static let deckTempoHeight: CGFloat = 51
 
     /// The shortest the Prep playing strip is allowed to get before the
     /// pad bar starts giving up height instead.

@@ -2,11 +2,11 @@
 
 use std::fs::File;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_MP3, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
@@ -57,7 +57,8 @@ impl From<SymphoniaError> for LoadError {
 ///
 /// `total` is the number of interleaved samples the track claims to
 /// contain: the container-declared length at allocation, corrected
-/// once (downward) when the decode finishes or aborts. Duration and
+/// when the decode finishes or aborts, and before that if more comes
+/// out of the file than it declared. Duration and
 /// end-of-track semantics key off `total`; audible reads key off
 /// `decoded`, so a playhead past the watermark renders silence
 /// rather than not-yet-decoded data ([`Track::frame`]'s existing
@@ -82,8 +83,11 @@ struct StreamingStore {
     /// Release-published by the writer, Acquire-read by readers.
     decoded: AtomicUsize,
     /// Interleaved samples the track claims to contain
-    /// (`<= buf.len()`). Corrected once at decode completion.
+    /// (`<= buf.len()`). Corrected at decode completion, and raised
+    /// before it by a file that runs past what it declared.
     total: AtomicUsize,
+    /// No more is coming.
+    closed: AtomicBool,
 }
 
 impl std::fmt::Debug for SampleStore {
@@ -105,15 +109,26 @@ impl std::fmt::Debug for SampleStore {
 
 impl SampleStore {
     /// Zero-filled streaming store awaiting a decode. `total` starts
-    /// at the container-declared `capacity` and is corrected by
-    /// [`Self::finalize`].
-    fn preallocated(capacity: usize) -> Self {
-        let buf: Box<[AtomicU32]> = (0..capacity).map(|_| AtomicU32::new(0)).collect();
+    /// at the container-declared length and is corrected by
+    /// [`Self::finalize`]; `spare` is room for a file that is longer.
+    fn preallocated(declared: usize, spare: usize) -> Self {
+        let buf: Box<[AtomicU32]> = (0..declared + spare).map(|_| AtomicU32::new(0)).collect();
         Self::Streaming(StreamingStore {
             buf,
             decoded: AtomicUsize::new(0),
-            total: AtomicUsize::new(capacity),
+            total: AtomicUsize::new(declared),
+            closed: AtomicBool::new(false),
         })
+    }
+
+    /// Whether everything the track will ever hold can be read.
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Complete(_) => true,
+            Self::Streaming(s) => {
+                s.closed.load(Ordering::Acquire) || s.decoded.load(Ordering::Acquire) == s.buf.len()
+            }
+        }
     }
 
     /// Interleaved samples visible to readers.
@@ -155,6 +170,7 @@ impl SampleStore {
         for (i, &v) in chunk[..n].iter().enumerate() {
             s.buf[start + i].store(v.to_bits(), Ordering::Relaxed);
         }
+        s.total.fetch_max(start + n, Ordering::AcqRel);
         s.decoded.store(start + n, Ordering::Release);
         n
     }
@@ -166,6 +182,7 @@ impl SampleStore {
         if let Self::Streaming(s) = self {
             let decoded = s.decoded.load(Ordering::Acquire);
             s.total.fetch_min(decoded, Ordering::AcqRel);
+            s.closed.store(true, Ordering::Release);
         }
     }
 }
@@ -670,10 +687,21 @@ impl Track {
             return Ok(StreamingLoad::finished(track));
         };
 
+        // An MP3 without a Xing or VBRI header declares nothing: its length
+        // is worked out from the bitrate it starts with, and one that starts
+        // loud is longer than that. The end used to be cut off.
+        let spare = if codec_params.codec == CODEC_TYPE_MP3 {
+            let two_secs = 2 * sample_rate as usize * usize::from(channels);
+            let room = capacity / 20 + two_secs;
+            room - room % usize::from(channels)
+        } else {
+            0
+        };
+
         let decoder =
             symphonia::default::get_codecs().make(&codec_params, &DecoderOptions::default())?;
         let track = Self {
-            store: Arc::new(SampleStore::preallocated(capacity)),
+            store: Arc::new(SampleStore::preallocated(capacity, spare)),
             sample_rate,
             channels,
             bpm: None,
@@ -767,7 +795,7 @@ impl Track {
     /// watermark rather than stranding observers).
     #[must_use]
     pub fn is_fully_decoded(&self) -> bool {
-        self.store.decoded_len() >= self.store.total_len()
+        self.store.is_closed()
     }
 
     /// Sample rate the track was decoded at.

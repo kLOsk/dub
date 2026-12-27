@@ -27,7 +27,7 @@ struct MidiControl: Codable, Hashable {
 
     /// What a cap prints: the name beside the control where Dub knows it.
     var legend: String {
-        if let mark = KontrolLayout.name(of: self)?.mark { return mark }
+        if let mark = name?.mark { return mark }
         switch kind {
         case .note: return "N\(number)"
         case .change: return "CC\(number)"
@@ -35,8 +35,13 @@ struct MidiControl: Codable, Hashable {
         }
     }
 
-    /// The name on the controller itself, for one Dub reads without MIDI.
-    var printed: String? { KontrolLayout.name(of: self)?.whole }
+    /// The name on the controller itself, for one Dub knows.
+    var printed: String? { name?.whole }
+    private var name: KontrolLayout.Name? { KontrolLayout.name(of: self) ?? Flx2.name(of: self) }
+
+    /// Dub reads it without MIDI: its lights can glow a little, and have no
+    /// mind of their own.
+    var isKontrol: Bool { KontrolLayout.name(of: self) != nil }
 
     /// The whole of it, for a tooltip or a list.
     var detail: String {

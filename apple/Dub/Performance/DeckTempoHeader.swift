@@ -12,6 +12,10 @@
 //  the gutter has to stay on the strips' play lines, and a row above them
 //  would push both down. What it covers has already played.
 //
+//  The switches that hold a number sit on it (2026-12-26): the key is KEY
+//  LOCK (`KeyLockChip`), and a tempo that wanders has STEADY beside it
+//  (`SteadyChip`).
+//
 
 import DubCore
 import SwiftUI
@@ -46,6 +50,16 @@ struct DeckTempoState: Equatable {
     var gridMoves: Bool
     var gridFollowWord: Bool?
     var followChoiceOffered: Bool
+    /// Key lock and steadying, as the DJ set them.
+    var keyLockOn: Bool
+    var steadyOn: Bool
+    /// A controller's fader says the tempo (PRD §5.6), so nothing is held
+    /// back against a tremor, and a deck that stands shows it too.
+    var fromFader = false
+
+    /// A live record has no key to hold and no band to steady.
+    var isThru: Bool { thruTempo != nil }
+    var steadyOffered: Bool { !isThru && (gridMoves || steadyOn) }
 
     init(_ state: DeckHeaderState, side: DeckSide, hasTrack: Bool) {
         self.side = side
@@ -62,6 +76,8 @@ struct DeckTempoState: Equatable {
         gridMoves = state.followingGrid
         gridFollowWord = state.gridFollowWord
         followChoiceOffered = state.followChoiceOffered
+        keyLockOn = state.keyLockOn
+        steadyOn = state.steadyState != 0
     }
 }
 
@@ -71,9 +87,9 @@ struct DeckTempoLive {
     let deckIdx: UInt64
 
     /// `nil` unless the deck is playing — a paused deck publishes rate 0,
-    /// which is not a pitch.
-    func pitch() -> Double? {
-        guard engine.positionSnapshot(deckIdx: deckIdx).isPlaying else { return nil }
+    /// which is not a pitch. A controller's fader always stands somewhere.
+    func pitch(fromFader: Bool) -> Double? {
+        guard fromFader || engine.positionSnapshot(deckIdx: deckIdx).isPlaying else { return nil }
         return engine.deckTelemetry(deckIdx: deckIdx).pitchPercent
     }
 }
@@ -97,20 +113,25 @@ struct DeckTempoHeader: View {
     static let narrowBpmSize: CGFloat = 20
     static let narrow: CGFloat = 104
     /// The padlock's place, which a tap run's count borrows.
-    private static let markWidth: CGFloat = 14
+    static let markWidth: CGFloat = 12
+    /// What the rows keep clear of the strip's edges.
+    static let edge: CGFloat = 5
+    static let narrowEdge: CGFloat = 1
 
     var body: some View {
         GeometryReader { geo in
+            let narrow = geo.size.width < Self.narrow
             VStack(spacing: 0) {
                 Rectangle()
                     .fill(DubColor.deckTint(state.side))
                     .frame(height: 3)
-                tempo(size: geo.size.width < Self.narrow ? Self.narrowBpmSize : Self.bpmSize)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 26)
-                secondRow
-                    .frame(height: 16)
-                    .padding(.horizontal, geo.size.width < Self.narrow ? DubSpacing.xs : DubSpacing.sm)
+                VStack(spacing: 0) {
+                    tempoRow(narrow: narrow)
+                        .frame(height: 26)
+                    secondRow(narrow: narrow)
+                        .frame(height: KeyLockChip.height)
+                }
+                .padding(.horizontal, narrow ? Self.narrowEdge : Self.edge)
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
@@ -132,30 +153,48 @@ struct DeckTempoHeader: View {
 
     // MARK: - BPM
 
-    @ViewBuilder
-    private func tempo(size: CGFloat) -> some View {
-        if let thru = state.thruTempo {
-            thruTempo(thru, size: size)
-        } else {
-            trackTempo(size: size)
+    /// STEADY's place is kept on every deck, so the two tempos stand alike
+    /// whatever is on them. A strip too narrow for that has it only while it
+    /// is offered, where the padlock was.
+    private func tempoRow(narrow: Bool) -> some View {
+        let size = narrow ? Self.narrowBpmSize : Self.bpmSize
+        let keepsPlace = !narrow && (state.isThru ? state.thruTempo?.bpm : state.bpm) != nil
+        return HStack(spacing: 0) {
+            if state.steadyOffered {
+                SteadyChip(on: state.steadyOn, action: callbacks.onToggleSteady)
+            } else if keepsPlace {
+                // The header's own ground, for its drag.
+                Color.clear.frame(width: SteadyChip.size.width).allowsHitTesting(false)
+            }
+            if let thru = state.thruTempo {
+                thruTempo(thru, size: size)
+            } else {
+                trackTempo(size: size, marked: !narrow || !state.steadyOffered)
+            }
         }
     }
 
     /// The digits hang from the padlock's side, so `70.0` and `173.9` both
     /// sit about the strip's middle and the padlock never moves. With no
-    /// tempo to show, the dash is in the middle.
+    /// tempo to show, the dash is in the middle. All of the row up to
+    /// STEADY takes the tap.
     private func number(
-        _ value: String?, size: CGFloat, tint: Color?, live: (() -> String?)?, mark: some View
+        _ value: String?, size: CGFloat, tint: Color?, live: (() -> String?)?,
+        mark: some View, marked: Bool = true
     ) -> some View {
-        HStack(spacing: DubSpacing.xs) {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
             if value == nil {
                 slot(nil, widest: "888.8", size: size, tint: nil, alignment: .center, live: nil)
             } else {
                 slot(value, widest: "888.8", size: size, tint: tint, alignment: .trailing, live: live)
-                mark.frame(width: Self.markWidth, alignment: .leading)
+            }
+            Spacer(minLength: 0)
+            if value != nil, marked {
+                mark.frame(width: Self.markWidth, alignment: .trailing)
             }
         }
-        .fixedSize()
+        .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
     }
 
@@ -164,19 +203,19 @@ struct DeckTempoHeader: View {
     /// mouse-down — the tap is the moment, and a button's mouse-up lands it
     /// late. A locked grid takes no taps, but its right-click still reaches
     /// Unlock grid.
-    private func trackTempo(size: CGFloat) -> some View {
+    private func trackTempo(size: CGFloat, marked: Bool) -> some View {
         number(
             state.bpm.map { String(format: "%.1f", $0) }, size: size,
             tint: state.gridMoves ? DubColor.gridMoving : nil,
             live: live.map { l in
-                { [base = state.baseBpm, tempo = state.tempoPitchPercent, digits = bpmDigits] in
-                    let pitch = l.pitch()
+                { [base = state.baseBpm, tempo = state.tempoPitchPercent, known = state.fromFader, digits = bpmDigits] in
+                    let pitch = l.pitch(fromFader: known)
                     if pitch == nil { digits.forget() }
                     return DeckHeaderState.liveBpm(base: base, pitch: pitch, tempoPitch: tempo)
-                        .map { String(format: "%.1f", digits.tenths($0)) }
+                        .map { String(format: "%.1f", known ? SteadyTenths.nearest($0) : digits.tenths($0)) }
                 }
             },
-            mark: trackMark)
+            mark: trackMark, marked: marked)
             .onPressDown(enabled: state.bpm != nil && !state.gridLocked) { callbacks.onTapTempo() }
             .contextMenu {
                 if !state.gridLocked, state.bpm != nil {
@@ -249,9 +288,11 @@ struct DeckTempoHeader: View {
 
     // MARK: - Key and pitch
 
-    /// Not controls: a press here lands on the header's own ground.
-    private var secondRow: some View {
-        HStack(spacing: 0) {
+    /// The key is KEY LOCK; the pitch is no control, and a press on it lands
+    /// on the header's own ground.
+    private func secondRow(narrow: Bool) -> some View {
+        let size: CGFloat = narrow ? 12 : 13
+        return HStack(spacing: 0) {
             if let thru = state.thruTempo {
                 // A live record has no key and plays at the speed it is
                 // heard at: what is left to say is where its tempo is from.
@@ -261,28 +302,32 @@ struct DeckTempoHeader: View {
                     .foregroundStyle(
                         thru.overridden ? DubColor.deckTint(state.side) : DubColor.textTertiary)
                     .frame(maxWidth: .infinity)
+                    .allowsHitTesting(false)
             } else {
-                slot(
-                    state.key, widest: "12B", size: 13,
-                    tint: DubColor.camelotKey(state.key), alignment: .leading, live: nil)
+                KeyLockChip(
+                    key: state.key, on: state.keyLockOn, compact: narrow,
+                    action: callbacks.onToggleKeyLock)
+                    .mappable(.keyLock(state.side))
                 Spacer(minLength: 0)
                 // Six places: the sign, three digits, the point and a tenth.
-                // A scratch drives the smoothed rate well past ±100 %.
+                // A scratch drives the smoothed rate well past ±100 %; on a
+                // narrow strip that is the one reading that may lean over.
                 slot(
-                    state.pitchTenths.map { PitchText.signed($0) }, widest: "-888.8", size: 13,
+                    state.pitchTenths.map { PitchText.signed($0) },
+                    widest: narrow ? "-88.8" : "-888.8", size: size,
                     tint: nil, alignment: .trailing,
                     live: live.map { l in
-                        { [digits = pitchDigits] in
-                            guard let pitch = l.pitch() else {
+                        { [known = state.fromFader, digits = pitchDigits] in
+                            guard let pitch = l.pitch(fromFader: known) else {
                                 digits.forget()
                                 return nil
                             }
-                            return PitchText.signed(digits.tenths(pitch))
+                            return PitchText.signed(known ? SteadyTenths.nearest(pitch) : digits.tenths(pitch))
                         }
                     })
+                    .allowsHitTesting(false)
             }
         }
-        .allowsHitTesting(false)
     }
 
     /// One number. `widest` is drawn hidden underneath and sets the slot's
@@ -301,7 +346,8 @@ struct DeckTempoHeader: View {
                     LayerReadout(
                         read: live, size: size, color: tint ?? DubColor.textPrimary,
                         placeholder: DubColor.textPlaceholder, trailing: alignment == .trailing,
-                        weight: .semibold)
+                        weight: .semibold,
+                        interval: state.fromFader ? LayerReadoutView.live : LayerReadoutView.calm)
                 } else {
                     Text(value ?? "—")
                         .font(font)

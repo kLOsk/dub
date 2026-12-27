@@ -512,9 +512,11 @@ fn segment_file_name(index: usize, meta: &crate::plan::TrackMeta, generation: u3
     }
 }
 
-/// Strip path separators and control characters; collapse the result
-/// so a metadata string can never escape the session directory.
-fn sanitize_file_stem(stem: &str) -> String {
+/// A title or a name made fit for a file name: path separators and control
+/// characters stripped, so a metadata string can never escape the folder it
+/// is written to.
+#[must_use]
+pub fn sanitize_file_stem(stem: &str) -> String {
     let cleaned: String = stem
         .chars()
         .map(|c| match c {

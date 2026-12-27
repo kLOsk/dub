@@ -751,6 +751,7 @@ fn attach_timecode_via_handle(
         sticky_blocks_to_disengage: thresholds.sticky_blocks_to_disengage,
         amplitude_threshold: thresholds.amplitude,
         hold_until_calibrated: false,
+        made_here: false,
     };
     handle
         .attach_timecode_input(deck_idx, consumer, cfg)

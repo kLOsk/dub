@@ -102,17 +102,16 @@ final class RigTableSnapshotTests: XCTestCase {
             throw XCTSkip("only when asked for")
         }
         _ = await RigArt.shared()
-        for (side, size, mapping) in [
-            (DeckSide.b, CGSize(width: 1440, height: 900), false), (.b, CGSize(width: 1440, height: 900), true),
-            (.a, CGSize(width: 1440, height: 900), false), (.b, CGSize(width: 1280, height: 800), false),
-            (.b, CGSize(width: 1920, height: 1080), false),
+        for (size, mapping) in [
+            (CGSize(width: 1440, height: 900), false), (CGSize(width: 1440, height: 900), true),
+            (CGSize(width: 1280, height: 800), false), (CGSize(width: 1920, height: 1080), false),
         ] {
             let model = WaveformAppModel()
             // With no DJ interface plugged in the model starts in Prep.
             model.engineMode = .timecode
-            model.deckStoreA.state.controlMode = side == .a ? 3 : 1
-            model.deckStoreB.state.controlMode = side == .b ? 3 : 1
-            model.rig.enter(on: side)
+            model.deckStoreA.state.controlMode = 1
+            model.deckStoreB.state.controlMode = 3
+            model.rig.enter(on: .b)
             model.rig.toggle(.roundTrip)
             model.mapMode = mapping
             if mapping { model.midi.plugged(["Pad"]) }
@@ -125,7 +124,7 @@ final class RigTableSnapshotTests: XCTestCase {
             try await Task.sleep(nanoseconds: 1_500_000_000)
             let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)
-            let name = "surface-\(side == .a ? "a" : "b")-\(Int(size.width))\(mapping ? "-map" : "").png"
+            let name = "surface-\(Int(size.width))\(mapping ? "-map" : "").png"
             try rep.representation(using: .png, properties: [:])?
                 .write(to: URL(fileURLWithPath: folder).appendingPathComponent(name))
             window.orderOut(nil)

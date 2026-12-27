@@ -150,6 +150,10 @@ struct StatusStrip: View {
     var onSelectMode: ((StudioSurface) -> Void)? = nil
     /// M18 — MAP tap target. `nil` renders the button inert.
     var onToggleMap: (() -> Void)? = nil
+    /// A crash report waits for an answer; `nil` when there is none.
+    var openCrashReport: (() -> Void)? = nil
+    /// There is a new version (`UpdateDesk`); `nil` when there is none.
+    var openUpdate: (() -> Void)? = nil
     /// The full-screen window dots (`WindowDots`). Only the live strip
     /// shows them: the snapshot suite runs inside a Dub that is itself full
     /// screen, and a picture of the strip must not depend on that.
@@ -167,6 +171,12 @@ struct StatusStrip: View {
             statusText
             if let err = state.lastError {
                 errorBadge(err)
+            }
+            if let openCrashReport {
+                StripChip.crash(open: openCrashReport)
+            }
+            if let openUpdate {
+                StripChip.update(open: openUpdate)
             }
             Spacer(minLength: 0)
             if let modeSwitch = state.modeSwitch {
@@ -450,6 +460,8 @@ struct StatusStripContainer: View {
     var awaitingMicrophone: Bool = false
     var interfaceLost: String? = nil
     var showsMap: Bool = true
+    var openCrashReport: (() -> Void)? = nil
+    var openUpdate: (() -> Void)? = nil
     let openPreferences: () -> Void
     let openAbout: () -> Void
 
@@ -483,6 +495,8 @@ struct StatusStripContainer: View {
             openAbout: openAbout,
             onSelectMode: onSelectMode,
             onToggleMap: onToggleMap,
+            openCrashReport: openCrashReport,
+            openUpdate: openUpdate,
             showsWindowDots: true)
             .onAppear(perform: refresh)
             .onReceive(tick) { _ in refresh() }

@@ -70,10 +70,10 @@ enum RigKey: Hashable {
     /// Every name the artwork gives a thing to press.
     static let named: [String: RigKey] = {
         var all: [String: RigKey] = [
-            "binLamp": .power(.bassBin), "binBat": .topsOut,
-            "seaLamp": .power(.seasick), "seaBat": .power(.seasick),
-            "tankLamp": .power(.thunderTank), "tankPaper": .hitTank,
-            "tripLamp": .power(.roundTrip), "tripBat": .power(.roundTrip),
+            "binPower": .power(.bassBin), "binBat": .topsOut,
+            "seaBat": .power(.seasick),
+            "tankBat": .power(.thunderTank), "tankPaper": .hitTank,
+            "tripBat": .power(.roundTrip),
             "tap": .tap, "hold": .hold, "change": .change,
             "sourceRecord": .source(.record), "sourceSend": .source(.send), "sourceMic": .source(.mic),
             "selector": .nextSource, "snare": .siren(5), "laser": .siren(6),

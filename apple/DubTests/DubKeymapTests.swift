@@ -16,24 +16,34 @@ import XCTest
 /// bug — pads advertising keys that did nothing.
 final class DubKeymapTests: XCTestCase {
 
-    /// Every test runs against an empty, throwaway map — the suite is
-    /// hosted in the app, where the shared store reads the DJ's real one.
+    /// Every test runs against an empty, throwaway map.
     private var savedStore: DubKeymapStore?
     private var suite: UserDefaults?
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         savedStore = DubKeymapStore.shared
         let name = "dub.tests.keymap.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)
-        defaults?.removePersistentDomain(forName: name)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
         suite = defaults
-        DubKeymapStore.shared = DubKeymapStore(defaults: defaults ?? .standard)
+        DubKeymapStore.shared = DubKeymapStore(defaults: defaults)
     }
 
     override func tearDown() {
         if let saved = savedStore { DubKeymapStore.shared = saved }
         super.tearDown()
+    }
+
+    /// The tests run inside the app, on the DJ's own Mac.
+    func testATestCannotReachTheDjsMap() {
+        let real = UserDefaults.standard.data(forKey: "dub.keymap.v1")
+        savedStore?.bind(.quickScratch(.b, 2), to: chord(14, "E"))
+        savedStore?.reset()
+        XCTAssertEqual(UserDefaults.standard.data(forKey: "dub.keymap.v1"), real)
+        savedStore?.bind(.quickScratch(.b, 2), to: chord(14, "E"))
+        XCTAssertEqual(UserDefaults.standard.data(forKey: "dub.keymap.v1"), real)
+        savedStore?.reset()
     }
 
     // MARK: - The default map (Daniel, 2026-11-17)
@@ -179,7 +189,8 @@ final class DubKeymapTests: XCTestCase {
         XCTAssertEqual(DubAction.fxToggle(2).id, "fx.unit.2")
         XCTAssertEqual(DubAction.fxKick.id, "fx.kick")
         XCTAssertEqual(DubAction.echoOut(.a).id, "echo.a")
-        XCTAssertEqual(DubAction.echoHold(.b).id, "echo.hold.b")
+        // A key a DJ had on the HOLD that is gone does nothing any more.
+        XCTAssertNil(DubAction(id: "echo.hold.b"))
         XCTAssertEqual(DubAction.fxHold.id, "fx.hold")
         XCTAssertEqual(DubAction.tapTempo(.b).id, "tempo.tap.b")
         XCTAssertEqual(DubAction.loadInto(.a).id, "transport.load.a")
@@ -271,8 +282,8 @@ final class DubKeymapTests: XCTestCase {
             .loadSelection, .openPreferences, .hotCue(5), .sirenPreset(0),
             .instantDouble(toDeckB: false), .instantDouble(toDeckB: true), .sampler(3),
             .quickScratch(.a, 0), .quickScratch(.b, 3), .fxToggle(3), .fxKick, .echoOut(.b),
-            .echoHold(.a), .echoHold(.b), .fxHold, .fxTap, .keyLock(.a),
-            .tapTempo(.a), .tapTempo(.b),
+            .fxHold, .fxTap, .keyLock(.a),
+            .tapTempo(.a), .tapTempo(.b), .toStart(.a), .toStart(.b),
             .loadInto(.a), .loadInto(.b), .loopToggle(.a), .loopToggle(.b), .loopScale(.a, double: false), .loopSize(.b, 7),
             .focusSearch, .browse(next: true), .browse(next: false),
             .sidebar(next: true), .sidebar(next: false), .folder(open: true), .folder(open: false),
@@ -356,10 +367,10 @@ final class DubKeymapTests: XCTestCase {
 
     /// The map survives a relaunch: a second store over the same suite
     /// resolves the same table.
-    func testOverridesPersist() {
+    func testOverridesPersist() throws {
         DubKeymapStore.shared.bind(.quickScratch(.b, 2), to: chord(14, "E"))
         DubKeymapStore.shared.clear(.hotCue(7))
-        let reopened = DubKeymapStore(defaults: suite ?? .standard)
+        let reopened = DubKeymapStore(defaults: try XCTUnwrap(suite))
         XCTAssertEqual(reopened.resolvedByAction[.quickScratch(.b, 2)]?.legend, "E")
         XCTAssertNil(reopened.resolvedByAction[.hotCue(7)])
         XCTAssertEqual(reopened.resolved.count, DubKeymapStore.shared.resolved.count)

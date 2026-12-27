@@ -14,10 +14,9 @@
 //  Rust commit worker (per-segment FLAC/tag/import) and the UI polls
 //  it to done.
 //
-//  DEV builds only: engaging the Developer mode override
-//  (`devForcedMode`) also overrides the DJ-interface requirement —
-//  recording falls back to the dev-pinned input or the built-in
-//  soundcard (a mono microphone records duplicated to both
+//  Debug builds only: told to play on Prep (`debugRig`), Dub does
+//  without a DJ interface for this too —
+//  recording falls back to the built-in soundcard (a mono microphone records duplicated to both
 //  channels), so the whole rip flow can be dogfooded on a bare
 //  MacBook. Release keeps recording DJ-interface-only (PRD §5.2.7).
 //
@@ -101,7 +100,7 @@ extension WaveformAppModel {
 
     /// Whether the RIP VINYL affordance is available right now:
     /// Prep mode, feature toggle on, and a DJ interface present —
-    /// or, in DEV builds, the mode override engaged. Deliberately
+    /// or, in Debug builds, Prep chosen by hand. Deliberately
     /// cheap: SwiftUI evaluates this on every body pass (the deck
     /// poll invalidates at up to 30 Hz), so the actual HAL input
     /// enumeration is deferred to the record click
@@ -111,31 +110,28 @@ extension WaveformAppModel {
         engineMode == .prep
             && vinylRecordingEnabled
             && ripSession == nil
-            && (!performanceDevices.isEmpty || ripDevOverrideEngaged)
+            && (recordingDevice != nil || ripDevOverrideEngaged)
     }
 
-    /// DEV builds: true while the Developer mode override is engaged
-    /// — the switch that also unlocks built-in-soundcard recording.
-    /// Always false in Release.
+    /// Debug builds: told to play on Prep, which also unlocks recording
+    /// from the built-in soundcard. Always false in Release.
     var ripDevOverrideEngaged: Bool {
         #if DEBUG
-        return devForcedMode != nil
+        return debugRig == .prep
         #else
         return false
         #endif
     }
 
-    /// DEV-only built-in-soundcard fallback. When the Developer mode
-    /// override is engaged (the same override that lets the
-    /// performance UI run without a DJ interface), recording may use
-    /// any raw HAL input: the system-default input first (the
+    /// Debug-only built-in-soundcard fallback. While
+    /// `ripDevOverrideEngaged`, recording may use any raw HAL input: the system-default input first (the
     /// built-in microphone on a bare MacBook), else the first one
     /// reported. Uses `listRawInputDevices` because the classified
     /// list deliberately hides everything that isn't DJ-grade.
     /// Release builds always return `nil` — production recording
     /// stays DJ-interface-only (PRD §5.2.7).
     var ripDevInputFallback: RawInputDevice? {
-        guard ripDevOverrideEngaged, performanceDevices.isEmpty else { return nil }
+        guard ripDevOverrideEngaged, recordingDevice == nil else { return nil }
         let inputs = engine.listRawInputDevices().filter { $0.channels >= 1 }
         return inputs.first(where: { $0.isDefault }) ?? inputs.first
     }
@@ -146,7 +142,7 @@ extension WaveformAppModel {
     /// fallback → plain first pair (a mono microphone duplicates its
     /// channel to both slots) + the dev-pinned or default output.
     private func ripCaptureRoute() -> RipCaptureRoute? {
-        if let device = selectedInputDevice ?? performanceDevices.first {
+        if let device = recordingDevice {
             return RipCaptureRoute(
                 deviceName: device.name,
                 channels: engine.performanceRoutingFor(deviceName: device.name).deckAInput,
@@ -329,7 +325,7 @@ extension WaveformAppModel {
     /// Vinyl recording is on and there is an input to record from,
     /// whichever surface the app is on now.
     var canRecordVinyl: Bool {
-        vinylRecordingEnabled && (!performanceDevices.isEmpty || ripDevOverrideEngaged)
+        vinylRecordingEnabled && (recordingDevice != nil || ripDevOverrideEngaged)
     }
 
     var surfaceDisabled: [StudioSurface: String] {

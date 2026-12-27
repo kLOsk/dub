@@ -61,7 +61,8 @@ final class PrepPadSnapshotTests: XCTestCase {
     /// say what it needs rather than sitting inert.
     func test_prepRack_noTrack() {
         snap(
-            PrepRack(state: PrepRackState()),
+            PrepRack(state: PrepRackState(samples: SampleShelfState(
+                slots: SampleShelfState.empty.slots, cutter: .off))),
             width: Self.surfaceWidth, height: 230, named: "rack-no-track")
     }
 
@@ -78,7 +79,9 @@ final class PrepPadSnapshotTests: XCTestCase {
                 }
             },
             samples: SampleShelfState(
-                names: ["Air Horn", "Reload", nil, "Siren Up", nil, nil, nil, nil]),
+                slots: SampleShelfState(
+                    names: ["Air Horn", "Reload", nil, "Siren Up", nil, nil, nil, nil]).slots,
+                cutter: .ready),
             hasTrack: true)
         snap(
             PrepRack(state: state),
@@ -138,6 +141,52 @@ final class PrepPadSnapshotTests: XCTestCase {
             width: Self.surfaceWidth, height: 230, named: "rack-sample-sounding")
     }
 
+    // MARK: - Cutting a sample
+
+    /// The whole surface while a piece is marked: the still strip's overlay
+    /// over a stand-in waveform, the bar, and pads that take the piece.
+    func test_cuttingASample() {
+        var samples = SampleShelfState(
+            names: ["Air Horn", "Rewind", nil, "Boxing Bell", nil, nil, nil, nil])
+        samples.cutter = .marking
+        let beats = (0..<200).map { 0.5 + Double($0) * 0.5 }
+        var cut = SampleCut(
+            durationSecs: 100, beats: beats, playhead: 20, isPlaying: false)
+        cut.fit(width: Self.surfaceWidth, scale: 2)
+        let surface = VStack(spacing: 1) {
+            SampleCutOverlay(cut: cut, playheadSecs: 20.7)
+                .background { StandInWave() }
+                .frame(height: DubLayout.waveformPrepHeight - SampleCutBar.height)
+            SampleCutBar(state: SampleCutBarState(
+                isPlaying: true, length: cut.lengthText, beats: cut.beatsText))
+            PrepRack(state: PrepRackState(samples: samples, hasTrack: true))
+                .padding(.horizontal, DubSpacing.lg)
+                .padding(.vertical, DubSpacing.sm)
+        }
+        snapBare(surface, width: Self.surfaceWidth, height: 290, named: "cutting")
+    }
+
+    /// Kept without a pad: the bar says where the piece went.
+    func test_cutBar_kept() {
+        snapBare(
+            SampleCutBar(state: SampleCutBarState(
+                length: "0.41 s", keptName: "Fi Gwan 2", canZoomIn: false)),
+            width: Self.surfaceWidth, height: SampleCutBar.height, named: "cut-bar-kept")
+    }
+
+    private func snapBare(
+        _ view: some View, width: CGFloat, height: CGFloat, named name: String,
+        testName: String = #function
+    ) {
+        let host = NSHostingView(rootView: view
+            .frame(width: width, height: height, alignment: .topLeading)
+            .background(DubColor.surface0))
+        host.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        host.layoutSubtreeIfNeeded()
+        assertSnapshot(
+            of: host, as: .image(perceptualPrecision: 0.98), named: name, testName: testName)
+    }
+
     // MARK: - Formatting
 
     /// Tenths, because a cue set by ear is placed to about that precision.
@@ -160,5 +209,21 @@ final class PrepPadSnapshotTests: XCTestCase {
         XCTAssertEqual(CueTimecode.format(-1), "—")
         XCTAssertEqual(CueTimecode.format(.nan), "—")
         XCTAssertEqual(CueTimecode.format(.infinity), "—")
+    }
+}
+
+/// Something for the marked piece to lie on; the real strip is Metal.
+private struct StandInWave: View {
+    var body: some View {
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(DubColor.waveformLane))
+            for x in stride(from: 0, to: size.width, by: 3) {
+                let beat = (x / 86).truncatingRemainder(dividingBy: 1)
+                let height = size.height * (0.12 + 0.75 * pow(1 - beat, 3))
+                context.fill(
+                    Path(CGRect(x: x, y: (size.height - height) / 2, width: 2, height: height)),
+                    with: .color(DubColor.deckATint))
+            }
+        }
     }
 }

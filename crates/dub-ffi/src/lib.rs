@@ -38,9 +38,10 @@ use std::sync::{Arc, Mutex};
 use dub_audio::{AudioInput, AudioOutput, InputOptions, OutputOptions};
 use dub_bpm::{
     analyze_beat_grid_from_taps, analyze_beat_grid_in_octave, bar_phase_from_tap,
-    fit_grid_at_playing_tap, octave_profile_from_genre, relatch_grid_at_downbeat_tap,
-    uniform_beats, BeatGrid as CoreBeatGrid, BpmRange, BpmStream, GridQuality as CoreGridQuality,
-    LiveStreamConfig, OctaveProfile, TempoOctave, TrackerConfig, TrackerState,
+    fit_grid_at_playing_tap, half_a_beat_over, line_by_tap, octave_profile_from_genre,
+    relatch_grid_at_downbeat_tap, uniform_beats, BeatGrid as CoreBeatGrid, BpmRange, BpmStream,
+    GridQuality as CoreGridQuality, LiveStreamConfig, OctaveProfile, TempoOctave, TrackerConfig,
+    TrackerState,
 };
 use dub_engine::{
     reverse_loop_region, DeckSharedState, Engine, EngineHandle, LiveTapConsumers, ThruInputConfig,
@@ -60,7 +61,9 @@ use dub_peaks::{
 // crate.
 uniffi::setup_scaffolding!();
 
+mod controller;
 mod rip;
+mod sample_cut;
 
 pub use rip::{
     DubRipSession, RawInputDevice, RipFfiError, RipJobProgress, RipPhase, RipSegment,
@@ -663,7 +666,34 @@ pub use rip::{
 ///       waveform. [`DubEngine::sampler_set_level`] is the sampler's level
 ///       while it stands on the rig. [`bass_bin_step_hz`] and [`round_trip_again_edge`] are
 ///       what its faces print.
-pub const FFI_VERSION: u32 = 102;
+///  103. **A controller in the rig's place.** [`DubEngine::start_controller`]
+///       opens a session on one that has wheels, a mixer and a sound card
+///       (the DDJ-FLX2, [`DubEngine::is_controller`]);
+///       [`DubEngine::controller_midi`] is what it says and hands back what
+///       is the app's, [`DubEngine::controller_lights`] what its own buttons
+///       show, [`DubEngine::reconnect_controller`] its way back after the
+///       cable was out.
+///  104. **The sounds Dub comes with.** [`DubLibrary::give_samples`] lays
+///       them into a library once, in a crate of their own, and says where
+///       their files are.
+///  105. **Samples cut in Prep.** [`DubEngine::cut_sample`] writes a stretch
+///       of the loaded track to a file of its own among the DJ's music, and
+///       [`DubLibrary::keep_sample`] lists it in a "My Samples" crate.
+///  106. **PLAY on the screen with a controller.**
+///       [`DubEngine::controller_play`] is the controller's own PLAY and
+///       [`DubEngine::controller_plays`] its light;
+///       [`DubEngine::start_controller`] and
+///       [`DubEngine::reconnect_controller`] also take a sound card that is
+///       not the controller's, which gets the room and no headphones.
+///  107. **A tap on a band's grid stays.** On a grid that follows its band
+///       [`DubEngine::set_bar_phase`] picks among the band's beats, or takes
+///       them over to the off-beat, in one step and without following it
+///       again, and a map saved from it stands at the next load. HOLD on a
+///       deck's echo-out (`set_echo_hold`, FFI 80) is gone: the DUB FX table
+///       has the record swap.
+///  108. **Keys heard again.** [`DubLibrary::renew_next_key`] hears one song
+///       whose key an older detector named.
+pub const FFI_VERSION: u32 = 108;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -696,6 +726,10 @@ pub fn engine_version() -> String {
 /// panic on attach. Sized 1 KiB above CoreAudio's known worst case so
 /// any future driver expansion doesn't tip us over silently.
 const THRU_MAX_BLOCK_FRAMES: usize = 5120;
+
+/// The largest buffer the interface is left at. Above it scratches come late
+/// and the sticker drifts (measured 2026-12-23).
+const LARGEST_BUFFER_FRAMES: u32 = 512;
 
 /// Engine block size in frames, used when constructing the audio
 /// graph. 256 matches the `dub-cli` default and gives a good balance
@@ -767,6 +801,10 @@ pub enum EngineError {
     /// unchanged on error.
     #[error("deck {0} grid is locked; unlock first")]
     GridLocked(u64),
+
+    /// [`DubEngine::cut_sample`] could not write the piece.
+    #[error("could not cut the sample: {0}")]
+    SampleNotCut(String),
 }
 
 /// The Apple-side handle to the Dub audio engine.
@@ -805,6 +843,10 @@ pub struct DubEngine {
     /// through it froze the status strip in [`Self::sample_rate`] (rig
     /// run, 2026-11-27). See [`Self::install_session`].
     start_gate: Mutex<()>,
+    /// The way in for a controller that stands in for the rig, while a
+    /// session has one. Apart from `state`, so a hand on a wheel never waits
+    /// for the screen.
+    controller: Mutex<Option<controller::Link>>,
     /// Per-deck monotonic generation counter for the `PeakSource`
     /// slot. Bumps every time the slot is *assigned* a new source
     /// (Thru session start, `load_track` swap, etc.) **and** every
@@ -1396,7 +1438,7 @@ impl DubEngine {
         sync_steady(&self.state, &self.deck_shared, deck_idx);
     }
 
-    /// A grid edit — a tap on the 1, a re-tempo, a nudge — rebuilds an
+    /// A grid edit — a re-tempo, the DJ's word on following — rebuilds an
     /// even grid. On a deck whose grid followed the band that flattened
     /// it for the rest of the load (Daniel, 2026-11-16), so the band is
     /// followed again on top of the new even grid. Called only where the
@@ -1559,6 +1601,56 @@ impl DubEngine {
         Ok(())
     }
 
+    /// Take the running session's engine off its interface and put it on
+    /// what `open` opens. One that cannot be opened leaves the engine
+    /// parked, decks and all, for the next attempt.
+    fn reconnect_with(
+        &self,
+        open: impl FnOnce(Box<Engine>) -> Result<(AudioOutput, Option<AudioInput>), ReconnectError>,
+    ) -> Result<(), EngineError> {
+        let gate = lock_gate(&self.start_gate);
+        let (output, input, parked) = {
+            let mut state = lock_state(&self.state);
+            let EngineState::Running(running) = &mut *state else {
+                return Err(EngineError::NotRunning);
+            };
+            (
+                running.output.take(),
+                running.input.take(),
+                running.parked_engine.take(),
+            )
+        };
+        // Closing waits on the driver, so not under the state lock.
+        drop(input);
+        let engine = parked.or_else(|| output.and_then(AudioOutput::into_engine));
+        let result = match engine {
+            Some(engine) => open(engine),
+            None => Err((EngineError::NotRunning, None)),
+        };
+        let mut state = lock_state(&self.state);
+        let EngineState::Running(running) = &mut *state else {
+            return Err(EngineError::NotRunning);
+        };
+        match result {
+            Ok((output, input)) => {
+                running.output = Some(output);
+                running.input = input;
+                Ok(())
+            }
+            Err((e, Some(engine))) => {
+                running.parked_engine = Some(engine);
+                Err(e)
+            }
+            // The engine is lost, and a session without one plays nothing.
+            Err((_, None)) => {
+                drop(state);
+                drop(gate);
+                self.stop_engine();
+                Err(EngineError::NotRunning)
+            }
+        }
+    }
+
     fn routing_info(&self, device_name: &str) -> dub_audio::PerformanceRouting {
         let set = self
             .routing_overrides
@@ -1582,6 +1674,7 @@ impl DubEngine {
         Arc::new(Self {
             state: Arc::new(Mutex::new(EngineState::Stopped)),
             start_gate: Mutex::new(()),
+            controller: Mutex::new(None),
             peak_generation_seq: Arc::new([AtomicU64::new(0), AtomicU64::new(0)]),
             beat_grid_generation_seq: Arc::new([AtomicU64::new(0), AtomicU64::new(0)]),
             tempo_range_low_bits: AtomicU64::new(TempoOctave::DEFAULT.low().to_bits()),
@@ -2010,6 +2103,7 @@ impl DubEngine {
     /// restart sequence renders cleanly from frame zero.
     pub fn stop_thru(&self) {
         let _gate = lock_gate(&self.start_gate);
+        self.drop_controller();
         let mut state = lock_state(&self.state);
         if let EngineState::Running(running) = &*state {
             self.bump_peak_generation_for_occupied(&running.peaks);
@@ -2803,54 +2897,17 @@ impl DubEngine {
         channels_b: Vec<u32>,
         output_device_uid: Option<String>,
     ) -> Result<(), EngineError> {
-        let gate = lock_gate(&self.start_gate);
-        let (output, input, parked) = {
-            let mut state = lock_state(&self.state);
-            let EngineState::Running(running) = &mut *state else {
-                return Err(EngineError::NotRunning);
-            };
-            (
-                running.output.take(),
-                running.input.take(),
-                running.parked_engine.take(),
-            )
-        };
-        // Closing waits on the driver, so not under the state lock.
-        drop(input);
-        let engine = parked.or_else(|| output.and_then(AudioOutput::into_engine));
-        let result = match engine {
-            Some(engine) => reconnect_audio(
+        self.reconnect_with(|engine| {
+            reconnect_audio(
                 engine,
                 &device_name,
                 &self.routing_info(&device_name),
                 &channels_a,
                 &channels_b,
                 output_device_uid,
-            ),
-            None => Err((EngineError::NotRunning, None)),
-        };
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        match result {
-            Ok((output, input)) => {
-                running.output = Some(output);
-                running.input = Some(input);
-                Ok(())
-            }
-            Err((e, Some(engine))) => {
-                running.parked_engine = Some(engine);
-                Err(e)
-            }
-            // The engine is lost, and a session without one plays nothing.
-            Err((_, None)) => {
-                drop(state);
-                drop(gate);
-                self.stop_engine();
-                Err(EngineError::NotRunning)
-            }
-        }
+            )
+            .map(|(output, input)| (output, Some(input)))
+        })
     }
 
     /// What `deck_idx`'s echo-out follows once its beat is in: the master
@@ -2917,26 +2974,6 @@ impl DubEngine {
             .handle
             .deck(idx)
             .release_echo()
-            .map_err(map_command_error)
-    }
-
-    /// Echo-out HOLD on `deck_idx` (FFI 80), a toggle: the captured beat
-    /// repeats at just-under-endless feedback, so it carries the room
-    /// through a one-turntable record swap. Turning the echo off clears it.
-    ///
-    /// # Errors
-    /// [`EngineError::NotRunning`] if the engine isn't running;
-    /// [`EngineError::InvalidDeck`] on a bad index.
-    pub fn set_echo_hold(&self, deck_idx: u64, on: bool) -> Result<(), EngineError> {
-        let idx = deck_idx_to_usize(deck_idx)?;
-        let mut state = lock_state(&self.state);
-        let EngineState::Running(running) = &mut *state else {
-            return Err(EngineError::NotRunning);
-        };
-        running
-            .handle
-            .deck(idx)
-            .set_echo_hold(on)
             .map_err(map_command_error)
     }
 
@@ -3438,6 +3475,40 @@ impl DubEngine {
             running.sampler_peaks[slot] = None;
             Ok(())
         })
+    }
+
+    /// Prep's sample cutter: write the track on `deck_idx` between the two
+    /// edges to a file of its own, named after `name`, and return its path.
+    /// It lands in `~/Music/Dub/My Samples` (`My Samples` in a
+    /// `DUB_DATA_DIR`), at the track's own rate, edges faded.
+    ///
+    /// Copies and encodes, so call it off the main thread; the engine's lock
+    /// is held only to take hold of the track.
+    ///
+    /// # Errors
+    /// [`EngineError::NotRunning`], [`EngineError::NoTrackLoaded`], and
+    /// [`EngineError::SampleNotCut`] when nothing is between the edges or
+    /// the file cannot be written.
+    pub fn cut_sample(
+        &self,
+        deck_idx: u64,
+        in_secs: f64,
+        out_secs: f64,
+        name: String,
+    ) -> Result<String, EngineError> {
+        let idx = deck_idx_to_usize(deck_idx)?;
+        let track = {
+            let state = lock_state(&self.state);
+            let running = state.as_running().ok_or(EngineError::NotRunning)?;
+            running.file_tracks[idx]
+                .clone()
+                .ok_or(EngineError::NoTrackLoaded(deck_idx))?
+        };
+        let folder = dub_library::default_own_samples_dir()
+            .map_err(|e| EngineError::SampleNotCut(e.to_string()))?;
+        sample_cut::write_cut(&track, in_secs, out_secs, &name, &folder)
+            .map(|path| path.to_string_lossy().into_owned())
+            .map_err(EngineError::SampleNotCut)
     }
 
     /// Quick Scratch (PRD §7.2): put sampler slot `slot` on deck
@@ -4514,24 +4585,28 @@ impl DubEngine {
         {
             return Err(EngineError::InvalidBeatGridParams);
         }
-        let bpm = fp.beat_grid.bpm;
+        let old = fp.beat_grid.clone();
         drop(state);
 
-        let samples = samples_for_offline_analysis(&track);
-        let place = if playing {
-            fit_grid_at_playing_tap
+        let grid = if old.follows {
+            one_by_tap(&old, &track, tap_secs, playing)
         } else {
-            relatch_grid_at_downbeat_tap
+            let samples = samples_for_offline_analysis(&track);
+            let place = if playing {
+                fit_grid_at_playing_tap
+            } else {
+                relatch_grid_at_downbeat_tap
+            };
+            let core = place(
+                &samples,
+                track.sample_rate(),
+                track.channels(),
+                old.bpm,
+                tap_secs,
+            )
+            .map_err(|e| EngineError::TrackDecodeFailed(format!("set-the-1: {e}")))?;
+            BeatGrid::from_core(core)
         };
-        let core = place(
-            &samples,
-            track.sample_rate(),
-            track.channels(),
-            bpm,
-            tap_secs,
-        )
-        .map_err(|e| EngineError::TrackDecodeFailed(format!("set-the-1: {e}")))?;
-        let grid = BeatGrid::from_core(core);
         if grid.confidence <= 0.0 || grid.beats.is_empty() {
             return Err(EngineError::InvalidBeatGridParams);
         }
@@ -4540,16 +4615,11 @@ impl DubEngine {
         let EngineState::Running(running) = &mut *state else {
             return Err(EngineError::NotRunning);
         };
-        let mut was_following = false;
         if let Some(PeakSource::File(fp)) = running.peaks[idx].as_mut() {
-            was_following = fp.beat_grid.follows;
             fp.beat_grid = grid;
         }
         drop(state);
         self.bump_beat_grid_generation(idx);
-        if was_following {
-            self.refollow(idx);
-        }
         Ok(())
     }
 
@@ -4700,6 +4770,7 @@ impl DubEngine {
         if fp.grid_locked {
             return Err(EngineError::GridLocked(deck_idx));
         }
+        let (was_following, word) = (fp.beat_grid.follows, fp.grid_follow);
         drop(state);
 
         let samples = samples_for_offline_analysis(&track);
@@ -4710,7 +4781,14 @@ impl DubEngine {
             &tap_times,
         )
         .map_err(|e| EngineError::TrackDecodeFailed(format!("tap grid analysis: {e}")))?;
-        let grid = BeatGrid::from_core(core);
+        let mut grid = BeatGrid::from_core(core);
+        // The band at the tapped tempo, and only then on the deck: the even
+        // grid in between was a jump to the tap and back again.
+        if was_following {
+            if let Some(band) = followed_grid(&grid, &track, &samples, word) {
+                grid = one_by_tap(&band, &track, tap_times[0], true);
+            }
+        }
         if grid.confidence <= 0.0 || grid.beats.is_empty() {
             return Err(EngineError::InvalidBeatGridParams);
         }
@@ -4719,16 +4797,11 @@ impl DubEngine {
         let EngineState::Running(running) = &mut *state else {
             return Err(EngineError::NotRunning);
         };
-        let mut was_following = false;
         if let Some(PeakSource::File(fp)) = running.peaks[idx].as_mut() {
-            was_following = fp.beat_grid.follows;
             fp.beat_grid = grid;
         }
         drop(state);
         self.bump_beat_grid_generation(idx);
-        if was_following {
-            self.refollow(idx);
-        }
         Ok(())
     }
 
@@ -6832,12 +6905,17 @@ fn background_analyze_and_install(
     // tracker changed on 2026-11-20 (the lines are on the band's pulse
     // now) and a saved map does not say which tracker made it, so an
     // unlocked track is followed afresh; that is a second or so on the
-    // load worker, after the record is already playing.
+    // load worker, after the record is already playing. Not one the DJ has
+    // tapped the 1 on ([`is_the_djs_own`]).
     let saved = library_grid.as_ref().and_then(|lg| {
         let map = lg.tempo_map.as_ref()?;
         let usable = FOLLOWING_GRID.load(Ordering::Acquire)
             && map.beats.len() >= 2
-            && lg.grid_locked
+            && (lg.grid_locked
+                || is_the_djs_own(
+                    (&lg.source, lg.bpm, lg.anchor_secs),
+                    (&map.base_source, map.base_bpm, map.base_anchor_secs),
+                ))
             && lg.grid_follow != Some(false);
         usable.then(|| BeatGrid {
             beats: map.beats.clone(),
@@ -6965,7 +7043,7 @@ impl DubLibrary {
     /// ([`followed_grid`]), over the same even grid.
     ///
     /// A locked track's saved map is left alone: it is what the DJ
-    /// accepted. One with no map yet is followed as its first load
+    /// accepted. So is one the DJ tapped the 1 on ([`is_the_djs_own`]). One with no map yet is followed as its first load
     /// would follow it.
     fn follow_after_analysis(
         &self,
@@ -6979,13 +7057,17 @@ impl DubLibrary {
             let Some(active) = lib.active_beatgrid_for_track(track_id)? else {
                 return Ok(None);
             };
-            if lib.is_grid_locked(track_id)? && lib.tempo_map(track_id)?.is_some() {
-                return Ok(None);
+            let word = lib.grid_follow(track_id)?;
+            if let Some(map) = lib.tempo_map(track_id)? {
+                let tapped = is_the_djs_own(
+                    (&active.source, active.bpm, active.anchor_secs),
+                    (&map.base_source, map.base_bpm, map.base_anchor_secs),
+                );
+                if lib.is_grid_locked(track_id)? || (tapped && word != Some(false)) {
+                    return Ok(None);
+                }
             }
-            Ok(Some((
-                LibraryBeatGrid::from(active),
-                lib.grid_follow(track_id)?,
-            )))
+            Ok(Some((LibraryBeatGrid::from(active), word)))
         })?;
         let Some((active, word)) = found else {
             return Ok(());
@@ -7055,6 +7137,45 @@ fn followed_grid(
         even_bar_phase: grid.bar_phase,
         ..grid.clone()
     })
+}
+
+/// `band`, a grid that follows one, with its 1 on the beat the DJ tapped. A
+/// tap between the lines says they are on the off-beat, and they all go over.
+///
+/// The even grid underneath, which is what the library keeps the track's
+/// tempo and 1 by, is laid through the same beat.
+fn one_by_tap(band: &BeatGrid, track: &Track, tap_secs: f64, playing: bool) -> BeatGrid {
+    let Some(mut by) = line_by_tap(&band.beats, tap_secs, playing) else {
+        return band.clone();
+    };
+    let mut beats = band.beats.clone();
+    if by.is_between_lines() {
+        let samples = samples_for_offline_analysis(track);
+        let over = half_a_beat_over(&samples, track.sample_rate(), track.channels(), &beats);
+        if let Some(there) = line_by_tap(&over, tap_secs, playing) {
+            (beats, by) = (over, there);
+        }
+    }
+    let even = synthesise_beat_grid(band.bpm, by.at_secs, track.duration_seconds(), 0);
+    let bar = i64::from(band.beats_per_bar.max(1));
+    BeatGrid {
+        beats,
+        bar_phase: u32::try_from(by.line.rem_euclid(bar)).unwrap_or(0),
+        even_anchor_secs: even.even_anchor_secs,
+        even_bar_phase: even.even_bar_phase,
+        ..band.clone()
+    }
+}
+
+/// Whether a saved map's beats are the DJ's own: tapped, and followed from
+/// the very grid the track still has. Such a map stands. Following the band
+/// again would put the 1 wherever the even grid has one at the start of the
+/// song, which on a band that wanders is not where it was tapped.
+fn is_the_djs_own(active: (&str, f64, f64), base: (&str, f64, f64)) -> bool {
+    active.0 == "user_tap"
+        && base.0 == active.0
+        && (base.1 - active.1).abs() <= 0.001
+        && (base.2 - active.2).abs() <= 0.002
 }
 
 /// Materialise a [`BeatGrid`] from the scalar `(bpm, anchor_secs)`
@@ -7331,6 +7452,7 @@ fn open_deck_inputs(
         channel_map: Some(channel_map),
         output_pairs,
         sample_rate,
+        at_most_frames: Some(LARGEST_BUFFER_FRAMES),
         ..InputOptions::default()
     };
     AudioInput::start_with_options(&input_opts).map_err(|e| classify_audio_error(e, device_name))
@@ -7381,6 +7503,7 @@ fn reconnect_audio(
         // This interface or none: with no name to go by, a UID that has
         // gone opens the Mac's own speakers.
         device_name: Some(device_name.to_owned()),
+        at_most_frames: Some(LARGEST_BUFFER_FRAMES),
         ..OutputOptions::default()
     };
     match AudioOutput::restart(engine, &output_opts, output_routing) {
@@ -7451,6 +7574,7 @@ fn start_thru_inner(
         device_name: output_device_uid
             .filter(|s| !s.is_empty())
             .map(|_| device_name.to_owned()),
+        at_most_frames: Some(LARGEST_BUFFER_FRAMES),
         ..OutputOptions::default()
     };
     let output = AudioOutput::start_with_options(engine, &output_opts, output_routing)
@@ -7627,6 +7751,7 @@ fn start_engine_inner(
         device_uid: output_device_uid
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        at_most_frames: Some(LARGEST_BUFFER_FRAMES),
         ..OutputOptions::default()
     };
     let output = AudioOutput::start_with_options(engine, &output_opts, INTERNAL_MIXER_ROUTING)
@@ -8286,7 +8411,11 @@ mod tests {
         // 100→101: `DeckTelemetry.wiring`, `RipSessionStatus.dropout_secs`.
         // 101→102: the DUB FX rig: `rig_move`, `rig_change_record`,
         // `rig_state`; the rack's calls removed.
-        assert_eq!(FFI_VERSION, 102);
+        // 104→105: `cut_sample`, `keep_sample`.
+        // 105→106: `controller_play`, `controller_plays`.
+        // 106→107: `set_echo_hold` gone; a tap on a band's grid is final.
+        // 107→108: `renew_next_key`.
+        assert_eq!(FFI_VERSION, 108);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {
@@ -9653,6 +9782,18 @@ impl From<LibraryTrackSort> for dub_library::TrackSortKey {
             LibraryTrackSort::TrackNumber => Self::TrackNumber,
         }
     }
+}
+
+/// One song's key, heard again ([`DubLibrary::renew_next_key`]).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RenewedKey {
+    /// The song.
+    pub track_id: String,
+    /// The key it shows now, or `None` where that is an import's or there
+    /// is none to hear.
+    pub camelot: Option<String>,
+    /// How many songs are still owed.
+    pub left: u32,
 }
 
 /// Result of a single [`DubLibrary::analyze_track`] call.
@@ -11245,6 +11386,34 @@ impl DubLibrary {
         })
     }
 
+    /// Lay the sounds Dub comes with into this library: copied out of
+    /// the app (`bundled`) to a folder beside the database and listed in
+    /// a "Dub Samples" crate, each once. Returns that folder, also when
+    /// the library already had them. Copies files, so call it off the
+    /// main thread.
+    pub fn give_samples(&self, bundled: String) -> std::result::Result<String, LibraryFfiError> {
+        let mut guard = self.inner.lock().unwrap();
+        let lib = guard
+            .as_mut()
+            .ok_or_else(|| LibraryFfiError::QueryFailed("library not open".into()))?;
+        let folder = dub_library::default_samples_dir()
+            .map_err(|e| LibraryFfiError::ImportFailed(e.to_string()))?;
+        dub_library::give_samples(lib, std::path::Path::new(&bundled), &folder)
+            .map_err(|e| LibraryFfiError::ImportFailed(e.to_string()))?;
+        Ok(folder.to_string_lossy().into_owned())
+    }
+
+    /// List a sample cut in Prep ([`DubEngine::cut_sample`]) in the DJ's
+    /// "My Samples" crate. Reads the file, so call it off the main thread.
+    pub fn keep_sample(&self, path: String) -> std::result::Result<(), LibraryFfiError> {
+        let mut guard = self.inner.lock().unwrap();
+        let lib = guard
+            .as_mut()
+            .ok_or_else(|| LibraryFfiError::QueryFailed("library not open".into()))?;
+        dub_library::keep_sample(lib, std::path::Path::new(&path))
+            .map_err(|e| LibraryFfiError::ImportFailed(e.to_string()))
+    }
+
     /// Walk a folder recursively, importing every audio file per
     /// M11c. Blocks the caller until the import finishes; the
     /// Apple shell calls this on a background queue. Per-file
@@ -11430,6 +11599,25 @@ impl DubLibrary {
         let measured = dub_library::measure_loudness(&job)?;
         self.with_library(|lib| Ok(lib.loudness_commit(&job, &measured)?))?;
         Ok(true)
+    }
+
+    /// Hear the key of one song again whose key is an older detector's, and
+    /// store it; `None` once there is none left that can be read. Decodes a
+    /// whole song, with no library lock held: for a background thread, and
+    /// for a time when no deck plays. FFI 108.
+    pub fn renew_next_key(&self) -> std::result::Result<Option<RenewedKey>, LibraryFfiError> {
+        let Some(job) = self.with_library(|lib| Ok(lib.next_key_owed()?))? else {
+            return Ok(None);
+        };
+        let heard = dub_library::hear_key(&job);
+        self.with_library(|lib| {
+            let shown = lib.key_commit(&job, heard)?;
+            Ok(Some(RenewedKey {
+                track_id: job.track_id().to_string(),
+                camelot: heard.filter(|_| shown).map(|k| k.camelot.to_string()),
+                left: lib.keys_owed()?,
+            }))
+        })
     }
 
     /// `true` once auto-analysis (or an imported grid) has run for

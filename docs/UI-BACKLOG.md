@@ -388,9 +388,8 @@ distance, so TC picks up from where INT is. Missing: (1) Recalibrate is
 offered only while the switch is on TC (`SourceControlView`), so the
 needle cannot be calibrated under INT; (2) INT chosen *by the switch*
 does not re-anchor the drift monitor (`tc_drift.note_remap`, which the
-Play button path does), so back on TC an offset under
-`FALLBACK_REMAP_SECS` (5 s) with no lift would be "healed" — slewed
-toward the groove — instead of kept; (3) a test that runs INT → TC with
+Play button path does; since 2026-12-26 any jump past 0.25 s keeps the
+music where it is, INT or not); (3) a test that runs INT → TC with
 the playhead and groove apart and asserts the playhead does not move.
 
 The text below is the item as first written (2026-06), before the switch.

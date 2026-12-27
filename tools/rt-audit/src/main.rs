@@ -191,6 +191,7 @@ fn run_timecode_audit() -> Result<std::time::Duration> {
             // The audit drives synthetic carrier straight through the
             // render loop — no calibration phase to wait for.
             hold_until_calibrated: false,
+            made_here: false,
         },
     )?;
 

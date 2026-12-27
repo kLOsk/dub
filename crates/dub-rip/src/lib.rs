@@ -24,7 +24,7 @@ mod salvage;
 mod session;
 
 pub use capture::{simulate as simulate_auto_capture, AutoCaptureSim};
-pub use commit::read_side;
+pub use commit::{read_side, sanitize_file_stem};
 pub use commit::{CommitProgress, LibraryAccess, RipOutcome, SegmentOutcome};
 pub use gaps::{
     analyze as analyze_gaps, cell_levels_db, cell_peaks_db, detect_gaps, Gap, GapAnalysis,

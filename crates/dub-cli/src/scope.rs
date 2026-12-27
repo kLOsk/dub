@@ -499,6 +499,7 @@ pub fn run(args: &[String]) -> Result<()> {
         sticky_blocks_to_disengage: opts.sticky,
         amplitude_threshold: opts.amplitude,
         hold_until_calibrated: false,
+        made_here: false,
     };
 
     // Now into TUI mode. Use a PanicGuard so a panic still leaves the
@@ -700,6 +701,7 @@ fn apply_threshold_changes(policy: &mut LiftPolicy, state: &UiState) {
         sticky_blocks_to_disengage: state.sticky,
         amplitude_threshold: state.amplitude,
         hold_until_calibrated: false,
+        made_here: false,
     });
 }
 

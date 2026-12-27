@@ -58,8 +58,6 @@ use dub_timecode::{
     RateSmoother, WiringFault,
 };
 
-use crate::anchor::AnchorMap;
-
 // -------------------------------------------------------------------
 // Re-exports from this module's public API:
 //   - LiftPolicy / LiftIntent: the state machine, decoupled from the
@@ -156,36 +154,8 @@ const HOLD_DECAY_TAU_SECS: f64 = 0.030;
 /// playing speed. Under it nothing has been seen to turn.
 const ENGAGE_TRAVEL_SECS: f64 = 0.001;
 
-/// Zero-anchor capture window: seconds of confident carrier averaged
-/// (two full 33⅓ revolutions, so the rev-locked eccentricity wobble
-/// cancels to first order) to measure the rate the deck produces at
-/// the pitch fader's 0 detent. Armed automatically when the whitening
-/// calibration installs — the session-start ritual has the fader at 0.
-const ZERO_ANCHOR_CAPTURE_SECS: f64 = 3.6;
-
-/// The zero anchor is adopted only if the measured detent rate is
-/// within this of unity. Calibrating at any real pitch position simply
-/// skips the anchor (truth displayed) instead of nulling a deliberate
-/// setting — the calibrate-at-any-pitch contract survives.
-const ZERO_ANCHOR_GUARD: f64 = 0.004;
-
-/// The zero capture is judged a slice at a time, each this long.
-const ZERO_ANCHOR_SLICE_SECS: f64 = 0.1;
-
-/// Two consecutive slices further apart than this are not a platter
-/// resting at the detent, and the capture starts over from the later
-/// one. Measured on the SL 3 (2026-11-22): a resting platter moves
-/// 0.03 % between slices, 0.12 % at worst with its wobble; the input
-/// stream's start-up fault (phase steps at every device buffer for
-/// half a second, a second after the stream opens) moves the reading
-/// 0.5–0.8 %. Averaged in, that fault set one deck's zero 0.085 % off
-/// for a whole session.
-const ZERO_ANCHOR_STEADY: f64 = 0.002;
-
-/// How long the zero capture may keep starting over before it is
-/// dropped. No anchor shows the platter's true speed, which is the
-/// honest reading for a deck that never rested.
-const ZERO_ANCHOR_GIVE_UP_SECS: f64 = 15.0;
+/// The vinyl probe is judged a slice at a time, each this long.
+const VINYL_PROBE_SLICE_SECS: f64 = 0.1;
 
 /// Seconds of steady carrier the vinyl detection averages before it
 /// names the record. The candidates sit 8 % apart or more, so a second
@@ -194,9 +164,8 @@ const ZERO_ANCHOR_GIVE_UP_SECS: f64 = 15.0;
 const VINYL_PROBE_SECS: f64 = 1.0;
 
 /// Two consecutive slices (relative) further apart than this are a
-/// platter still coming up to speed, and the probe starts over.
-/// Looser than [`ZERO_ANCHOR_STEADY`]: this only has to tell records
-/// 8 % apart, not measure a detent.
+/// platter still coming up to speed, and the probe starts over. Loose:
+/// this only has to tell records 8 % apart, not measure a speed.
 const VINYL_PROBE_STEADY: f64 = 0.01;
 
 /// The carrier a chunk must sit on to count toward the probe, in Hz:
@@ -283,6 +252,7 @@ impl PassthroughLevel {
 /// Off-RT configuration for [`TimecodeInput`]. All fields are validated
 /// at attach time, so the audio thread sees only checked values.
 #[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // independent switches, not a state
 pub struct TimecodeInputConfig {
     /// Timecode format on the input vinyl — or, with `detect_vinyl`, the
     /// one read until calibration names the record.
@@ -352,7 +322,18 @@ pub struct TimecodeInputConfig {
     /// Play button (Panic Play) remains the instant escape hatch.
     /// Tests that synthesize short carriers disable this.
     pub hold_until_calibrated: bool,
+
+    /// The signal is made inside Dub, by a controller in the rig's place
+    /// (PRD §5.6): no cartridge, no cable and no wobble. The deck is ready
+    /// from the first block, and a calibration changes nothing.
+    pub made_here: bool,
 }
+
+/// What the decoder reads off the control signal made here with the platter
+/// at exactly 1: its position code leans on the carrier. The same share at
+/// every tempo from −8 to +8 % (0.017 to 0.021 %, 2026-12-26). A loop goes by
+/// this rate, and without it came out 5 samples short a beat.
+const MADE_HERE_READS: f64 = 1.000_198;
 
 impl Default for TimecodeInputConfig {
     fn default() -> Self {
@@ -367,6 +348,7 @@ impl Default for TimecodeInputConfig {
             sticky_blocks_to_disengage: DEFAULT_STICKY_BLOCKS_TO_DISENGAGE,
             amplitude_threshold: DEFAULT_AMPLITUDE_THRESHOLD,
             hold_until_calibrated: true,
+            made_here: false,
         }
     }
 }
@@ -785,6 +767,7 @@ impl LiftPolicy {
 
 /// One deck's-worth of timecode input. Owned by the engine after
 /// [`crate::Engine::attach_timecode_input`] succeeds.
+#[allow(clippy::struct_excessive_bools)] // independent switches, not a state
 pub struct TimecodeInput {
     /// Single-producer/single-consumer ring; producer is the CoreAudio
     /// input IOProc inside `dub-audio`'s `AudioInput`.
@@ -865,33 +848,30 @@ pub struct TimecodeInput {
     /// de-spiked. See [`RateSmoother`].
     rate_smoother: RateSmoother,
 
-    /// Per-deck detent (zero) anchor (see [`crate::anchor`]): pins the
-    /// fader's 0 detent to exactly unity, the way the DJ's positional
-    /// mental model expects. Session-scoped — reset by
-    /// [`Self::begin_calibration`], dies with the attach (DJs travel;
-    /// every venue's decks are relearned fresh).
-    anchors: AnchorMap,
-    /// In-flight zero-anchor capture over confident chunks. Armed
-    /// when the whitening calibration installs; `None` otherwise.
-    zero_anchor_cap: Option<ZeroCapture>,
-    /// Confidence / amplitude floors for anchor learning, copied from
-    /// the attach config (a chunk participates only when it would
-    /// also count as a clean lock).
-    anchor_conf_floor: f32,
-    anchor_amp_floor: f32,
+    /// What the decoder reads with the record at exactly 1, divided out of
+    /// every rate. 1 on a real record: the readout and the deck go by the
+    /// speed the record truly has, also where the pitch fader's 0 is not
+    /// quite 0 (Daniel, 2026-12-27). Only a signal made here is off, by the
+    /// decoder's own doing: [`MADE_HERE_READS`].
+    reads_one_as: f64,
+    /// Amplitude floor for measuring the record while calibrating, copied
+    /// from the attach config.
+    measure_amp_floor: f32,
     /// The most recent chunk's displayed rate. **Identical to the
-    /// audible [`DecodeOutput::rate`]** (the zero-anchor-only scale):
-    /// the pitch/BPM readout shows exactly the rate that plays, so two
-    /// decks matched to the same shown BPM run at the same speed (xwax
-    /// `pl->pitch` / Mixxx `m_pRateRatio` parity). The ±8 stop anchors
-    /// are deliberately **not** folded in here — pinning the display to
-    /// canonical ±8 while playback stayed on the true scale made the
-    /// matched number diverge from the groove (the beatmatch bug).
+    /// audible [`DecodeOutput::rate`]**: the pitch/BPM readout shows
+    /// exactly the rate that plays, so two decks matched to the same shown
+    /// BPM run at the same speed (xwax `pl->pitch` / Mixxx `m_pRateRatio`
+    /// parity). Never pinned to what a pitch fader's marks say, not at 0
+    /// and not at ±8: each of those made the matched number leave the
+    /// groove.
     last_display_rate: f64,
 
     /// Traktor-style session-start gate — see
     /// [`TimecodeInputConfig::hold_until_calibrated`].
     hold_until_calibrated: bool,
+
+    /// See [`TimecodeInputConfig::made_here`].
+    made_here: bool,
 
     /// Input sample rate (Hz), cached from the attach config so
     /// `drive` can convert popped frames into the real block duration
@@ -911,19 +891,6 @@ struct LiveTaps {
     bpm: HeapProd<f32>,
     peaks: HeapProd<f32>,
     mono: Vec<f32>,
-}
-
-/// An in-flight zero-anchor capture: `Σ rate·dt` and seconds of the
-/// steady run so far, the slice being filled, the slice before it, and
-/// the time since it was armed. `Copy`, RT-safe to accumulate.
-#[derive(Debug, Clone, Copy, Default)]
-struct ZeroCapture {
-    sum: f64,
-    secs: f64,
-    slice_sum: f64,
-    slice_secs: f64,
-    last_slice: Option<f64>,
-    elapsed: f64,
 }
 
 /// What calibration found wrong with a deck's cables, and put right.
@@ -1063,17 +1030,20 @@ impl TimecodeInput {
             last_output: None,
             policy: LiftPolicy::new(&config),
             cal: None,
-            calibrated: false,
+            calibrated: config.made_here,
             installed_whitening: dub_timecode::IDENTITY_WHITENING,
             calibration_seq: 0,
             weak_channel: 0,
             rate_smoother: RateSmoother::new(),
-            anchors: AnchorMap::new(),
-            zero_anchor_cap: None,
-            anchor_conf_floor: config.confidence_threshold,
-            anchor_amp_floor: config.amplitude_threshold,
+            reads_one_as: if config.made_here {
+                MADE_HERE_READS
+            } else {
+                1.0
+            },
+            measure_amp_floor: config.amplitude_threshold,
             last_display_rate: 1.0,
             hold_until_calibrated: config.hold_until_calibrated,
+            made_here: config.made_here,
             input_sample_rate: config.input_sample_rate,
             live_taps: None,
         }
@@ -1115,11 +1085,20 @@ impl TimecodeInput {
         self.hold_until_calibrated
     }
 
+    /// Whether the signal is made inside Dub, with nothing to measure.
+    #[must_use]
+    pub fn made_here(&self) -> bool {
+        self.made_here
+    }
+
     /// Begin a channel-whitening calibration: clear any existing
     /// correction (so we measure the raw cartridge ellipse) and capture
     /// `target_frames` of input covariance, after which the whitening
     /// installs automatically. RT-safe — a few field writes.
     pub(crate) fn begin_calibration(&mut self, target_frames: usize) {
+        if self.made_here {
+            return;
+        }
         self.decoder.clear_whitening();
         self.cal = Some(CalCapture {
             saa: 0.0,
@@ -1132,15 +1111,9 @@ impl TimecodeInput {
             elapsed: 0,
         });
         self.calibrated = false;
-        // A fresh calibration is a fresh session for the zero anchor
-        // too: forget it and any in-flight capture so the new
-        // measurement is of the raw rate. The zero capture re-arms when
-        // the new whitening installs.
-        self.anchors.reset();
-        self.zero_anchor_cap = None;
-        // Name the record first: whitening, the zero anchor and the
-        // wobble fit all read a rate that is only right once the decoder
-        // knows the record and its speed. The decoder in use keeps
+        // Name the record first: whitening and the wobble fit read a rate
+        // that is only right once the decoder knows the record and its
+        // speed. The decoder in use keeps
         // driving meanwhile, so recalibrating mid-set never changes what
         // plays unless the record did.
         if !self.spares.is_empty() {
@@ -1175,7 +1148,6 @@ impl TimecodeInput {
         self.rx = rx;
         self.last_popped = 0;
         self.cancel_calibration();
-        self.zero_anchor_cap = None;
         self.decoder.reset();
         self.rate_smoother.reset();
         self.policy.force_disengaged();
@@ -1212,7 +1184,7 @@ impl TimecodeInput {
         }
         let carrier = out.rate * f64::from(self.decoder.carrier_hz());
         let clean = out.confidence >= CAL_CONFIDENCE_FLOOR
-            && out.amplitude >= self.anchor_amp_floor
+            && out.amplitude >= self.measure_amp_floor
             && VINYL_PROBE_HZ.contains(&carrier.abs());
         let Some(p) = self.probe.as_mut() else {
             return;
@@ -1232,7 +1204,7 @@ impl TimecodeInput {
         if traktor {
             p.slice_traktor += dt;
         }
-        if p.slice_secs < ZERO_ANCHOR_SLICE_SECS {
+        if p.slice_secs < VINYL_PROBE_SLICE_SECS {
             return;
         }
         let filled = *p;
@@ -1438,74 +1410,13 @@ impl TimecodeInput {
         self.vinyl.speed.factor()
     }
 
-    /// Fold one chunk's raw smoothed rate into the zero (detent) anchor.
-    ///
-    /// While a capture is armed (whitening just installed, fader at the
-    /// detent per the calibration ritual), average
-    /// [`ZERO_ANCHOR_CAPTURE_SECS`] of confident carrier that held still
-    /// throughout ([`ZERO_ANCHOR_STEADY`]) and adopt only
-    /// inside [`ZERO_ANCHOR_GUARD`] — calibrating at any other pitch
-    /// position just skips the anchor (the calibrate-at-any-pitch
-    /// contract). The capture window spans two full 33⅓ revolutions, so
-    /// the rev-locked eccentricity wobble cancels to first order in the
-    /// mean.
-    ///
-    /// RT-safe: scalar arithmetic only.
-    fn learn_zero_anchor(&mut self, raw_rate: f64, confidence: f32, amplitude: f32, dt: f64) {
-        let clean = confidence >= self.anchor_conf_floor && amplitude >= self.anchor_amp_floor;
-        if !clean {
-            return;
-        }
-        let Some(cap) = self.zero_anchor_cap.as_mut() else {
-            return;
-        };
-        cap.elapsed += dt;
-        cap.slice_sum += raw_rate * dt;
-        cap.slice_secs += dt;
-        if cap.slice_secs < ZERO_ANCHOR_SLICE_SECS {
-            return;
-        }
-        let slice = cap.slice_sum / cap.slice_secs;
-        let steady = cap
-            .last_slice
-            .is_none_or(|last| (slice - last).abs() <= ZERO_ANCHOR_STEADY);
-        if !steady {
-            cap.sum = 0.0;
-            cap.secs = 0.0;
-        }
-        cap.sum += cap.slice_sum;
-        cap.secs += cap.slice_secs;
-        cap.last_slice = Some(slice);
-        cap.slice_sum = 0.0;
-        cap.slice_secs = 0.0;
-        // Two turns at either speed: the capture spans two 33⅓
-        // revolutions, which at 45 pass in 1/1.35 of the time.
-        if cap.secs >= ZERO_ANCHOR_CAPTURE_SECS / self.vinyl.speed.factor() {
-            let mean = cap.sum / cap.secs;
-            self.zero_anchor_cap = None;
-            if (mean - 1.0).abs() <= ZERO_ANCHOR_GUARD {
-                self.anchors.learn_zero(mean);
-            }
-        } else if cap.elapsed >= ZERO_ANCHOR_GIVE_UP_SECS {
-            self.zero_anchor_cap = None;
-        }
-    }
-
-    /// The most recent chunk's displayed rate — the zero-anchored
-    /// rate that the deck-header pitch/BPM chain shows. Equal to the
-    /// audible playback rate, so the matched number is the played
-    /// rate (xwax / Mixxx parity); the detent still reads exactly 0
-    /// (zero anchor), but the ±8 stops read their true value, never a
-    /// canonical pin that would diverge the display from the groove.
+    /// The most recent chunk's displayed rate, the one the deck header's
+    /// pitch and BPM go by. It is the rate the deck plays at (xwax / Mixxx
+    /// parity) and the speed the record has: a turntable that turns 0.2 %
+    /// fast with its fader at 0 shows +0.2.
     #[must_use]
     pub fn last_display_rate(&self) -> f64 {
         self.last_display_rate
-    }
-
-    /// Test/diagnostic view of the anchor map.
-    #[cfg(test)]
-    pub(crate) fn anchors(&self) -> &AnchorMap {
-        &self.anchors
     }
 
     /// Whether a calibration capture is currently in progress.
@@ -1684,7 +1595,7 @@ impl TimecodeInput {
             } else if self.cal.is_some()
                 && CAL_RATE_BAND.contains(&out.rate.abs())
                 && out.confidence >= CAL_CONFIDENCE_FLOOR
-                && out.amplitude >= self.anchor_amp_floor
+                && out.amplitude >= self.measure_amp_floor
             {
                 self.fold_calibration(start, end);
             }
@@ -1697,19 +1608,9 @@ impl TimecodeInput {
             out.rate = self
                 .rate_smoother
                 .smooth_for(out.rate, out.confidence, dt_secs);
-            // Zero (detent) anchor (see `crate::anchor`): the one
-            // correction, applied to BOTH the displayed rate and
-            // playback, so the fader's detent reads exactly 0 *and*
-            // plays at unity. Because display and playback share this
-            // single scale, two decks matched to the same shown BPM run
-            // at the same speed — xwax (`pl->pitch`) and Mixxx
-            // (`m_pRateRatio`) likewise show the one rate that plays. (A
-            // prior revision also pinned the ±8 stops to canonical on a
-            // *display-only* scale; that drove the shown BPM off the
-            // played rate and was removed with its stop-learning state
-            // machine.)
-            self.learn_zero_anchor(out.rate, out.confidence, out.amplitude, dt_secs);
-            out.rate = self.anchors.apply_playback(out.rate);
+            // One rate for the readout and for playback: two decks matched
+            // to the same shown BPM run at the same speed.
+            out.rate /= self.reads_one_as;
             self.last_display_rate = out.rate;
             let intent = self.policy.step_for(out, dt_secs);
             if let LiftIntent::LockedAbsolute { advance_frames, .. } = intent {
@@ -1866,12 +1767,6 @@ impl TimecodeInput {
                 self.calibration_seq = self.calibration_seq.wrapping_add(1);
                 self.cal = None;
                 self.calibrated = true;
-                // Whitening is in — measure the zero anchor through
-                // the corrected chain while the session-start ritual
-                // still has the fader at the 0 detent (the wobble fit
-                // settles for ~4 s after this point, so the capture
-                // completes inside the gated "measuring" window).
-                self.zero_anchor_cap = Some(ZeroCapture::default());
             }
         }
     }
@@ -1976,6 +1871,7 @@ mod policy_tests {
             sticky_blocks_to_disengage: sticky,
             amplitude_threshold: 0.01,
             hold_until_calibrated: false,
+            made_here: false,
         })
     }
 
@@ -2321,6 +2217,7 @@ mod policy_tests {
             sticky_blocks_to_disengage: 1,
             amplitude_threshold: 0.0,
             hold_until_calibrated: false,
+            made_here: false,
         });
         // High confidence + zero amplitude must engage when the gate
         // is off.
@@ -2586,13 +2483,11 @@ mod policy_tests {
 }
 
 #[cfg(test)]
-mod anchor_learning_tests {
-    //! The zero (detent) anchor learned through the real ringbuf →
-    //! decoder → smoother → drive() path: the fader's 0 detent must read
-    //! exactly unity, fine moves must survive, the guard must refuse an
-    //! anchor that would null a deliberate pitch setting, and the
-    //! displayed rate must always equal the played rate (no display-only
-    //! warp — xwax/Mixxx parity).
+mod true_speed_tests {
+    //! The rate a deck shows and plays at, through the real ringbuf →
+    //! decoder → smoother → drive() path: the speed the record has, also
+    //! where the fader's 0 is not quite 0, and the same number for the
+    //! readout and for playback. And what a calibration may measure.
 
     use ringbuf::traits::{Producer as _, Split as _};
     use ringbuf::HeapRb;
@@ -2649,29 +2544,23 @@ mod anchor_learning_tests {
         mean
     }
 
+    /// Two decks that show the same BPM run at the same speed, also when
+    /// one of them turns 0.2 % fast with its fader at 0 (Daniel, 2026-12-27:
+    /// show the true speed). Up to then a calibration took that 0.2 % for
+    /// the deck's 0 and the readout said 0.0.
     #[test]
-    fn zero_anchor_pins_the_detent_to_exactly_unity() {
-        // A deck whose 0 detent truly runs +0.2 % fast. After the
-        // session-start calibration (whitening install arms the zero
-        // capture; ~3.6 s of confident carrier measures it), the
-        // consumed rate must read exactly 1.0.
+    fn a_turntable_that_runs_fast_at_zero_shows_it() {
         let (mut input, mut tx) = input_with_producer();
         let mut gen = dub_timecode::signal::Generator::new(Format::SeratoCv02, SR);
         input.begin_calibration(4_800); // short capture for the test
         let _ = run(&mut input, &mut tx, &mut gen, 1.002, 6.0);
         assert!(input.is_calibrated(), "whitening should have installed");
-        assert!(
-            input.anchors().zero_learned(),
-            "zero anchor should be learned"
-        );
-        let mean = run(&mut input, &mut tx, &mut gen, 1.002, 1.0);
-        assert!(
-            (mean - 1.0).abs() < 5e-4,
-            "detent must read unity, got {mean}"
-        );
-        // Fine moves survive: +0.1 % off the detent reads ~+0.1 %.
-        let mean = run(&mut input, &mut tx, &mut gen, 1.003, 1.0);
-        assert!((mean - 1.001).abs() < 5e-4, "fine move distorted: {mean}");
+        for rate in [1.002, 1.003, 1.0, 0.998, 1.03] {
+            let mean = run(&mut input, &mut tx, &mut gen, rate, 2.0);
+            assert!((mean - rate).abs() < 1e-4, "{rate} reads {mean}");
+            let shown = input.last_display_rate();
+            assert!((shown - rate).abs() < 2e-4, "{rate} shows {shown}");
+        }
     }
 
     /// Rig, 2026-11-11: auto-calibration ran on a stopped stylus — hum
@@ -2768,69 +2657,14 @@ mod anchor_learning_tests {
         assert!(!input.is_calibrated());
     }
 
-    /// SL 3, 2026-11-22: for half a second, a second after the stream
-    /// opened, the input stepped in phase at every device buffer and
-    /// the deck read up to 1 % fast. That landed inside the zero
-    /// capture and the deck read 0.085 % low all session.
-    #[test]
-    fn a_burst_inside_the_zero_capture_does_not_move_the_zero() {
-        let (mut input, mut tx) = input_with_producer();
-        let mut gen = dub_timecode::signal::Generator::new(Format::SeratoCv02, SR);
-        input.begin_calibration(4_800);
-        let _ = run(&mut input, &mut tx, &mut gen, 1.0005, 1.0);
-        let _ = run(&mut input, &mut tx, &mut gen, 1.0105, 0.6);
-        let _ = run(&mut input, &mut tx, &mut gen, 1.0005, 6.0);
-        assert!(input.anchors().zero_learned(), "the zero was never learned");
-        let mean = run(&mut input, &mut tx, &mut gen, 1.0005, 2.0);
-        assert!(
-            (mean - 1.0).abs() < 1e-4,
-            "the burst is in the zero: detent reads {mean}"
-        );
-    }
-
-    #[test]
-    fn a_platter_that_never_rests_gets_no_zero() {
-        let (mut input, mut tx) = input_with_producer();
-        let mut gen = dub_timecode::signal::Generator::new(Format::SeratoCv02, SR);
-        input.begin_calibration(4_800);
-        for i in 0..40 {
-            let rate = if i % 2 == 0 { 0.997 } else { 1.003 };
-            let _ = run(&mut input, &mut tx, &mut gen, rate, 0.5);
-        }
-        let _ = run(&mut input, &mut tx, &mut gen, 1.002, 6.0);
-        assert!(
-            !input.anchors().zero_learned(),
-            "a zero was taken from a platter being pushed about"
-        );
-    }
-
-    #[test]
-    fn zero_anchor_guard_refuses_a_deliberate_pitch_setting() {
-        // Calibrating with the fader at +3 %: the capture completes
-        // but the guard refuses the anchor — the deliberate setting
-        // keeps reading ~+3 %, never nulled. Calibrate-at-any-pitch
-        // survives.
-        let (mut input, mut tx) = input_with_producer();
-        let mut gen = dub_timecode::signal::Generator::new(Format::SeratoCv02, SR);
-        input.begin_calibration(4_800);
-        let _ = run(&mut input, &mut tx, &mut gen, 1.03, 6.0);
-        assert!(input.is_calibrated());
-        assert!(
-            !input.anchors().zero_learned(),
-            "guard must refuse a +3 % 'zero'"
-        );
-        let mean = run(&mut input, &mut tx, &mut gen, 1.03, 1.0);
-        assert!((mean - 1.03).abs() < 1e-3, "rate was warped: {mean}");
-    }
-
     #[test]
     fn display_rate_always_equals_the_played_rate() {
         // xwax/Mixxx parity, and the regression guard for the removed
-        // ±8 display warp: at a deliberate +7 % hold (no calibration,
-        // so the zero anchor is identity), the rate must read ~+7 % AND
-        // the displayed rate must equal the played rate. A display-only
-        // pitch warp — the thing that made two decks shown the same BPM
-        // run at different speeds — would split these apart.
+        // ±8 display warp: at a deliberate +7 % hold (no calibration)
+        // the rate must read ~+7 % AND the displayed rate must equal the
+        // played rate. A display-only pitch warp — the thing that made
+        // two decks shown the same BPM run at different speeds — would
+        // split these apart.
         let (mut input, mut tx) = input_with_producer();
         let mut gen = dub_timecode::signal::Generator::new(Format::SeratoCv02, SR);
         let mean = run(&mut input, &mut tx, &mut gen, 1.07, 6.0);

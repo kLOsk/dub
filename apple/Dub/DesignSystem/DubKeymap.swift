@@ -57,6 +57,9 @@ enum DubAction: Hashable {
     /// The selection onto one deck, whichever is playing.
     case loadInto(DeckSide)
     case openPreferences
+    /// Back to the start of a deck's track, the button beside the overview.
+    /// It plays on from there if it was playing.
+    case toStart(DeckSide)
     /// A deck's LOOP button: starts a loop of the length the row has
     /// marked, or ends the running one. It only ended one until
     /// 2026-12-25; the id is still `loop.off.*`, so a key mapped then
@@ -109,8 +112,6 @@ enum DubAction: Hashable {
     case fxSource
     /// A deck's ECHO OUT (tap-toggle).
     case echoOut(DeckSide)
-    /// HOLD on a deck's echo-out (toggle) — the record swap.
-    case echoHold(DeckSide)
     /// HOLD on the rig's tape echo (toggle).
     case fxHold
     /// TAP the rig's tempo, for a real record.
@@ -156,6 +157,7 @@ enum DubAction: Hashable {
         case .loadSelection: return "transport.loadSelection"
         case .loadInto(let side): return "transport.load.\(side == .a ? "a" : "b")"
         case .openPreferences: return "app.preferences"
+        case .toStart(let side): return "transport.start.\(side == .a ? "a" : "b")"
         case .loopToggle(let side): return "loop.off.\(side == .a ? "a" : "b")"
         case .loopSize(let side, let i): return "loop.size.\(side == .a ? "a" : "b").\(i)"
         case .loopScale(let side, let double):
@@ -178,7 +180,6 @@ enum DubAction: Hashable {
         case .fxHead(let i): return "fx.head.\(i)"
         case .fxSource: return "fx.source"
         case .echoOut(let side): return "echo.\(side == .a ? "a" : "b")"
-        case .echoHold(let side): return "echo.hold.\(side == .a ? "a" : "b")"
         case .fxHold: return "fx.hold"
         case .fxTap: return "fx.tap"
         case .keyLock(let side): return "keylock.\(side == .a ? "a" : "b")"
@@ -197,6 +198,9 @@ enum DubAction: Hashable {
         case (3, "transport") where parts[1] == "load":
             guard let d = side(parts[2]) else { return nil }
             self = .loadInto(d)
+        case (3, "transport") where parts[1] == "start":
+            guard let d = side(parts[2]) else { return nil }
+            self = .toStart(d)
         case (2, "app") where parts[1] == "preferences": self = .openPreferences
         // `grid.tap` (the master deck's, until 2026-11-17) and `grid.tap.a`
         // / `.b` (per deck, that one day) are gone: Tap the BPM does what
@@ -248,9 +252,6 @@ enum DubAction: Hashable {
         case (2, "fx") where parts[1] == "source": self = .fxSource
         case (2, "fx") where parts[1] == "hold": self = .fxHold
         case (2, "fx") where parts[1] == "tap": self = .fxTap
-        case (3, "echo") where parts[1] == "hold":
-            guard let d = side(parts[2]) else { return nil }
-            self = .echoHold(d)
         case (2, "echo"):
             guard let d = side(parts[1]) else { return nil }
             self = .echoOut(d)

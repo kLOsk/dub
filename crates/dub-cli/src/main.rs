@@ -180,7 +180,9 @@ fn print_help() {
     eprintln!("  draw-check <draw.log> [--deck N] [--from SECS] [--to SECS] [--jump-ms MS]");
     eprintln!("                    what the waveform strips drew, from a Debug Dub started with");
     eprintln!("                    DUB_DRAW_LOG=<file>: playhead jumps, zoom changes, beat lines.");
-    eprintln!("  rig-coach         [--tag hands|robot|loop] [--section N] [--checklist PATH]");
+    eprintln!(
+        "  rig-coach         [--tag hands|robot|loop|suite] [--section N] [--checklist PATH]"
+    );
     eprintln!("                    [--out DIR] [--fresh] [--mute] [--list]");
     eprintln!("                    reads docs/RIG-CHECKLIST.md aloud one item at a time;");
     eprintln!("                    answer p / f / s at the decks. Writes the run to");

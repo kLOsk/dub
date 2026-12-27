@@ -17,6 +17,8 @@ struct OverviewJumpToStart: View {
     let height: CGFloat
     /// Off with no track loaded: there is no start to go to.
     let enabled: Bool
+    /// The key or the controller's button that does the same.
+    var legend: String?
     let action: () -> Void
 
     static let width: CGFloat = 22
@@ -35,6 +37,6 @@ struct OverviewJumpToStart: View {
             .onPressDown(enabled: enabled, perform: action)
             .accessibilityLabel("Jump to start")
             .accessibilityAddTraits(.isButton)
-            .help("Jump to the start of the track")
+            .help("Jump to the start of the track" + (legend.map { " (\($0))" } ?? ""))
     }
 }

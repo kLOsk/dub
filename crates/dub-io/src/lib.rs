@@ -13,8 +13,10 @@
 #![warn(clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 
+mod piece;
 mod track;
 
+pub use piece::cut_piece;
 pub use track::{read_metadata, resample_track, LoadError, StreamingLoad, Track, TrackMetadata};
 
 /// Library version reported by the crate.

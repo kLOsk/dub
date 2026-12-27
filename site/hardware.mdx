@@ -28,7 +28,8 @@ Dub sits between your turntables and your mixer. For the two-deck
 | Any external mixer with line inputs | The mixer | Works |
 | MIDI controllers | Buttons and knobs: see [Map mode](/map-mode#midi) | Built, not yet tried with a real controller |
 | Traktor Kontrol X1 (first model) and F1 | Buttons, knobs and lights, straight over USB: see [Map mode](/map-mode#native-instruments-controllers) | Tested on one Mac |
-| Other HID controllers | Control | Planned after 1.0 |
+| AlphaTheta DDJ-FLX2 | Stands in for turntables and mixer: see [Playing without turntables](#playing-without-turntables) | Built, not yet played |
+| Other DJ controllers | Control | Not planned |
 
 Each deck works out at calibration which control record is on it and whether
 it turns at 33 or 45; there's nothing to set. See
@@ -36,6 +37,49 @@ it turns at 33 or 45; there's nothing to set. See
 
 Other class-compliant interfaces with 4 inputs and 4 outputs should work.
 Dub needs to know which channels each deck uses, which is the next section.
+
+## Playing without turntables
+
+Dub is made for turntables and a mixer. For practice, or a day without them, an
+AlphaTheta **DDJ-FLX2** takes the place of both. Plug it in and Dub opens as it
+does with an interface: same decks, same waveforms, nothing to set up. Speakers go
+into **MASTER** on the back, headphones into **PHONES** on the front.
+
+Each deck's source switch goes, since there is only one source. A **▶** is left,
+which is the FLX2's own **PLAY**. The BPM and the pitch follow the **TEMPO** fader
+as you move it, also while the deck stands.
+
+While it is plugged in, its volumes, **HIGH**, **MID**, **LOW**, filters,
+crossfader and headphone buttons work inside Dub. You won't see them on screen.
+Everywhere else, the mixing stays on your mixer.
+
+| On the FLX2 | In Dub |
+|---|---|
+| Wheel, its top | Hold and scratch the record |
+| Wheel, its rim | Nudge the record |
+| **SHIFT** + wheel | Go fast through the track |
+| **PLAY** | Start and stop the turntable |
+| **CUE** | Stopped: set the cue. Playing: back to it |
+| **SHIFT** + **CUE** | To the start of the track |
+| **BEAT SYNC** | Echo out. Dub has no sync |
+| **SHIFT** + **PLAY** | Key lock |
+| **SHIFT** + headphones | Load the selected track into this deck |
+| **SMART FADER** | A siren, for as long as you hold it |
+| **SMART CFX** (**SHIFT** + **MASTER**) | DUB FX: change record |
+
+The pads do what the word above them says. **SHIFT** + **BEAT SYNC**, then one of
+the first four pads, picks which:
+
+| Pads | On their own | With **SHIFT** |
+|---|---|---|
+| **HOT CUE** | Hot cues 1 to 8 | Clear that cue |
+| **PAD FX** | The five siren tones, the snare, the laser, echo out | DUB FX: the four boxes, hold, hit the tank, bass out or top out, tap |
+| **LOOP** | Loops from ⅛ to 16 beats | Halve, double, loop on or off |
+| **SAMPLER** | Samples 1 to 8 | Quick Scratch 1 to 4 |
+
+Pads and buttons can be [mapped](/map-mode#midi) to something else. The wheels, the
+faders, the knobs, **PLAY** and **CUE** can't. Move a fader once after plugging in:
+until then Dub doesn't know where it stands.
 
 ## MWM Phase (beta)
 

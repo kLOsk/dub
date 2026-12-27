@@ -38,10 +38,18 @@ import Foundation
 /// `dub.keymap.v1`.
 final class DubKeymapStore: ObservableObject {
 
-    /// The app's one store. A `var` so a test can stand in an isolated
-    /// suite and put this one back — the suite runs hosted in the app,
-    /// and `UserDefaults.standard` there is the DJ's real map.
-    static var shared = DubKeymapStore()
+    /// The app's one store. The tests run hosted in the app, where
+    /// `UserDefaults.standard` holds the DJ's real map: one that called
+    /// `reset()` wiped it (2026-12-26). So under test this is a map of its
+    /// own, empty at every run, and a `var` for a test that wants another.
+    static var shared = DubKeymapStore(defaults: QuitGuard.underTest ? forTests : .standard)
+
+    private static var forTests: UserDefaults {
+        let name = "dub.tests.keymap"
+        guard let suite = UserDefaults(suiteName: name) else { fatalError("no settings to test with") }
+        suite.removePersistentDomain(forName: name)
+        return suite
+    }
 
     /// One override: a chord, or `nil` for "the DJ unbound this".
     struct Override: Codable, Equatable {
@@ -99,7 +107,7 @@ final class DubKeymapStore: ObservableObject {
 
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.key),
            let stored = try? JSONDecoder().decode([String: Override].self, from: data)
@@ -147,7 +155,7 @@ final class DubKeymapStore: ObservableObject {
             midiMap[binding.control]?.action == action ? 0 : 1,
             binding.control.device == inHand ? 0 : 1,
             midi.own.values.contains(binding) ? 0 : 1,
-            Int(binding.control.number),
+            Int(binding.control.number), Int(binding.control.channel),
         ]
     }
 

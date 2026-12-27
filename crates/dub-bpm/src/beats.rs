@@ -733,7 +733,7 @@ pub fn relatch_grid_at_downbeat_tap(
 /// hand tapping along anticipates: the operator's taps on *Hey Ya* read
 /// 77 and 83 ms ahead, his first taps on *Where The Party At* 10 and
 /// 15 ms (2026-11-19).
-const PLAYING_TAP_LEAD_SECS: f64 = 0.030;
+pub(crate) const PLAYING_TAP_LEAD_SECS: f64 = 0.030;
 
 /// How far from where it was aimed a tap made by ear lands, give or take
 /// (one standard deviation). It sets how fast a beat loses its claim on

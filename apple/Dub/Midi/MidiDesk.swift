@@ -49,9 +49,9 @@ final class MidiDesk: ObservableObject {
 
     private var learner = MidiLearner()
     private var player = MidiPlayer()
-    private var catches: [MidiControl: MidiCatch] = [:]
-    private var turned: [RigKnob: MidiCatch] = [:]
+    private var turned: [RigKnob: MidiSteps] = [:]
     private var lights = MidiLights()
+    private var rigLights = MidiRigLights()
     /// The map before the last lesson, in case it was a mistake.
     private var before: DubKeymapStore.MidiMap?
     /// Each SHIFT that is held.
@@ -66,10 +66,13 @@ final class MidiDesk: ObservableObject {
 
     private var store: DubKeymapStore { .shared }
 
+    /// Every SHIFT there is, which is the keyboard's ⇧ until it is mapped.
+    private static let shiftKeys = KontrolLayout.shifts + Flx2.shifts
+
     /// `send` and `show` are for a test to listen in; without them the
     /// lights go out through CoreMIDI and USB.
     init(
-        hands: MidiHands?, send: (([MidiEvent]) -> Void)? = nil, show: @escaping (KontrolDigits) -> Void = { _ in }
+        hands: MidiHands?, rig: MidiRig? = nil, send: (([MidiEvent]) -> Void)? = nil, show: @escaping (KontrolDigits) -> Void = { _ in }
     ) {
         self.hands = hands
         var out: ([MidiEvent]) -> Void = { _ in }, digits = show
@@ -79,6 +82,7 @@ final class MidiDesk: ObservableObject {
             out = send
         } else {
             let port = MidiPort(
+                rig: rig,
                 heard: { [weak self] events, now in self?.hear(events, at: now) },
                 changed: { [weak self] in self?.overMidi = $0; self?.look() })
             let kontrols = KontrolPort(
@@ -104,7 +108,7 @@ final class MidiDesk: ObservableObject {
 
     /// Dub is quitting: leave no light on.
     private func goDark() {
-        port?.sendNow(lights.show([:]))
+        port?.sendNow(lights.show([:]) + rigLights.show([], at: 0))
         kontrols?.goDark()
     }
 
@@ -119,15 +123,15 @@ final class MidiDesk: ObservableObject {
         shifts = shifts.filter { !gone.contains($0.device) }
         // One that comes back has forgotten them.
         digits = .dark
+        if new.contains(Flx2.device) { rigLights.forget() }
         carryOut(player.letGo { gone.contains($0.device) })
-        catches = catches.filter { !gone.contains($0.key.device) }
         lights.forget { new.contains($0.device) || gone.contains($0.device) }
         showLights()
     }
 
     func hear(_ events: [MidiEvent], at now: TimeInterval) {
         guard let hands else { return }
-        for event in events where KontrolLayout.shifts.contains(event.control) {
+        for event in events where Self.shiftKeys.contains(event.control) {
             if event.isOn { shifts.insert(event.control) } else { shifts.remove(event.control) }
         }
         if hands.mapMode || hands.mapArmed != nil || learner.isUnsure(at: now) {
@@ -226,15 +230,14 @@ final class MidiDesk: ObservableObject {
             case .press(let action, let times): hands.press(action, times: times, shift: isShifted)
             case .hold(let action): hands.hold(action, down: true)
             case .letGo(let action): hands.hold(action, down: false)
-            case .stand(let control, let knob, let at):
-                guard let current = hands.position(of: knob) else { continue }
-                hands.turn(knob, to: catches[control, default: MidiCatch()].stand(at: at, current: current))
-                if let shown = hands.position(of: knob) { catches[control]?.landed(on: shown) }
+            case .stand(_, let knob, let at):
+                guard hands.position(of: knob) != nil else { continue }
+                hands.turn(knob, to: at)
             case .staysIn(let control): store.restyle(control, .latch)
             case .step(let knob, let by):
                 guard let current = hands.position(of: knob) else { continue }
                 let amount = Double(by) * knob.turnStep
-                hands.turn(knob, to: turned[knob, default: MidiCatch()].step(by: amount, current: current))
+                hands.turn(knob, to: turned[knob, default: MidiSteps()].step(by: amount, current: current))
                 if let shown = hands.position(of: knob) { turned[knob]?.landed(on: shown) }
             }
         }
@@ -258,18 +261,25 @@ final class MidiDesk: ObservableObject {
             } else if target.style.isButton {
                 let isOn = hands.mapMode || hands.isLit(target.action) == true
                 // One Dub reads itself can glow a little: here is something.
-                let isOurs = control.printed != nil
+                let isOurs = control.isKontrol
                 wanted[control] = MidiGlow(
                     value: isOn ? 127 : isOurs && hands.isThere(target.action) ? 1 : 0,
                     tint: isOurs ? hands.tint(of: target.action) : nil)
             }
         }
         if !hands.mapMode {
-            for shift in KontrolLayout.shifts where devices.contains(shift.device) && store.midiMap[shift] == nil {
-                wanted[shift] = MidiGlow(value: shifts.contains(shift) ? 127 : 1)
+            for shift in Self.shiftKeys where devices.contains(shift.device) && store.midiMap[shift] == nil {
+                wanted[shift] = MidiGlow(value: shifts.contains(shift) ? 127 : shift.isKontrol ? 1 : 0)
             }
         }
         send(lights.show(wanted))
+    }
+
+    /// PLAY, CUE and the headphone buttons of a controller that stands in
+    /// for the rig, as the engine has them; nothing when no session has it.
+    func showRig(_ now: [UInt8], at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let events = rigLights.show(now, at: time)
+        if !events.isEmpty { send(events) }
     }
 
     private func showDigits(at now: TimeInterval) {

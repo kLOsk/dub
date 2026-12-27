@@ -161,10 +161,7 @@ final class PerformanceSnapshotTests: XCTestCase {
         // pinned its own height and drew 24 pt outside the slot, over
         // the artist line above and the times below. Every baseline was
         // green on a component that did not behave like the real one.
-        DeckColumn(
-            state: state,
-            callbacks: DeckColumnCallbacks(onToggleKeyLock: {}, onToggleSteady: {})
-        ) {
+        DeckColumn(state: state) {
             Rectangle()
                 .fill(DubColor.surface0)
                 .frame(height: DubLayout.deckColumnOverviewHeight)
@@ -196,8 +193,7 @@ final class PerformanceSnapshotTests: XCTestCase {
         side: DeckSide = .a,
         cues: [CueSlotState]? = nil,
         loopBeats: Double? = nil,
-        echoEngaged: Bool = false,
-        echoHeld: Bool = false
+        echoEngaged: Bool = false
     ) -> DeckColumnState {
         DeckColumnState(
             side: side,
@@ -234,7 +230,6 @@ final class PerformanceSnapshotTests: XCTestCase {
                 : LoopEngine.Legends(toggle: "O", half: "U", double: "I"),
             echoEnabled: true,
             echoEngaged: echoEngaged,
-            echoHeld: echoHeld,
             hasTrack: true,
             isPlaying: true,
             scratch: [
@@ -300,15 +295,10 @@ final class PerformanceSnapshotTests: XCTestCase {
 
     /// The column at the width a 1792 pt window actually gives it —
     /// wide enough for two columns of cue rows.
-    /// The echo thrown and HOLD on — the record swap: OUT lit, HOLD lit
-    /// in the echo's violet, the heading reading `● HOLD`. HOLD is there
-    /// only with DUB FX on; every other column fixture has it off and
-    /// keeps the one ECHO OUT.
-    func test_deckColumn_echoHeld() {
-        var state = Self.columnState(echoEngaged: true, echoHeld: true)
-        state.fxAvailable = true
-        snap(deckBg(columnFixture(state)),
-             width: 540, height: 436, named: "deck-column-echo-held")
+    /// The echo thrown: ECHO OUT lit, and as wide as it always is.
+    func test_deckColumn_echoOut() {
+        snap(deckBg(columnFixture(Self.columnState(echoEngaged: true))),
+             width: 540, height: 436, named: "deck-column-echo-out")
     }
 
     /// A THRU deck: no track, the record's tempo in the BPM slot. Heard
@@ -371,26 +361,6 @@ final class PerformanceSnapshotTests: XCTestCase {
         snap(deckBg(columnFixture(state)),
              width: DubLayout.performanceDeckColumnMinWidth, height: 436,
              named: "deck-column-suggestion-long-artist")
-    }
-
-    /// A grid that follows its band brings STEADY; the tempo's own colour is
-    /// over the strip (`test_tempoHeader_states`).
-    func test_deckColumn_movingGridAccepted() {
-        var header = DeckHeaderState(
-            isLive: true, source: .file,
-            trackTitle: "Armed & Dangerous", trackArtist: "Oppidan, Cutty Ranks",
-            bpm: 92.0, pitchPercent: 0.4, tempoPitchPercent: 0.4,
-            timecodeLockState: 1, key: "6A", formatChip: nil,
-            timeRow: .remainingOnly, isMaster: true, isPlaying: true,
-            isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: true, gridDriftQuality: nil)
-        header.sourceControl = .timecode
-        header.followingGrid = true
-        var state = Self.columnState()
-        state.header = DeckColumnHeader(header)
-        snap(deckBg(columnFixture(state)),
-             width: DubLayout.performanceDeckColumnMinWidth, height: 436,
-             named: "deck-column-steady")
     }
 
     /// A track never touched in Dub shows Traktor's hot cues on the pads
@@ -503,17 +473,16 @@ final class PerformanceSnapshotTests: XCTestCase {
              named: "rack-bar-no-siren")
     }
 
-    /// Key lock, three states (2026-09-22): off, on but standing by (unity
-    /// pitch — nothing to hold yet) and holding. The words in the deck's top
-    /// row since 2026-12-25.
-    func test_deckColumn_keyLock() {
-        for (name, on, engine) in [("standby", true, UInt8(1)), ("holding", true, 2)] {
-            var state = Self.columnState()
-            state.header.keyLockOn = on
-            state.header.keyLockState = engine
-            state.keyLockLegend = "K"
-            snap(deckBg(columnFixture(state)), width: 540, height: 436, named: "key-lock-\(name)")
+    /// A controller in the place of the turntables (PRD §5.6): ▶ is its PLAY
+    /// and TC and THRU are gone. DUB FX stays, once it is on in Preferences.
+    func test_deckColumn_controller() {
+        for (side, name, plays, fx) in [(DeckSide.b, "playing", true, true), (.a, "standing", false, false)] {
+            var state = DeckColumnState.loadedFixture(side: side)
+            state.controllerPlays = plays
+            state.fxAvailable = fx
+            snap(deckBg(columnFixture(state)), width: 641, height: 436, named: "deck-column-controller-\(name)")
         }
+        snap(deckBg(ControllerDeckSwitch(fx: true)), width: 90, height: 30, named: "controller-switch-fx-table")
     }
 
     /// The column as it is most of the night, on the common screen: every
@@ -560,7 +529,61 @@ final class PerformanceSnapshotTests: XCTestCase {
             }
         }
         .padding()
-        snap(row.background(DubColor.waveformLane), width: 940, height: 140, named: "tempo-header")
+        snap(row.background(DubColor.waveformLane), width: 940, height: 146, named: "tempo-header")
+    }
+
+    /// The two switches on the numbers they hold (2026-12-26): key lock off
+    /// and on, with no key known and with no track, and STEADY off and on, on
+    /// the grid it belongs to. On the floor's width too.
+    func test_tempoHeader_switches() {
+        let states: [DeckTempoState] = [
+            .fixture(bpm: 83.3, key: "8A", pitch: 1.4, locked: true),
+            .fixture(bpm: 83.3, key: "8A", pitch: 1.4, locked: true, keyLock: true),
+            .fixture(bpm: 83.3, key: "8A", pitch: 1.4, moves: true),
+            .fixture(bpm: 183.3, key: "12B", pitch: -11.4, locked: true, moves: true, keyLock: true, steady: true),
+            .fixture(side: .b, bpm: 83.3, key: nil, pitch: 1.4),
+            .fixture(side: .b, bpm: nil, key: nil, pitch: nil, keyLock: true),
+        ]
+        let row = VStack(alignment: .leading, spacing: 12) {
+            ForEach([DubLayout.performanceWaveformWidthCap, DubLayout.performanceWaveformMinWidth], id: \.self) { width in
+                HStack(spacing: 12) {
+                    ForEach(states.indices, id: \.self) { i in
+                        DeckTempoHeader(state: states[i]).frame(width: width)
+                    }
+                }
+            }
+        }
+        .padding()
+        snap(row.background(DubColor.waveformLane), width: 820, height: 146, named: "tempo-header-switches")
+    }
+
+    /// Every key as KEY LOCK shows it, dark type on the lit key.
+    func test_keyLockChip_everyKey() {
+        let rows = VStack(spacing: 6) {
+            ForEach(["A", "B"], id: \.self) { letter in
+                ForEach([false, true], id: \.self) { on in
+                    HStack(spacing: 6) {
+                        ForEach(1...12, id: \.self) { number in
+                            KeyLockChip(key: "\(number)\(letter)", on: on).frame(width: 52)
+                        }
+                    }
+                }
+            }
+        }
+        .padding()
+        snap(deckBg(rows), width: 730, height: 130, named: "key-lock-chips")
+    }
+
+    /// Preferences ▸ Decks says what the two are, with the controls themselves.
+    func test_preferences_stripControls() {
+        snap(StripControlsLegend().padding().background(DubColor.surface0),
+             width: 560, height: 218, named: "preferences-strip-controls")
+    }
+
+    /// Preferences ▸ Alpha says what feeds what on the DUB FX table.
+    func test_preferences_rigChain() {
+        snap(RigChain().padding().background(DubColor.surface0),
+             width: 552, height: 198, named: "preferences-rig-chain")
     }
 
     /// An open tap run counts in the padlock's place, in the deck's colour.

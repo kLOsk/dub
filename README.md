@@ -79,7 +79,9 @@ A siren you play like the box on a sound system: hold a key and it sounds, let
 go and the echo carries it. Five tones, a big dub snare, a laser, and one DUB knob that
 takes it deeper, slower and further into its own echo, in time with the tune.
 
-Beside it are eight sample pads for horns, breaks and dubplate intros.
+Beside it are eight sample pads. They come loaded, with "ahh", "fresh",
+"ah yeah" and "bass" to scratch, and sirens, a snare and a laser off Dub's own gear. Drop your own on top, or cut them
+out of your tracks in Prep.
 
 <br clear="right">
 
@@ -174,7 +176,7 @@ open apple/build/Build/Products/Release/Dub.app
 ## Under the hood
 
 A Rust engine, a SwiftUI and AppKit shell, and Metal waveforms drawn off the main
-thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **102**).
+thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **108**).
 
 - **The audio thread is guarded.** It makes no allocations, locks or system
   calls. [`assert_no_alloc`](https://crates.io/crates/assert_no_alloc) checks
@@ -202,7 +204,8 @@ thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **102**).
 | [`dub-library`](crates/dub-library) · [`dub-fingerprint`](crates/dub-fingerprint) | The catalogue, imports and exports · duplicate detection |
 | [`dub-rip`](crates/dub-rip) · [`dub-recognize`](crates/dub-recognize) | Vinyl ripping · looking up what was ripped (the only crate that uses the network) |
 | [`dub-ffi`](crates/dub-ffi) · [`dub-cli`](crates/dub-cli) | Swift bindings · the `dub` command line |
-| [`dub-thru`](crates/dub-thru) · [`dub-controller`](crates/dub-controller) | Placeholders for source detection and controllers |
+| [`dub-controller`](crates/dub-controller) | What a DDJ-FLX2 says, as moves of a turntable and a mixer |
+| [`dub-thru`](crates/dub-thru) | Placeholder for source detection |
 
 The app is in [`apple/`](apple), and the parser fuzzers are in [`fuzz/`](fuzz).
 

@@ -1,3 +1,4 @@
+import DubCore
 import XCTest
 
 @testable import Dub
@@ -36,6 +37,22 @@ final class SteadyTenthsTests: XCTestCase {
         var reads = 0
         while digits.tenths(0.03) != 0, reads < 100 { reads += 1 }
         XCTAssertLessThan(reads, SteadyTenths.settleReads)
+    }
+
+    /// A fader's own tempo is shown as it is: no hold, and no minus zero.
+    func testAKnownTempoIsNotHeldBack() {
+        XCTAssertEqual(SteadyTenths.nearest(127.951), 128.0, accuracy: 1e-9)
+        XCTAssertEqual(SteadyTenths.nearest(127.949), 127.9, accuracy: 1e-9)
+        XCTAssertEqual(PitchText.signed(SteadyTenths.nearest(-0.03)), PitchText.signed(0))
+    }
+
+    /// The header's own reading of a deck that stands, off a turntable and
+    /// off a fader.
+    @MainActor
+    func testAStandingDeckShowsTheFadersTempoOnly() {
+        let live = DeckTempoLive(engine: DubEngine(), deckIdx: 0)
+        XCTAssertNil(live.pitch(fromFader: false))
+        XCTAssertNotNil(live.pitch(fromFader: true))
     }
 
     /// Another track's tempo is not measured against the last one's.

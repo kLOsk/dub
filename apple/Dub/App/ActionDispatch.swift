@@ -31,6 +31,7 @@ extension WaveformAppModel {
             // these have no play / pause meaning there.
             guard ripPhase == .none else { return }
             Task { await loadBrowserSelectionIntoTargetDeck(side: side) }
+        case .toStart(let side): seekDeck(side: side, absoluteSecs: 0)
         case .loopToggle(let side): toggleLoop(side)
         case .loopSize(let side, let index): loopSizeFromKey(side, index: index)
         case .loopScale(let side, let double): for _ in 0..<times { scaleLoop(side, double: double) }
@@ -50,7 +51,6 @@ extension WaveformAppModel {
         case .fxToggle, .fxKick, .fxChange, .fxBin, .fxTopsOut, .fxHead, .fxSource, .fxHold, .fxTap:
             rigKey(action)
         case .echoOut(let side): toggleEchoOut(side)
-        case .echoHold(let side): toggleEchoHold(side)
         case .keyLock(let side): toggleKeyLock(side: side)
         case .tapTempo(let side):
             if shift || option {
@@ -105,10 +105,9 @@ extension WaveformAppModel: MidiHands {
         case .sampler(let slot): return sampleBank.slot(slot) != nil
         case .quickScratch(let side, let pad): return state(for: side).quickScratch?.pad == pad
         case .echoOut(let side): return state(for: side).echoDivision != nil
-        case .echoHold(let side): return state(for: side).echoHeld
         case .keyLock(let side): return state(for: side).keyLockOn
         case .fxToggle, .fxChange, .fxTopsOut, .fxHead, .fxHold: return rig.side != nil && rig.isLit(action)
-        case .loadSelection, .loadInto, .openPreferences, .loopScale, .focusSearch, .browse, .sidebar, .folder,
+        case .loadSelection, .loadInto, .openPreferences, .toStart, .loopScale, .focusSearch, .browse, .sidebar, .folder,
              .instantDouble, .fxKick, .fxBin, .fxSource, .fxTap, .tapTempo, .knob:
             return nil
         }
@@ -153,8 +152,9 @@ extension WaveformAppModel {
             let own = cues.indices.contains(index) ? cues[index]?.color : nil
             return .of(DubColor.trackLabel(own) ?? DubColor.hotCue)
         case .sirenPreset: return .of(DubColor.siren)
-        case .echoOut, .echoHold: return .of(DubColor.echo)
-        case .loadInto(let side), .keyLock(let side), .tapTempo(let side): return .of(DubColor.deckTint(side))
+        case .echoOut: return .of(DubColor.echo)
+        case .loadInto(let side), .toStart(let side), .keyLock(let side), .tapTempo(let side):
+            return .of(DubColor.deckTint(side))
         default: return .of(DubColor.controlAccent)
         }
     }

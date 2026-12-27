@@ -21,7 +21,8 @@ the installed CLI.
 - "deck", "control vinyl", "needle", "the mixer" (the DJ's hardware mixer).
 - The source switch is **INT · TC · THRU**.
 - The two surfaces are **Performance** and **Prep**.
-- Dub never mixes: no software crossfader, EQ or gain. Don't describe one.
+- Dub never mixes: no software crossfader, EQ or gain. Don't describe one. The one
+  exception is a plugged-in DDJ-FLX2, and only on `hardware.mdx`.
 
 ## Style
 

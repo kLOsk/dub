@@ -413,6 +413,9 @@ final class LibraryAppModel: ObservableObject {
     /// banner. `nil` when nothing is being said.
     @Published var lastNotice: String? = nil
 
+    /// Songs whose key is being heard again (`renewOldKeys`), still to go.
+    @Published var keysToHear = 0
+
     /// `true` while an import is in progress. Drives the
     /// browser's progress indicator and disables the
     /// "Import Folder…" button to prevent overlapping runs (the

@@ -1,6 +1,6 @@
 ---
 title: "DUB FX (alpha)"
-description: "Play dub with one turntable and a table of effects, hold an echo through a record swap, and let the beat grid follow a band."
+description: "Play dub with one turntable and a table of effects, and let the beat grid follow a band."
 icon: "flask"
 ---
 
@@ -17,24 +17,40 @@ features** off and every one of them is gone from the surface again.
 
 ## DUB FX
 
-For playing dub with one turntable. The records run on one deck; the other
-deck becomes a table of dub gear, and the effects work on the record inside
-Dub. Your mixer does the EQ.
+For playing dub with one turntable. The records run on deck A; deck B becomes a
+table of dub gear, and the effects work on the record inside Dub. Your mixer does the EQ.
 
-With **DUB FX** on, each deck's source switch gets a fourth position:
-**INT · TC · THRU · DUB FX**. Click it on the deck you are not playing on. Its
-track is unloaded, the table opens on that side of the screen, and its strip
-shows the echo. Only one deck at a time can be **DUB FX**.
+With **DUB FX** on, deck B's source switch gets a fourth position:
+**INT · TC · THRU · DUB FX**. Click it, and play your records on deck A. Deck
+B's track is unloaded, the table opens on the right of the screen, and its strip
+shows the echo.
 
 To go back, click **INT**, **TC** or **THRU** on the same switch.
 
-### Two faders on the mixer
+### How the sound runs
 
-- **The record's channel** has the tune, through the bass filter and the phaser.
-- **The DUB FX deck's channel** has the dub alone: the echo, the springs, the
-  siren and your samples.
+```mermaid
+flowchart LR
+  R[The record] --> B[BASS BIN] --> S[SEASICK] --> A([Deck A's fader])
+  S -- TRIM --> T[Round Trip]
+  S -- TRIM --> K[THUNDER TANK]
+  P[DUB SIREN<br/>BITS & BOBS] --> T
+  P --> K
+  P --> F([Deck B's fader])
+  T --> K
+  T --> F
+  K --> F
+```
 
-So you can fade the tune out and leave the echo in the room.
+- **BASS BIN** and **SEASICK** sit in the record's own path. Take the bass out
+  and the tune loses it.
+- After them the tune also feeds the **Round Trip** and the **THUNDER TANK**, as
+  loud as **TRIM** lets it in. The echo runs on into the springs.
+- The **siren** and your **samples** are heard as they are, and go into the echo
+  and the springs as well.
+
+So your mixer has the tune on one fader and the dub on the other: pull the tune
+down and the echo stays in the room.
 
 ### The table
 
@@ -48,6 +64,9 @@ So you can fade the tune out and leave the echo in the room.
 | **DUB SIREN** | The siren, into the echo and the springs | Five tones, **SNARE**, **LASER**, **DUB** |
 | **BITS & BOBS** | Your eight samples. Drop a file on a pad | The pads, **LOUD** |
 | **CHANGE RECORD** | Holds the echo while you cue the next record | One button |
+
+Each of the four effects has a switch, and the light above it shows whether
+it is on.
 
 Drag a knob up or down to turn it. Switches, buttons and the filter's clicks
 can take keys in [map mode](/map-mode); none have one to begin with. To play
@@ -101,32 +120,6 @@ DUB FX deck's own input pair:
 - **MIC**: a mic plugged straight into the interface. It is heard as it is too,
   in both channels.
 
-## HOLD on a deck's echo
-
-With **DUB FX** on, each deck's echo gets a **HOLD** button beside
-it, and **ECHO OUT** reads **OUT**. **Echo out** must be on in
-**Preferences ▸ FX**.
-
-This is the one-turntable dub transition:
-
-<Steps>
-  <Step title="Throw the echo">
-    Press **OUT** on the record that's playing.
-  </Step>
-  <Step title="Press HOLD">
-    The last beat sustains instead of dying away. **HOLD** only works while
-    the echo is on.
-  </Step>
-  <Step title="Swap the record">
-    Lift the needle and put the next record down while the echo holds.
-  </Step>
-  <Step title="Let it go">
-    Press **HOLD** again to let the echo decay, or **OUT** to cut it.
-  </Step>
-</Steps>
-
-**HOLD** can take a key or a MIDI button in [map mode](/map-mode).
-
 ## Following beat grid
 
 For records played by a band. With **Following beat grid** on, a track whose
@@ -138,10 +131,16 @@ The followed grid is **saved to the track**, so the next load plays it
 straight away. A moving grid wears its own colour: the **BPM** in cyan, in
 the library and on the deck, where it reads **BPM · FOLLOW**.
 
+- **Hold it for a mix.** The small wave beside the BPM is
+  [steady](/performance/decks#beat-grid-and-set-the-1): one click and the track
+  keeps one tempo, another and the band plays as it played.
 - **Lock it to accept it.** Right-click the BPM ▸ **Lock grid**: the padlock
   turns cyan too, and the track always plays this saved grid.
-- **Unlocked, it keeps up.** Change the grid underneath (tap the 1, ×2, a new
-  grid from another app) and Dub follows the band again on the new grid and
+- **Tap the 1 and it stays.** A tap on the BPM makes the band's beat by it the
+  1. If the lines sit on the off-beat, a tap on the beat moves them all over.
+  Dub keeps both, for this load and the next.
+- **Unlocked, it keeps up.** Change the tempo underneath (3 or more taps, ×2, a
+  new grid from another app) and Dub follows the band again on the new grid and
   saves that.
 - **Turn the feature off** and every track plays its even grid again; the
   saved grids wait in the library for when you turn it back on.

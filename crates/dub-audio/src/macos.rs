@@ -495,8 +495,12 @@ pub struct OutputOptions {
     /// audio to its physical pair *plus* leave aux ch 1+2 untouched).
     pub channels: u32,
     /// Optional buffer size override (frames per render callback).
-    /// `None` keeps the device's current setting.
+    /// `None` keeps the device's current setting, and so does a device that
+    /// refuses; [`AudioOutput::buffer_frames`] is what it came to.
     pub buffer_frames: Option<u32>,
+    /// The largest buffer to put up with: a device set to more is asked for
+    /// this, one set to less is left alone.
+    pub at_most_frames: Option<u32>,
     /// Optional sample rate override. `None` uses the engine's SR
     /// (matches the legacy path's behaviour).
     pub sample_rate: Option<f32>,
@@ -529,6 +533,7 @@ impl Default for OutputOptions {
         Self {
             channels: 2,
             buffer_frames: None,
+            at_most_frames: None,
             sample_rate: None,
             channel_map: None,
             device_uid: None,
@@ -1099,8 +1104,11 @@ fn open_configured_output(
     }
 
     if let Some(frames) = opts.buffer_frames {
-        set_buffer_frame_size(device_id, frames)?;
+        // A wish: a device that refuses plays on at its own size.
+        let range = get_buffer_frame_size_range(device_id)?;
+        let _ = set_buffer_frame_size(device_id, frames.clamp(range.min, range.max));
     }
+    keep_buffer_small(device_id, opts.at_most_frames);
     let buffer_frames = get_buffer_frame_size(device_id)?;
 
     Ok(OpenedOutput {
@@ -1356,6 +1364,21 @@ fn get_buffer_frame_size(device: AudioObjectID) -> Result<u32, AudioError> {
         )));
     }
     Ok(value)
+}
+
+/// Another app may have left the device at 2,048 frames, which is 43 ms
+/// before a hand is heard. A wish: a device that refuses plays on as it is.
+fn keep_buffer_small(device: AudioObjectID, at_most: Option<u32>) {
+    let (Some(most), Ok(now), Ok(range)) = (
+        at_most,
+        get_buffer_frame_size(device),
+        get_buffer_frame_size_range(device),
+    ) else {
+        return;
+    };
+    if now > most {
+        let _ = set_buffer_frame_size(device, most.clamp(range.min, range.max));
+    }
 }
 
 fn set_buffer_frame_size(device: AudioObjectID, frames: u32) -> Result<(), AudioError> {
@@ -1798,6 +1821,8 @@ pub struct InputOptions {
     /// Request a specific device buffer size, or `None` to use the
     /// device's current value.
     pub buffer_frames: Option<u32>,
+    /// As [`OutputOptions::at_most_frames`].
+    pub at_most_frames: Option<u32>,
     /// Override the sample rate the input AudioUnit is opened at.
     /// `None` → use the device's current SR. Mismatches between this
     /// and the device's native SR will cause CoreAudio to insert a
@@ -1850,6 +1875,7 @@ impl Default for InputOptions {
             device_name: None,
             channels: 2,
             buffer_frames: None,
+            at_most_frames: None,
             sample_rate: None,
             ringbuf_frames: 48_000,
             channel_map: None,
@@ -2002,6 +2028,7 @@ impl AudioInput {
         if let Some(req) = opts.buffer_frames {
             set_buffer_frame_size(device_id, req)?;
         }
+        keep_buffer_small(device_id, opts.at_most_frames);
         let buffer_frames = get_buffer_frame_size(device_id)?;
 
         // Resolve and validate the M5.6 output pairs. `None` and

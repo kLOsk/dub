@@ -890,7 +890,9 @@ struct TrackOverviewView: View {
 
         lastOverviewSeekUptime = now
         lastSeekedFraction = fraction
-        model.seekDeck(side: side, absoluteSecs: seekSecs)
+        if !model.cutStarts(at: seekSecs, side: side) {
+            model.seekDeck(side: side, absoluteSecs: seekSecs)
+        }
 
         if isFinal {
             dragPlayheadFraction = nil
