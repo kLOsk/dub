@@ -176,6 +176,24 @@ impl Platter {
         }
     }
 
+    /// Another record on it, `tempo` fast and turning already if it is `on`:
+    /// a motor would take a moment that the copy of a running deck has not
+    /// got. The fader has the tempo back with its next move.
+    pub(crate) fn go_like(&mut self, on: bool, tempo: f64) {
+        self.halt();
+        self.tempo = tempo;
+        self.motor_on = on;
+        if on && self.by == Moved::Motor {
+            self.speed = tempo;
+            self.out = tempo;
+            self.pull = CATCH;
+        }
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.touched
+    }
+
     /// `at` is 0 with the fader at the top, which is slow, to 1.
     pub(crate) fn set_tempo(&mut self, at: f64) {
         // The middle has to be the middle: a hair to either side is none.

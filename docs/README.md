@@ -11,7 +11,8 @@ docs/
   UI-BACKLOG.md        open UI/UX work (+ a closed archive)
   RIG-CHECKLIST.md     the rig checklist — the hardware release gate
                        (PRD §2.2.10), every item tagged robot / loop / hands;
-                       `make rig` reads the hands items aloud
+                       `make rig` reads the hands items aloud, `make rig-walk`
+                       the timecode ones with no key to press
   rig-runs/            one file per run of the checklist, written by `make rig`
   spec/                binding spec + reference (source of truth)
     PRD.md  PRD-BEATS.md  ARCHITECTURE.md

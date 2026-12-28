@@ -46,6 +46,6 @@ final class PlayedShadeTests: XCTestCase {
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: band)
         host.layoutSubtreeIfNeeded()
-        assertSnapshot(of: host, as: .image(perceptualPrecision: 0.98), named: "half")
+        assertSnapshot(of: host, as: PixelDiff.view(), named: "half")
     }
 }

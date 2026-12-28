@@ -18,7 +18,8 @@ the performance surface (waveforms, scopes).
 - Never call into Swift from the audio render thread. The audio thread runs
   Rust code only. UniFFI bindings used by Swift are only called from non-RT
   threads (UI dispatch, worker queues).
-- Snapshot test every view. `swift-snapshot-testing` is the tool. Failing
+- Snapshot test every view. `swift-snapshot-testing` is the tool, compared
+  with `PixelDiff.view()` (its own compare crashes the Intel driver). Failing
   snapshots block the PR until reviewer-accepted.
 
 ## Structure

@@ -16,10 +16,12 @@
 #![allow(clippy::module_name_repetitions)]
 
 mod piece;
+mod press;
 mod resident;
 mod track;
 
 pub use piece::cut_piece;
+pub use press::{press_sample, turns_for, TONE_RANGE};
 pub use track::{read_metadata, resample_track, LoadError, StreamingLoad, Track, TrackMetadata};
 
 /// Library version reported by the crate.

@@ -79,7 +79,8 @@ extension DeckColumnState {
         let keys = side == .a ? ["A", "S", "D", "F"] : ["H", "J", "K", "L"]
         let names = ["SCRATCH SENTENCE", "REINTRODUCE", "HORN", "DEEP HORN"]
         return (0..<4).map {
-            ScratchPadState(pad: $0, name: names[$0], legend: keys[$0])
+            ScratchPadState(
+                pad: $0, name: names[$0], legend: keys[$0], cover: cover(secs: 0.5 + 0.3 * Double($0)))
         }
     }
 

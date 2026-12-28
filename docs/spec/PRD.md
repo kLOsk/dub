@@ -629,7 +629,7 @@ v1.0 ships a **default keymap** (Daniel, 2026-11-17 — replacing the "no defaul
 | Key | Action |
 |---|---|
 | `⌘,` | Open Preferences (cannot be moved or taken) |
-| `Space` | Load the library selection into the **empty** deck — A if both are; with both loaded, the non-master deck, refused with the red flash while it plays (§5.5 / §6.4) |
+| `Space` | Load the library selection into the **empty** deck — A if both are; with both loaded, the non-master deck, refused with the red flash while it plays (§5.5 / §6.1.4) |
 | `⇧←` / `⇧→` | Load into deck A / B |
 | `⌘⇧←` / `⌘⇧→` | Instant double onto deck A / B (§7.3) — Serato's keys on a Mac |
 | `1–5` / `6–0` | Hot cues 1–5 on deck A / B; `⇧` or `⌘⇧` (Serato's) clears |
@@ -653,6 +653,8 @@ User can rebind any action. Key binding profiles saved per-user.
 
 - **Gate or latch is Dub's job to find out.** A button that says "off" when it is let go acts on the press alone; one that stays in says "off" with its next press, so both count. Dub hears which it is while mapping and prints GATE or LATCH; a click on the word changes it. What is held (the siren) sounds while a gate is down, and from one press of a latch to the next.
 - **A knob takes over with its first move.** Where the controller's knob or fader and Dub's stand apart, Dub's jumps to it; there is no pickup and no slow meeting. Daniel, from Native Instruments' own experience (2026-12-26): a control that answers at once is understood, one that waits reads as broken. The sound glides over the jump (`dub-dsp/src/glide.rs`), and plugging a controller in moves nothing.
+- **SHIFT is a modifier, never a control (Daniel, 2026-12-28).** On the FLX2, the X1 and the F1 Dub knows which one it is: it cannot be mapped, and SHIFT with a button is a control of its own beside the button alone. The FLX2 says so itself, with another note; an X1 or F1 says the same either way, so Dub keeps the two apart (`MidiControl.layer`), and the button's one light shows the one in reach. Where nothing is mapped to the pair, SHIFT is the keyboard's ⇧ (it clears a cue). A map from before, with a SHIFT in it, loses that entry and what it had taken comes back.
+- **Escape leaves MAP mode** (the same day), also while a control waits; it used to reach macOS, which left full screen. In Preferences it stops what waits there.
 - **Lights.** Each mapped button is sent its own message back when its state changes (loop on, cue set, key lock on, box in), which most controllers light up by; in MAP mode everything mapped is lit. On and off only: colours are numbered differently by every maker.
 - **What stays out:** pitch, EQ, gain and crossfader have no target to map to (§1), and there is no jog wheel.
 - **Two controllers without MIDI: the first Traktor Kontrol X1 and the F1 (Daniel, 2026-12-26; they own both).** Read straight off USB, with none of Native Instruments' software, whose driver for that X1 ended with Catalina. They come into map mode as any controller does, only that nothing is guessed: Dub knows a button from a knob, prints the control's own name on the cap, lets a mapped button glow while it is off, and gives the F1's pads the colour of what they play. Both start with a map, as the keyboard does: the X1 is the decks (left half A, right half B), the F1 everything that is not a record, and both work DUB FX. The DJ's own goes over it, control by control. The F1's two digits show the tempo of the deck that is playing, its last minute counted down, or the knob in hand. Other HID controllers stay out of scope for v1.
@@ -669,7 +671,9 @@ When whole DJ controllers land (v1.x / v2), they map to the **same** external-mi
 - **A mixer nobody sees.** Volume, three-band EQ, the CFX filter, crossfader and headphone cue are worked out in Dub (`dub-engine/src/desk.rs`), only while such a controller is plugged in, and with a limiter at the end. Nothing of it is drawn and none of it can be clicked (§1 stands). Speakers on outputs 1+2, headphones on 3+4.
 - **The crossfader cuts, it never fades (Daniel, 2026-12-27).** A hair off an end the other deck is all there, and both are across the whole middle; there is no position at which a deck is half open. Each cut is heard at the moment the hand made it, in step with the wheel. Blending two tunes is what the volume faders are for. There is no curve to set.
 - **No sync.** BEAT SYNC is Echo Out.
-- **SHIFT + wheel** goes fast through the track, **SHIFT + CUE** to its start, **SHIFT + headphones** loads the selected track into that deck, **SHIFT + PLAY** is key lock.
+- **SHIFT + wheel** goes fast through the track, **SHIFT + CUE** to its start, **SHIFT + PLAY** puts an instant double onto that deck, **SHIFT + headphones** is key lock (Daniel, 2026-12-28; the double was not on the unit, and loading the selected track, which was, has no control on it to select with).
+- **An instant double plays at once** (Daniel, 2026-12-28). The copy's record turns from the first block, at the first deck's tempo, and stays within 0.03 ms of it; its own fader takes over with its first move, as every knob does. The cue point comes along. A deck that stands is never doubled onto one that plays alone.
+- **CUE is a CDJ's.** From playing it goes back to the cue point and stands; there it plays while it is held, and PLAY pressed meanwhile keeps it going. What jumps and plays on is a hot cue.
 - **The pads play what the word above them says:** hot cues; the siren's seven sounds and the echo out; the eight loop lengths; the samples. With SHIFT: clear the cue; the DUB FX boxes; halve, double and loop; Quick Scratch. They are a map like the X1's and the F1's, under the DJ's own.
 - Nothing asks for the microphone, no signal panel opens by itself, and ripping is not offered: nothing comes in. With a real interface plugged in as well, the interface is the one Dub opens, and neither takes over decks that are playing on the other.
 - **Which messages are whose is decided in the engine**, on CoreMIDI's own thread: the rig's never wait for the screen, and none of them can be mapped to anything.
@@ -736,13 +740,16 @@ When a Casual-Play track ends, the deck simply stops. No autoplay, no next-track
 
 #### 6.1.4 Master deck (single-master semantics)
 
-At any moment exactly one deck is the **master**. The master is the deck whose movement is currently authoritative for the rest of the surface — keyboard-load (§5.5) targets the *non*-master, the phase meter (§9.4) is anchored to the master (the marker is the other deck's), the Status Strip shows the master's BPM, and future sync/quantise logic (v1.x) snaps to the master's beat phase.
+At any moment exactly one deck is the **master**: the deck the room hears, as far as Dub can tell. The siren and the samples go out on it by default, the Matching crate and the F1's digits read it, and keyboard-load (§5.5) targets the other one.
 
-**Derivation (engine, not user-controlled):**
+**Derivation (not user-controlled; Daniel, 2026-12-28, after comparing with Traktor):**
 
-1. If exactly one deck is playing, that deck is the master.
-2. If both decks are playing, the master is the deck whose **transport last advanced** in the most recent UI frame. In Timecode mode "advanced" means the needle moved at a non-zero rate; in File mode (Casual Play) advancement is constant while the deck is playing, so a re-`play()` or `seek()` re-promotes that deck to master. The intent matches Traktor's deck-focus convention: whichever deck the DJ just touched is the one their next keyboard action targets.
-3. If neither deck is playing, master is **sticky** — whichever was master last remains master. A freshly-launched session has no master until the first play.
+1. **The deck that runs keeps it.** A second deck started beside it does not take it: that one is in the headphones, and a siren sent there would not be heard. Until then the deck started last was the master.
+2. **It passes on when the deck stops**, for two seconds or from Dub's own pause, if the other one runs. Pushing, braking and the pitch fader change nothing, and neither does a scratch, where Traktor hands it over at the first one.
+3. **It passes on when the deck is echoed out**, at once and with the record still turning, to the other deck if that runs or as soon as it does. An echo taken off again within two bars was a throw: the tune is back, and so is the master. A deck in Quick Scratch gives it up in the same way.
+4. **Nothing plays:** it stays where it was.
+
+The rule is `MasterRule` in `SettledPlay.swift`. The phase meter does not use the master (§9.4.1).
 
 The master is **not** chosen by mouse or by a focus ring. There is no `Tab` to cycle, no "click deck pane to focus." The platter (or in Casual Play, the deck's own play state) is the only authoring surface. This is a deliberate continuation of the §1 mouse rule — the deck the DJ is currently performing on tells the app what's the master; the DJ shouldn't have to tell the app twice.
 
@@ -831,7 +838,8 @@ Hot cues persist per track (`track_cues`, `source='user'`; see [`LIBRARY-SCHEMA.
 - Hold-to-engage button (or keyboard tap with sustain)
 - On the press the deck plays **the next beat** as normal while it is captured into a delay line; then the deck's main signal is muted and that beat repeats with feedback decay. The beat after the press, not the one before it (Daniel, 2026-09-25): the DJ hits the button on the beat they want to throw away, and hears it go. Pressing again inside that beat cancels with nothing muted.
 - Parameters: divisions (1/4, 1/2, 1, 2, 4 beats), feedback (default 60 %), filter (low-pass, default 8 kHz)
-- **Whose beat** (Daniel, 2026-11-19): the deck's own tempo at the platter's pitch — unless the *other* deck is the master and playing, and then the master's. Echoing the old tune out under the one just dropped in, the repeats land on the new tune's beat. **It follows that deck while it runs** (Daniel, 2026-11-22, after Traktor): once the beat is in, the delay glides like a tape echo — the repeats bend in pitch while they move — to the master's tempo as it changes, and, where the master has a grid, until the thrown beat's own beat line (the outgoing deck's grid, else the press) lands on the master's beat. A record dropped half a beat off pulls the echo onto it within four repeats, without swinging past; the glide is capped at ±20 % speed. A master with no grid is followed for tempo alone (`dub_dsp::EchoOut::follow`, FFI 95). Key lock does not hold the echo's pitch yet: with LOCK on it is planned to (the deck's stretcher on the loop).
+- **Whose beat** (Daniel, 2026-11-19): the deck's own tempo at the platter's pitch — unless the *other* deck runs, and then that one's. Echoing the old tune out under the one just dropped in, the repeats land on the new tune's beat. At full, half or double time, whichever is nearest: 140 echoed out under 70 stays as it is.
+- **It takes up the tempo of a tune dropped over it** (Daniel, 2026-12-28, after Traktor), and follows that deck's pitch while it rings. The delay glides like a tape echo's, so the repeats bend in pitch for a moment and then keep their own. From there the beats are counted on from the last repeat, which is where a DJ drops the tune: 90 to 95 BPM is on the new beat with the first repeat, within 2 ms; 90 to 110 with the fifth. **The tempo, never the grid:** from 2026-11-22 to 28 the echo was also pulled onto the new tune's beat lines, by up to 20 % over four repeats, and "the echo out follow the grid needs to go" (Daniel, before a set). Key lock does not hold the echo's pitch.
 - Quick Scratch loading its sample drops an engaged echo, as a track load does: a deck left at 100 % wet would play the sample silent.
 - **No HOLD on it** (Daniel, 2026-12-26). The echo-out had one from 2026-10-06, for the one-turntable record swap; the DUB FX table has its own way through the swap (below), so it went.
 - One-button workflow: tap and hold → echo-out engages; release → tail decays naturally; deck's actual playback continues where it would have been (slip-aware).
@@ -841,7 +849,7 @@ Hot cues persist per track (`track_cues`, `source='user'`; see [`LIBRARY-SCHEMA.
 - **The standard dub siren** (Daniel, 2026-12-22): the held, transistor-style box of the sound systems — the NJD SE-1, and the Benidub DS01 and Rigsmith NS1 after it. Five tones that **sound while the key is down**: Fall · Wail · Rise · Two-Tone · Pulse (the test tone). Let go and the echo carries it; a tap is a 120 ms stab. A rounded square through a soft drive, a lopsided sweep (quick one way, slow the other), pitch in octaves (`dub_dsp::BoxSiren`). It replaced five one-shots modelled on the Rigsmith GS1, which is a gun-and-laser box and not the siren a dub DJ means.
 - **A snare and a laser** beside them (Daniel, 2026-12-23). The snare is a big dub snare "like King Tubby's": a driven drum in a dark room and a spring (`dub_dsp::DubSnare`). Three drums, Roots · Fat · Heavy; which one the key plays is a preference (Fat by default), because it is taste and not a move in the set. The laser falls evenly all the way and fades as it goes (`dub_dsp::Laser`): a tap is one zap, held it keeps firing on the beat. They replaced the chips' Rifle Gun (tinny) and Laser. One flat bank, `dub-engine::SIREN_BANK`; there is no unit selector.
 - **The DUB knob is the only modifier** (Daniel, 2026-12-22: "a super knob that adjusts multiple values at once so it always sounds dope"). DRY → DUB takes the siren deeper and slower and brings in the echo — longer (200 ms → 1 s), more repeats, louder, darker — live, while a key is held. The snare goes deeper too, and its room and spring open up. Every stop has to sound right, so there is no pitch switch, rate switch or echo panel, and the echo never runs away. The curve (`siren_dub_macro`) is anchored at 55 %, the take it was voiced on. The value persists across launches.
-- **The echo keeps to the beat** by default: the knob says how long, the echo takes the nearest of ¼ · ½ · ¾ · 1 · 1½ · 2 beats at the deck's tempo (`siren_echo_beats`). With no tempo on the deck, or with the preference off, it is the knob's own time. The TAIL row reads the length and the feedback.
+- **The siren keeps to the beat** by default, all of it (the tones since Daniel, 2026-12-28; the echo and the laser before). A held tone sweeps in the nearest of ¼ · ½ · 1 · 2 beats to its own pace at the knob's speed, counted from the press, so the knob steps the sweep from one length to the next and never off the beat (`BoxSiren::set_beat`). The knob says how long the echo is, and it takes the nearest of ¼ · ½ · ¾ · 1 · 1½ · 2 beats at the deck's tempo (`siren_echo_beats`). With no tempo on the deck, or with the preference off, each is at its own pace. The TAIL row reads the length and the feedback.
 - The keys are level-matched to −14 LUFS and trimmed 3 dB under the track on the deck bus; the snare sits 2 dB over the tones, the balance it was picked at. Fenced by `siren_bank_shots_are_level_matched`. The DUB knob does not move the level: it takes off what its echo adds (2.2 dB by the top, `siren_dub_level`). On `A+B` the siren leaves on two channels, 6 dB hotter with both faders up, so each deck gets it 3 dB down (`RackOutputState.sirenLevel`). (Daniel, 2026-12-23: too loud at DUB 74 % on A+B.)
 - **On the DUB FX table** the siren goes to the rig's channel, dry and into the tape echo and the springs.
 - Routed to a configurable output (default: Deck A output, but should support a dedicated "FX bus" output for users with mixer aux returns — **decision deferred to v1.1** unless trivial)
@@ -973,6 +981,12 @@ new ones and replaces a file it has improved. A sample or a crate the DJ deletes
 stays deleted, and the files stay out of All Tracks. Only sounds that are ours,
 or that we may pass on in writing: Dub distributes them.
 
+**And with one tune** (FFI 111; Daniel, 2026-12-28): **Speaker Box**, 70 BPM, 8A,
+1:54, written for the launch page and rendered by the same tool from one source
+file. It is copied to `Tunes/` beside the database and is a track in the
+collection like any other, so a new DJ has something to put on a deck. Thrown
+away, it stays away.
+
 **Samples are cut in Prep** (FFI 105; Daniel, 2026-12-26). **CUT A SAMPLE** on
 the shelf's heading makes Prep's strip stand still with a piece of the track
 marked on it, and the pads take that piece instead of playing:
@@ -1062,12 +1076,46 @@ the parked track lands in the park rather than being lost. The sample's
 waveform was decimated when the slot loaded, so the deck draws it at the
 press; it carries no beat grid. The sample plays at its auto-gain (§7.1).
 
-**Guard rails.** The identity block shouts while engaged — `SCRATCH` in the
-deck tint beside the sample's name, the parked tune and its position
-underneath (`← Armed & Dangerous · playing on B · 1:42`). The pads are drawn
-as four 12" records: the one on the deck grows, its label takes the deck's
-tint, and its sticker turns with the platter (the playhead at 33⅓ rpm), so a
-scratch reads as the sticker running back and forth. Loading any track normally onto
+**The deck is the record** (Daniel, 2026-12-28; `apple/Dub/Scratch/`). Most of
+what a deck shows is for playing songs. While a sample is on, the column's upper
+part becomes one big record beside the strip: the sample printed round it in the
+strip's own colours, an orange marker where the sound starts, turning with the
+platter. Beside it stand the names, the tune's times and map (on the deck it went
+on to, or where it lies parked), and **YOUR SCRATCH**: the hand written down
+against the tune's beat. One bar across; up is a push and down a pull; thick is
+loud, thin and grey is silent; a sample longer than a turn takes a turn to a
+height. Dub cannot see the fader on the DJ's mixer, so it draws the hand and
+nothing else. Hot cues step aside. The part keeps its height, so nothing under it
+moves.
+
+- **The sample is pressed onto a record** (`dub_io::press_sample`): the sound,
+  then silence to a whole number of turns, and the *record* comes round, the
+  read wrapping while the position runs on. A loop would have done the same to
+  the ear, and switched off the sticker-keeping (§5.1) that a scratch needs most.
+- **EVERY TURN / PLAYS ONCE** and **TONE** stand where the loop stands on a
+  tune, on the loop's keys and MIDI controls. A sound of up to two turns comes
+  back by itself, every turn or every second one, always starting at the marker;
+  a longer one plays once until asked. On a turn with no start in it the marker
+  is an outline. TONE is ±12 semitones, deeper being slower and longer. Both are
+  kept with the pad.
+- **Two preferences**, both on (Preferences ▸ Decks): *Show the record* and
+  *Draw your scratch*. Without the record the deck stays the regular deck and
+  the sample plays once, exactly as before.
+- The marker starts at 12 o'clock at the press. Turning it to where the sticker
+  on the DJ's vinyl is needs the angle out of the timecode, and the rig first.
+
+**The pads are records in their sleeves**, on a tune as well and with the record
+off: as key-and-name tiles they read as four more hot cues. What stands out of
+the sleeve is the sample's own print, so four pads are four pictures. The one on
+the deck leaves an empty sleeve that says *Put back*. The record's sticker takes
+any of the eight track colours (right-click, *Colour*), on the pad and on the
+deck, and the sleeve a little of it; it goes with the sample, not with the pad.
+The sleeve's edge cuts the sticker: with the whole of it out, it lay on top
+(Daniel, 2026-12-28). Nothing small turns: the
+little spinning records went on Daniel's word (2026-11-14).
+
+**Guard rails.** `SCRATCH` stands in the deck tint beside the sample's name, the
+parked tune underneath (`Armed & Dangerous · playing on B`). Loading any track normally onto
 an engaged deck, switching the deck to Thru / FX, or doubling onto it drops
 the park rather than the load, so a deck can never be stranded behind a
 sample. A loop set on the tune does not survive the park.
@@ -1095,7 +1143,7 @@ sample-accurate: routing it through the load path would re-decode the file
 and land the playhead wherever the deck had drifted to by the time it
 finished. The destination's transport is mirrored so the copy runs in sync
 rather than landing paused (under timecode the platter takes over on the
-next block), and its waveform + beat grid are cloned rather than recomputed.
+next block; on a DDJ-FLX2 the copy's own record starts with it, §5.6), and its waveform + beat grid are cloned rather than recomputed.
 An empty source deck is a no-op, not an error — a mis-keyed shortcut mid-set
 should do nothing. **Rebinding is not wired yet**: the keys are fixed until
 the M18 key-remapping pass.
@@ -1377,7 +1425,7 @@ External SSDs unmount. Files get moved by Finder. Networked volumes disappear. T
 #### 8.5.6 Load + drag
 
 - **Drag** a row onto a deck pane to load (existing M10.5b drag path).
-- **`Space`** loads the focused row into the stopped, non-master deck per §6.4 (see also §5.5).
+- **`Space`** loads the focused row into the stopped, non-master deck per §6.1.4 (see also §5.5).
 - **`Enter`** focused-deck-load semantics are reserved for v1.x; v1.0 only commits to Drag and Space.
 
 #### 8.5.7 Favourites strip (M12f)
@@ -1467,7 +1515,7 @@ This is the ultimate anti-lock-in commitment: even if Dub disappears, the user's
 
 **Centre:** the two zoomed strips (~4 bars visible) either side of the phase meter. **Tempo, key and pitch stand over each strip**, side by side at the middle of the screen, where the eyes are while matching. Beatgrid is overlaid as faint horizontal lines.
 
-**Centre gutter:** the **phase meter** (§9.4) — Dub's beatmatching aid, Traktor's one-beat meter standing vertically between the two waveforms (where the DJ's eyes naturally focus during a mix), the incoming deck's beat against the master's. This is the only thing that lives in the centre gutter; it never houses controls.
+**Centre gutter:** the **phase meter** (§9.4) — Dub's beatmatching aid, Traktor's one-beat meter standing vertically between the two waveforms (where the DJ's eyes naturally focus during a mix), a mark for each deck's beat against the other's. This is the only thing that lives in the centre gutter; it never houses controls.
 
 The `▌` marks the playhead, fixed at 25 % from the **top** of each zoomed column. **Upcoming audio fills the lower 75 % of the column;** during forward play it rises through the playhead and slides off the top of the played-region above. Reverse playback (manual rewind, backspin) inverts this: the waveform marches downward, exactly mirroring the hand on the platter. This is the load-bearing UX commitment of the layout — on-screen motion direction must equal hand-on-platter motion direction at all times, because any contradiction between them costs the DJ a frame of cognitive translation that turntablist muscle memory cannot afford during scratch work.
 
@@ -1496,20 +1544,22 @@ The Status Strip is intentionally bare. Hardware connection status, USB dropout 
 
 #### 9.4.1 Design
 
-A **narrow vertical meter standing in the centre gutter between the two running waveforms**, one beat long: half a beat ahead, half a beat behind, a marker for where the incoming deck's beat sits against the master's.
+A **narrow vertical meter standing in the centre gutter between the two running waveforms**, one beat long: half a beat ahead, half a beat behind, and **a mark for each deck on its own side**, for where its beat sits against the other one's.
+
+- **Each hand has its own mark** (2026-12-28). The left mark is the left record against the right one, the right mark the right record against the left, so they stand like a seesaw: above the line, push that record; below, hold it back; one bar across the line, together. Until then there was one mark, the deck's that was not the master, and the master was the deck started last: with a new record brought in, the mark was the old one's and read the wrong way round for the hand (Daniel: "I can never really judge if I need to speed up the record or slow it down"). Traktor has a meter on each deck for the same reason. **The master has no part in the meter.**
 
 - **It does not care about tempo.** Tempo is matched by the BPM numbers in the deck headers and by the two strips **scrolling at the same speed** — with a vertical, time-running waveform on each side, two records at one tempo are two strips moving as one, and the meter is only for the last few milliseconds and for seeing which way to push.
-- **One beat, wrapped.** The marker's position is the phase difference folded into (−½, +½] beats; past half a beat it appears at the other end, as a phase does. Quarter-beat ticks either side of the track.
-- **Late is below the line, early above.** The marker stands where the other deck's beat line stands on the strips when the master's is on the playhead, so the meter and the strips (which scroll up) move the same way under the hand: push a late record and the marker rises onto the line. It ran the other way, Stillpoint's axis, until Daniel had played sets on it and asked for it turned round (2026-12-23). The line is collinear with both strips' playheads (25 % from the top, §9.1) and drawn across the whole gutter, so the three read as one line.
-- **The master is the reference.** The marker is the *other* deck's, in that deck's tint, with the deck's letter under the track; within ±15 ms of the master's beat (both decks playing) it goes green.
-- **Read off the grids.** `φ = frac((playhead − anchor) × bpm / 60)` per deck, the difference wrapped; milliseconds come from the master's beat at the platter's pitch. A wrong grid shows as a wrong phase — the same limitation Traktor's meter has, accepted knowingly, and the reason the strips stay the primary instrument.
+- **One beat, wrapped.** A mark's position is the phase difference folded into (−½, +½] beats; past half a beat it appears at the other end, as a phase does. Quarter-beat ticks either side of the track. Traktor's is two beats long by Daniel's hands; Dub's stays one, on their word (2026-12-28), so a record a whole beat behind reads as together and is set by the strips.
+- **Late is above the line, early below.** Push a late record and its mark comes down onto the line. Which way round is Daniel's hands' to say and has changed with the meter: Stillpoint's late-above until 2026-12-23, then with the strips (which scroll up) while one mark stood for the other deck, and above again since 2026-12-28, after they had tried one mark per deck. The line is collinear with both strips' playheads (25 % from the top, §9.1) and drawn across the whole gutter, so the three read as one line.
+- **Green is together.** Each mark is in its deck's tint; within ±15 ms of each other (both decks playing) both go green. While fewer than two records turn they are faint: there is nothing to match yet.
+- **Read off the grids.** `φ = frac((playhead − anchor) × bpm / 60)` per deck, the difference wrapped; milliseconds come from the longer of the two beats at the platter's pitch. A wrong grid shows as a wrong phase — the same limitation Traktor's meter has, accepted knowingly, and the reason the strips stay the primary instrument.
 
 60 Hz while either deck plays; still when neither does. `PhaseMeter.swift`: a pure function of both decks' grids and playheads, unit-tested; a pure canvas of one frame, snapshot-tested.
 
 #### 9.4.2 Trade-offs we accept
 
 1. **Grid coupling.** A wrong beatgrid degrades the meter. Set the 1 (§8.3.1) or trust the strips.
-2. **The gutter** (36 px × full waveform height — the meter's own width: its 24 px marker and 6 px of air each side) is the meter's and nothing else's — the DJ's eyes already converge there during a mix, so anywhere else costs an eye-saccade per check. It was cut from 88 px the same day (2026-09-16) and the width went to the deck columns; the zoom control stands **vertical** over its top end (`+` above `−`) because that is where both strips can see it and a row would straddle them.
+2. **The gutter** (36 px × full waveform height — the meter's own width: its two marks, 28 px together, and 4 px of air each side) is the meter's and nothing else's — the DJ's eyes already converge there during a mix, so anywhere else costs an eye-saccade per check. It was cut from 88 px the same day (2026-09-16) and the width went to the deck columns; the zoom control stands **vertical** over its top end (`+` above `−`) because that is where both strips can see it and a row would straddle them.
 
 ### 9.5 Deck header (per deck)
 

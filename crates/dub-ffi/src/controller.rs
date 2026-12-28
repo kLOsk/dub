@@ -113,6 +113,8 @@ fn session(
         file_tracks: [None, None],
         sampler_tracks: std::array::from_fn(|_| None),
         sampler_peaks: std::array::from_fn(|_| None),
+        sampler_records: std::array::from_fn(|_| None),
+        quick_scratch_record: [None, None],
         quick_scratch_parked: [None, None],
         double_host_view: [None, None],
         handle,

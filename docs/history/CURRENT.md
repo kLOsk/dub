@@ -5,7 +5,7 @@
 > that grows stops being read, and an unread status page is how
 > `docs/html/` drifted ten milestones before anyone noticed.
 >
-> Last updated: 2026-12-27 (alpha.5 + main). Everything shipped up to alpha.2, and
+> Last updated: 2026-12-28 (alpha.5 + main). Everything shipped up to alpha.2, and
 > the rig rounds before it, moved to `SHIPPED.md` on 2026-11-15.
 
 ## Where the branch is
@@ -13,8 +13,8 @@
 `main` — **1.0.0-alpha.5 released** (tag `v1.0.0-alpha.5`, a GitHub
 pre-release; notes in `docs/releases/v1.0.0-alpha.5.md`). alpha.4 was tagged
 but never released: replaced the same day to ship Serato's ⌘ keys. `make dist` builds
-a universal Release `Dub.app`, ad-hoc signed and **not notarized** (no
-Developer ID yet), zipped with `ditto` plus a SHA-256. Version lives in two
+a universal Release `Dub.app`, ad-hoc signed and **not notarized** (the
+next one will be), zipped with `ditto` plus a SHA-256. Version lives in two
 places, kept in step by hand: `[workspace.package] version` and
 `CFBundleShortVersionString` in `apple/project.yml`. The rig checklist is
 **not** signed off — both alphas went out with section 0 partly open.
@@ -116,8 +116,75 @@ gate is local-only because GitHub CI has no macOS app job.
   does not flutter. Cuts are placed to the sample at the hand's time plus the
   wheels' look-back (9 ms at 256 frames), where they used to land on the next
   block, and two inside one block swallowed each other.
-- **Quick Scratch pads are a key and a name** (2026-12-27): their little
-  waveform is gone and the row is 34 pt, so the deck column is 414 pt (was 436).
+- **Quick Scratch: the deck is the record (FFI 111, 2026-12-28; not on the rig
+  yet).** While a sample is on, the deck's upper part is the record being
+  scratched, with the hand written down against the tune's bar, and EVERY TURN
+  and TONE where the loop stands (PRD §7.2). The *record* comes round, not a
+  loop: a loop switches the sticker-keeping off. Two preferences, both on; off
+  is the deck as it was. The pads are records in their sleeves always, the
+  sticker in one of the track colours if the DJ wants (right-click), 44 pt
+  high, so the column is 424 pt. Drawn first as a page Daniel scratched on.
+  Next at the rig: turn the marker to where the sticker on the vinyl is.
+  Its shaders are compiled off the main thread: a first launch once stood still
+  for 31 s in macOS's compiler, which only a real test copy shows, never a test.
+- **The siren's tones sweep on the beat** (2026-12-28, Daniel; the laser and the
+  echo already did). Counted from the press, like the laser; PRD §6.3.
+- **Speaker Box comes with Dub** (2026-12-28): the launch page's tune, rendered
+  by `tools/samples`, taken into the collection once and analysed
+  (`give_tunes`). Its kick
+  was cut off 0.34 s in and ticked after every beat; the page's copy
+  (`riddim.rs`) still does.
+- **One mark per deck on the phase meter** (2026-12-28; not on the rig yet).
+  Daniel could "never really judge" whether to push or to hold. The one mark
+  was the deck's that is not the master, and the master is the deck started
+  last, so for a record just brought in it read the wrong way round. Now each
+  deck has its own mark on its own side, like a seesaw; both green within
+  15 ms, faint while only one record turns. Still one beat long, and late is
+  above the line again (both Daniel, after playing with it).
+- **A track's lines come with its waveform** (2026-12-28, Daniel: "shouldn't it
+  show as fast as the waveform?"). They waited for the whole song to be decoded
+  and then for the band to be followed, 0.9–2 s; ten of their songs now show both
+  55–132 ms after the load (Release). A quarter of the library, 206 of 913 songs,
+  are MP3s that only guess their length: their saved waveform never fitted and
+  was drawn again at every load; it is used now and checked afterwards.
+  PRD-BEATS §4.5. One that does not fit is replaced now, not drawn again at
+  every load.
+- **MP3s play to their end** (2026-12-28). A deck had 5 % + 2 s of room beyond the
+  length a file gives, and three of Daniel's 913 lost 3 to 10 s of music. A
+  length is believed only when the file's Xing header is there and its size still
+  fits (`header_agrees`); any other MP3 is counted first, about 6 ms. Over the
+  906 MP3s: none is cut, 328 are counted.
+- **A library in another place keeps its waveforms beside it** (2026-12-28).
+  They are named by row id, and `cargo test` wrote its own over songs 1 to 5 of
+  Daniel's; those are drawn again and saved at their next load.
+- **A selected split on the rip page keeps ⇧← and ⇧→** (2026-12-28): the surface
+  loads a deck on them, and macOS asks two key listeners in no fixed order, so
+  about one start in three it could have won. The surface asks first now.
+- **A controller's SHIFT is only ever a modifier, and Escape leaves MAP mode**
+  (2026-12-28, Daniel; not tried on the controllers yet). Their own map had the
+  FLX2's left SHIFT on deck B's ⏮: a SHIFT is held first, so it was the first
+  thing a waiting control heard. PRD §5.6.
+- **The running deck stays the master, and the echo goes over to the next
+  tune's tempo** (2026-12-28, both Daniel after Traktor; echo heard: "excellent"). Master:
+  `MasterRule` (PRD §6.1.4), was the deck started last, so a siren went out on
+  the channel in the headphones. It passes on after two seconds' standstill or at
+  once with an echo out. Echo: the app sends `echo_follow` again, with a tempo
+  and never a grid; `EchoOut` counts the beats on from the last repeat.
+- **Instant doubles play on the FLX2** (2026-12-28, Daniel): the copy's record
+  turns from the first block (`StandIn::double`), at the first deck's tempo and
+  within 0.03 ms of it. SHIFT + PLAY makes one, SHIFT + headphones is key lock.
+- **The app icon is the launch screen's sticker** (2026-12-28): round, DUB at
+  the bottom, the marker into the white and short of the spindle. Drawn by the
+  launch screen's own code (`tools/launch-art/icon.js`), in four versions by
+  size; `scripts/generate-app-icon.sh` writes them all.
+- **The launch screen is a white label** (2026-12-28, one of four drawn for
+  Daniel): the Quick Scratch record up close, let go at three o'clock once the
+  window is full screen, at twelve 1.66 s later, 0.6 s of rest, then the decks.
+  Daniel's pace; all of it stands in `LaunchTurn`. macOS shows a *still* of a
+  window while it goes full screen, so anything moving before
+  `didEnterFullScreen` freezes, jumps back and jumps ahead: only a film of a
+  start from the Finder shows it. After a Dub that never closed (a crash) none
+  of this is waited for. TEST PRESSING is stamped on every version before 1.0.
 - **Wrong cables play, and a rip says what it missed (FFI 101, 2026-12-24;
   review items 10 to 12, same branch, not on the rig yet).** *Cables:* left and
   right swapped, or one side reversed, turned the carrier backward and the deck
@@ -1077,8 +1144,9 @@ app is unpacked beside the old one, has to carry the same team's Developer ID as
 the running Dub (`AppSeal`) and the version GitHub named, then the two change
 places in one rename and the old one goes to the Trash. A Dub without our
 signature only leads to the download page, so **the first signed release still has
-to be fetched by hand, and the Developer ID certificate is still to come** (the
-plan said otherwise until 2026-12-27). A Debug build asks by itself only at the address in
+to be fetched by hand**. The certificate and the `dub-notary` profile are there since
+2026-12-28: a full `make dist` was signed, notarized and stapled, and passed
+`AppSeal`'s requirement; nothing is released with it yet. A Debug build asks by itself only at the address in
 `DUB_UPDATES_FROM`, and there takes an app signed by nobody: that is how the whole
 way was tried without a release (click to new Dub 1.2 s, the old one in the
 Trash). The trial found what no test had: the new Dub was in place and the old
@@ -1285,6 +1353,21 @@ it hangs. `dub loopback --take-channels 3,4` plays deck A's pair of such a
 take back through the loop cable. Seen on the SL 3 through a
 pseudo-terminal: two takes, 6 channels, no overflow. This is what turns
 the one recorded hands session into `loop` items.
+
+**`make rig-walk`: the timecode items with no key to press (2026-12-28,
+uncommitted).** First run on the SL 3 the same day: all 23 steps in 12 minutes,
+nothing failed (`docs/rig-runs/2026-12-28-1435-1de96df-hands.md`). `dub rig-walk` speaks 23 steps and
+moves on when the records have done them: `rig_listen.rs` reads both decks'
+timecode beside Dub (names the vinyl, follows swapped plugs), `rig_walk.rs`
+holds the steps and the answers given on the platter (held still = yes, one
+pull back = no; a scratch or a lifted needle is neither). A record that just
+plays on is never a yes. Results land on the checklist's own items in the
+same run file; one 4-channel take of the whole walk with a log of seconds.
+Tested with generated carriers for all 23 steps and against two ten-minute
+stretches of the set of 2026-11-28 (`--take`). A quick stop is a third of a second, so 0.2 s held
+counts as yes. Section 0 of the checklist
+is gone: HOLD, the Space Echo and the rack bar no longer exist, what was
+left moved to sections 3, 5 and 9.
 
 **A launch with an interface opens Performance again (2026-11-27,
 uncommitted).** The PREP / REC override was saved in `dub.modeOverride` and
@@ -1993,11 +2076,6 @@ in `DubColor`.
 - **Same-artist pressing tie-break** (M26c, a limitation). A foreign-language
   pressing credited to the same artist ties with the domestic one; only bites
   "identify the pressing", naming is unaffected. A research task.
-- **The snapshot suite can crash the Intel GPU driver** (twice so far):
-  swift-snapshot-testing's perceptual compare runs through CoreImage → MPS.
-  A flake — a re-run passes — but it can fail the pre-push hook. If it
-  becomes routine, drop `perceptualPrecision` for an exact compare plus a
-  small `precision`.
 - **The AcoustID key for test runs lives in the repo's `.env`** (gitignored;
   `.env.example` is the tracked template), 2026-11-28, Daniel: better than
   Preferences. `DUB_ACOUSTID_KEY` is Dub's *application* key (lookups send

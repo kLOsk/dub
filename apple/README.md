@@ -9,10 +9,11 @@ The app opens a performance window with two deck columns, a library browser,
 Metal waveforms with a beat-grid overlay, tap-to-grid editing from the deck
 header, and a status strip. When no multi-channel interface is connected it
 boots the Track Preparation Mode shell instead (file playback at horizontal
-waveform resolution). On cold boot a brief launch splash fades out once the
-engine and library are ready. Click **DUB** in the top-left status strip, or
-choose **Dub → About Dub**, for the About sheet (splash artwork, version info,
-links to the repo and PRD). App icon and splash live in `Dub/Assets.xcassets/`.
+waveform resolution). On cold boot a white label turns to twelve once the
+window is full screen, rests there and fades into the decks
+(`About/LaunchScreen.swift`; its pictures come from `tools/launch-art`). Click
+**DUB** in the top-left status strip, or choose **Dub → About Dub**, for the
+About sheet (the same record, version info, links to the repo and PRD).
 
 ## One-shot bootstrap
 
@@ -55,9 +56,9 @@ apple/
 │   │   └── EngineHostTimeMapping.swift  Audio-clock → host-time extrapolation
 │   ├── Preferences/PreferencesSheet.swift   Device / channel / key-remap settings
 │   ├── DesignSystem/Tokens.swift  Spacing / colour / type tokens
-│   ├── About/                     AboutSheet + LaunchSplashOverlay
+│   ├── About/                     AboutSheet + the launch screen
 │   ├── App/AppNotifications.swift Menu-bar → SwiftUI notification bridge
-│   ├── Assets.xcassets/           AppIcon + AboutSplash image sets
+│   ├── Assets.xcassets/           AppIcon image set
 │   ├── Info.plist                 Placeholder — keys overridden by XcodeGen
 │   └── Dub.entitlements           Sandbox off (local-only signing)
 └── DubShared/

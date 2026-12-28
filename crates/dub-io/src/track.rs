@@ -1,6 +1,7 @@
 //! In-memory track buffer.
 
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -255,6 +256,7 @@ pub struct Track {
     channels: u8,
     bpm: Option<f64>,
     metadata: TrackMetadata,
+    repeats: bool,
 }
 
 /// Lightweight metadata-only snapshot of an audio file. Returned by
@@ -482,6 +484,7 @@ impl Track {
             channels,
             bpm: None,
             metadata: TrackMetadata::default(),
+            repeats: false,
         })
     }
 
@@ -620,6 +623,7 @@ impl Track {
             channels,
             bpm: None,
             metadata,
+            repeats: false,
         })
     }
 
@@ -657,19 +661,7 @@ impl Track {
     /// layout.
     pub fn begin_streaming(path: impl AsRef<Path>) -> Result<StreamingLoad, LoadError> {
         let path = path.as_ref();
-
-        let file = File::open(path)?;
-        let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
-        let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-            hint.with_extension(ext);
-        }
-        let mut probed = symphonia::default::get_probe().format(
-            &hint,
-            mss,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )?;
+        let mut probed = probe(path)?;
 
         let mut metadata = TrackMetadata::default();
         if let Some(meta) = probed.metadata.get().as_ref().and_then(|m| m.current()) {
@@ -687,6 +679,7 @@ impl Track {
             .ok_or(LoadError::NoAudioTrack)?;
         let track_id = primary.id;
         let codec_params = primary.codec_params.clone();
+        let is_mp3 = codec_params.codec == CODEC_TYPE_MP3;
 
         // Everything the pre-allocation needs must be declared up
         // front; otherwise fall back to the one-shot decode.
@@ -695,7 +688,13 @@ impl Track {
             let channels = codec_params
                 .channels
                 .map(|c| u8::try_from(c.count()).unwrap_or(u8::MAX))?;
-            let n_frames = codec_params.n_frames?;
+            let said = codec_params.n_frames;
+            let counted = if is_mp3 && !said.is_some_and(|n| header_agrees(path, n)) {
+                count_frames(path)
+            } else {
+                None
+            };
+            let n_frames = counted.or(said)?;
             Some((sample_rate, channels, n_frames))
         })();
         let Some((sample_rate, channels, n_frames)) = declared else {
@@ -722,10 +721,8 @@ impl Track {
             return Ok(StreamingLoad::finished(track));
         };
 
-        // An MP3 without a Xing or VBRI header declares nothing: its length
-        // is worked out from the bitrate it starts with, and one that starts
-        // loud is longer than that. The end used to be cut off.
-        let spare = if codec_params.codec == CODEC_TYPE_MP3 {
+        // For a header that is a little short. The end used to be cut off.
+        let spare = if is_mp3 {
             let two_secs = 2 * sample_rate as usize * usize::from(channels);
             let room = capacity / 20 + two_secs;
             room - room % usize::from(channels)
@@ -741,6 +738,7 @@ impl Track {
             channels,
             bpm: None,
             metadata,
+            repeats: false,
         };
         Ok(StreamingLoad {
             format: Some(format),
@@ -831,6 +829,33 @@ impl Track {
     #[must_use]
     pub fn is_fully_decoded(&self) -> bool {
         self.store.is_closed()
+    }
+
+    /// The same audio as a record that comes round again: past the last
+    /// frame is the first, both ways and for ever. Read at any position it
+    /// has no start and no end ([`Self::end_frame`]).
+    #[must_use]
+    pub fn repeating(mut self) -> Self {
+        self.repeats = true;
+        self
+    }
+
+    /// Whether the record comes round again ([`Self::repeating`]).
+    #[must_use]
+    pub fn repeats(&self) -> bool {
+        self.repeats
+    }
+
+    /// The position the audio runs out at: [`Self::frames`], or infinity on
+    /// a record that comes round again.
+    #[must_use]
+    pub fn end_frame(&self) -> f64 {
+        if self.repeats {
+            return f64::INFINITY;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let frames = self.frames() as f64;
+        frames
     }
 
     /// Sample rate the track was decoded at.
@@ -949,7 +974,8 @@ impl Track {
     ///
     /// Silence off either end, and past a streaming load's decode
     /// watermark. Right at an edge the last frame there is held, so the
-    /// curve reaching over it does not ring.
+    /// curve reaching over it does not ring. A record that comes round
+    /// ([`Self::repeating`]) has no ends.
     ///
     /// Audio thread safe once [`dub_dsp::sinc::table`] has been built.
     #[must_use]
@@ -960,6 +986,17 @@ impl Track {
     )]
     pub fn read_at(&self, pos: f64, step: f64) -> [f32; 2] {
         let there = self.store.decoded_len() / usize::from(self.channels);
+        let pos = if self.repeats && there > 0 {
+            // A hair below zero comes back as the whole length.
+            let round = pos.rem_euclid(there as f64);
+            if round < there as f64 {
+                round
+            } else {
+                0.0
+            }
+        } else {
+            pos
+        };
         if !(pos >= 0.0 && pos < there as f64) {
             return [0.0, 0.0];
         }
@@ -981,7 +1018,8 @@ impl Track {
     }
 
     /// Copy out the frames from `first` on, of the `there` that can be
-    /// read. Off either end the last one is held.
+    /// read. Off either end the last one is held, or the record goes on
+    /// round.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -1001,7 +1039,12 @@ impl Track {
         }
         let last = there as i64 - 1;
         for (k, frame) in out.iter_mut().enumerate() {
-            let i = (first + k as i64).clamp(0, last) as usize;
+            let i = first + k as i64;
+            let i = if self.repeats {
+                i.rem_euclid(there as i64)
+            } else {
+                i.clamp(0, last)
+            } as usize;
             *frame = if self.channels == 2 {
                 [self.store.sample(i * 2), self.store.sample(i * 2 + 1)]
             } else {
@@ -1182,6 +1225,89 @@ impl StreamingLoad {
         }
         Ok(false)
     }
+}
+
+/// Open `path` and find out what it is.
+fn probe(path: &Path) -> Result<ProbeResult, LoadError> {
+    let file = File::open(path)?;
+    let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        hint.with_extension(ext);
+    }
+    Ok(symphonia::default::get_probe().format(
+        &hint,
+        mss,
+        &FormatOptions::default(),
+        &MetadataOptions::default(),
+    )?)
+}
+
+/// Whether the `said` frames of an MP3 are what its Xing header says, and the
+/// header is still this file's.
+///
+/// Neither is a given. Without a header, or with one symphonia does not read,
+/// the length is worked out from the bitrate the song starts with, and one
+/// that starts loud is longer than that. And some headers are out of date:
+/// the file has grown since. That shows, as a header also holds the size:
+/// over 573 of Daniel's songs it is right to 5 kB, over the 57 with a wrong
+/// length it is 11 to 890 kB out. Three of 913 lost their last seconds on a
+/// deck, which has no room for what it was not told of (2026-12-28).
+fn header_agrees(path: &Path, said: u64) -> bool {
+    /// A tag at the end of the file is not in the header's size.
+    const TAGS: u64 = 8_192;
+    let read = || -> std::io::Result<(u64, [u8; 64])> {
+        let mut file = File::open(path)?;
+        let mut tag = [0u8; 10];
+        file.read_exact(&mut tag)?;
+        // An ID3v2 tag, cover and all, with its size in seven bits a byte.
+        let skip = if tag.starts_with(b"ID3") {
+            let size = tag[6..].iter().fold(0, |n, b| n << 7 | u64::from(b & 0x7F));
+            10 + size
+        } else {
+            0
+        };
+        file.seek(SeekFrom::Start(skip))?;
+        let mut first = [0u8; 64];
+        file.read_exact(&mut first)?;
+        Ok((file.metadata()?.len().saturating_sub(skip), first))
+    };
+    let Ok((size, first)) = read() else {
+        return false;
+    };
+    let word = |at: usize| {
+        let bytes = first.get(at..at + 4)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    };
+    let agrees = || {
+        let at = first
+            .windows(4)
+            .position(|w| matches!(w, b"Xing" | b"Info"))?;
+        // Which fields there are: how many MP3 frames, then how many bytes.
+        let both = word(at + 4)? & 3 == 3;
+        let (frames, bytes) = (u64::from(word(at + 8)?), u64::from(word(at + 12)?));
+        let same = said == frames * 1_152 || said == frames * 576;
+        Some(both && same && size.abs_diff(bytes) <= TAGS)
+    };
+    agrees().unwrap_or(false)
+}
+
+/// How long a file is, by going through it without decoding. The file is
+/// read to its end, which the load does next anyway.
+fn count_frames(path: &Path) -> Option<u64> {
+    let mut format = probe(path).ok()?.format;
+    let id = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)?
+        .id;
+    let mut frames = 0;
+    while let Ok(packet) = format.next_packet() {
+        if packet.track_id() == id {
+            frames += packet.dur();
+        }
+    }
+    (frames > 0).then_some(frames)
 }
 
 /// Convert `track` to `target_sr`, for callers that need a buffer the

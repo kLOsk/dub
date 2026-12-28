@@ -1,11 +1,11 @@
 # samples
 
 The sounds Dub comes with: eight on the pads of a DJ who has none, all of them
-in a **Dub Samples** crate.
+in a **Dub Samples** crate. And one tune, **Speaker Box**, in the collection.
 
 ```bash
 python3 tools/samples/make.py [<the folder with the voice's takes>]
-# → apple/Dub/Resources/Samples
+# → apple/Dub/Resources/Samples and /Tunes
 ```
 
 ## What may go in
@@ -27,6 +27,11 @@ python3 tools/samples/make.py [<the folder with the voice's takes>]
 | Ahh | `src/bin/breath.rs` | Daniel's voice, 2026-12-27, said again by breath |
 | Fresh, Scratch | `src/bin/word.rs` | the same, by a score of its own (`scores/`) |
 | Ah Yeah, Bass | `src/bin/shout.rs` | Daniel's voice, cut at its cycles and sung to another tune |
+
+Speaker Box is `src/bin/speaker_box.rs`: a riddim of our own, every note and
+drum in that one file, through Dub's own echo and spring. Daniel picked it on
+the launch page (2026-12-28), which plays its sixteen bars as a loop; as a tune
+they go round twice and the echo rings out.
 
 The words are shaped after the classic ones as far as measuring goes (how long,
 which vowel when, how the pitch runs) and contain no sound of them. The scores

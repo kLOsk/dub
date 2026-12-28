@@ -204,9 +204,10 @@ pub enum Command {
     /// copies the resolved patch and re-triggers that voice as a tap
     /// one-shot. Out-of-range ids are ignored.
     ///
-    /// `delay_frames_override` (`0` = use the preset's own slap-back time)
-    /// replaces the echo length when the user has beat-matched the siren echo;
-    /// it's resolved off-RT from the deck's tempo by the FFI.
+    /// `delay_frames_override` is the deck's beat when the siren keeps to it
+    /// (`0` = it does not): the echo, the laser and the held tones' sweep
+    /// each take their nearest length on it. Resolved off-RT from the deck's
+    /// tempo by the FFI.
     DeckFireSirenPreset {
         idx: u8,
         preset_id: u8,
@@ -345,11 +346,21 @@ pub enum Command {
     /// air and the other deck idle), so it keeps playing there. Engaging
     /// on a deck already engaged swaps the sample and leaves the park
     /// alone. A slot with nothing loaded does nothing.
+    ///
+    /// `record` is the sample as pressed for scratching
+    /// ([`dub_io::press_sample`]) and goes on instead of the slot's own.
     DeckQuickScratchEngage {
         deck: u8,
         slot: u8,
         double_to: Option<u8>,
+        record: Option<Arc<Track>>,
     },
+
+    /// The record under a Quick Scratch, pressed again: every turn or once,
+    /// higher or deeper. It goes on where the last one was, so the start
+    /// stays at its place on the platter. Without a scratch on `deck`,
+    /// nothing.
+    DeckQuickScratchRecord { deck: u8, record: Arc<Track> },
 
     /// Quick Scratch release: put the parked track back — in time if
     /// the deck was playing when it was parked, at the parked frame if
@@ -457,11 +468,18 @@ impl std::fmt::Debug for Command {
                 deck,
                 slot,
                 double_to,
+                record,
             } => f
                 .debug_struct("DeckQuickScratchEngage")
                 .field("deck", deck)
                 .field("slot", slot)
                 .field("double_to", double_to)
+                .field("pressed", &record.is_some())
+                .finish(),
+            Self::DeckQuickScratchRecord { deck, record } => f
+                .debug_struct("DeckQuickScratchRecord")
+                .field("deck", deck)
+                .field("frames", &record.frames())
                 .finish(),
             Self::DeckQuickScratchRelease { deck } => f
                 .debug_struct("DeckQuickScratchRelease")

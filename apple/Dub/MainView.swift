@@ -107,6 +107,10 @@ struct QuickScratchState: Equatable {
     /// was on air and the other deck idle. `nil` for the ghost / freeze
     /// paths.
     var doubledTo: DeckSide?
+    /// The record the sample was pressed on, while the deck shows one
+    /// (`Dub/Scratch`). `nil` with that off in Preferences: the plain sample
+    /// on the regular deck.
+    var record: ScratchRecord?
 }
 
 struct DeckState: Equatable {
@@ -819,6 +823,32 @@ final class WaveformAppModel: ObservableObject {
 
     private static let kCueSnapToGrid = "dub.cueSnapToGridEnabled"
 
+    /// While a Quick Scratch is on, the deck is the record (Preferences ▸
+    /// Decks). Off, it stays the regular deck. Taken up by the next scratch,
+    /// never under a hand.
+    @Published var scratchRecordEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(scratchRecordEnabled, forKey: Self.kScratchRecord)
+        }
+    }
+
+    static let kScratchRecord = "dub.scratchRecord"
+
+    /// The scratch written down beside that record.
+    @Published var scratchLineEnabled: Bool {
+        didSet { UserDefaults.standard.set(scratchLineEnabled, forKey: Self.kScratchLine) }
+    }
+
+    static let kScratchLine = "dub.scratchLine"
+
+    /// The Quick Scratch pads' records, by sampler slot.
+    @Published var scratchCovers: [Int: CGImage] = [:]
+    /// What the deck still shows of a tune parked under a scratch.
+    var scratchTunes: [DeckSide: ScratchTune] = [:]
+    /// Samples are pressed one after the other: the last turn of TONE is the
+    /// one that stays.
+    let scratchPresses = DispatchQueue(label: "dub.scratch.press", qos: .userInitiated)
+
     /// The playing deck names a song that goes with its own
     /// (`matchSuggestion`). On by default; Preferences ▸ Decks turns it off.
     @Published var matchSuggestionEnabled: Bool {
@@ -1243,7 +1273,7 @@ final class WaveformAppModel: ObservableObject {
         mapArmed = nil
     }
 
-    /// Escape: stop waiting, keep whatever the control had.
+    /// Stop waiting, keep whatever the control had.
     func cancelMapping() {
         mapArmed = nil
     }
@@ -1480,8 +1510,8 @@ final class WaveformAppModel: ObservableObject {
         if ids != deckTrackIds { deckTrackIds = ids }
     }
 
-    /// Master deck per PRD §6.4 (sticky single-master). `nil` only
-    /// while the engine is stopped.
+    /// The deck the room hears, as far as Dub can tell (`MasterRule`, PRD
+    /// §6.1.4). `nil` only while the engine is stopped.
     @Published private(set) var masterDeck: DeckSide? = nil {
         didSet { if masterDeck != oldValue { updateMatchReference() } }
     }
@@ -1745,11 +1775,8 @@ final class WaveformAppModel: ObservableObject {
 
     // MARK: Private state
 
-    /// Sticky master from the previous round when neither deck is
-    /// currently playing. Starts at `.a` so the cold-launch UI has
-    /// a definite anchor.
-    private var stickyMaster: DeckSide = .a
-    private var lastPlayStart: [DeckSide: Date] = [:]
+    /// Deck A at a cold launch, so the UI has a definite anchor.
+    private var masterRule = MasterRule()
     private var settledPlay: [DeckSide: SettledPlay] = [:]
 
     /// Polling timer for the deck-chrome `@Published` mirrors
@@ -1817,6 +1844,10 @@ final class WaveformAppModel: ObservableObject {
             UserDefaults.standard.object(forKey: Self.kLoudnessAutoGain) as? Bool ?? true
         self.cueSnapToGridEnabled =
             UserDefaults.standard.object(forKey: Self.kCueSnapToGrid) as? Bool ?? true
+        self.scratchRecordEnabled =
+            UserDefaults.standard.object(forKey: Self.kScratchRecord) as? Bool ?? true
+        self.scratchLineEnabled =
+            UserDefaults.standard.object(forKey: Self.kScratchLine) as? Bool ?? true
         self.matchSuggestionEnabled =
             UserDefaults.standard.object(forKey: Self.kMatchSuggestion) as? Bool ?? true
         // M26a — vinyl recording defaults OFF, so plain `bool(forKey:)`
@@ -2106,8 +2137,7 @@ final class WaveformAppModel: ObservableObject {
         deckA = .empty
         deckB = .empty
         masterDeck = nil
-        stickyMaster = .a
-        lastPlayStart.removeAll()
+        masterRule = MasterRule()
         settledPlay.removeAll()
     }
 
@@ -2622,7 +2652,7 @@ final class WaveformAppModel: ObservableObject {
             twoDeckMode = routing.twoDeck
             showChannels(of: routing)
             isRunning = true
-            masterDeck = stickyMaster
+            masterDeck = masterRule.deck
             if isRunning { startPolling() }
             // The engine holds the sampler's converted buffers, so a
             // fresh engine has an empty rack (M17 §7.1).
@@ -2676,7 +2706,7 @@ final class WaveformAppModel: ObservableObject {
                 outputDeviceUid: selectedOutputUID)
             isRunning = true
             twoDeckMode = false
-            masterDeck = stickyMaster
+            masterDeck = masterRule.deck
             if isRunning { startPolling() }
             // The engine holds the sampler's converted buffers, so a
             // fresh engine has an empty rack (M17 §7.1).
@@ -2711,7 +2741,7 @@ final class WaveformAppModel: ObservableObject {
             twoDeckMode = true
             channelsAText = "built-in"
             channelsBText = "built-in"
-            masterDeck = stickyMaster
+            masterDeck = masterRule.deck
             if isRunning { startPolling() }
             // The engine holds the sampler's converted buffers, so a
             // fresh engine has an empty rack (M17 §7.1).
@@ -2826,6 +2856,7 @@ final class WaveformAppModel: ObservableObject {
         watchInterfaceRate()
         followRig()
         recomputeMaster()
+        followWithEchoes()
         pollSampler()
         midi.showLights()
         midi.showRig(Array(engine.controllerLights()))
@@ -3278,6 +3309,7 @@ final class WaveformAppModel: ObservableObject {
         // about to be committed).
         if next.echoDivision != nil, tele.echoState == 2 {
             releaseEcho(side)
+            masterRule.isGone(side)
             next.echoDivision = nil
         }
         // M16 siren: the engine publishes 0 idle / 1 sounding. No auto-off
@@ -3294,6 +3326,7 @@ final class WaveformAppModel: ObservableObject {
         {
             next.quickScratch = nil
             quickScratchParked[side] = nil
+            scratchTunes[side] = nil
             doubleHostParked[side == .a ? .b : .a] = nil
         }
         next.hasTimecodeInput = tele.hasTimecodeInput
@@ -3334,9 +3367,10 @@ final class WaveformAppModel: ObservableObject {
         if next.hasTrack, next.bpm == nil || next.gridAnchorSecs == nil {
             let tick = (bpmPollTick[side] ?? 0) &+ 1
             bpmPollTick[side] = tick
-            // ~1 Hz is enough for the deck-header BPM chip to light
-            // up; the Metal beat-grid pass handles its own refresh.
-            if tick % 30 == 0 {
+            // The library's grid is there with the waveform, and the
+            // phase meter waits for this. One that is still being worked
+            // out, or never comes, is asked for once a second.
+            if tick % (tick < 60 ? 3 : 30) == 0 {
                 let grid = engine.beatGrid(deckIdx: side.ffiDeckIdx)
                 if grid.confidence > 0, grid.bpm > 0 {
                     next.bpm = grid.bpm
@@ -3422,34 +3456,21 @@ final class WaveformAppModel: ObservableObject {
         // from ever picking the non-existent deck B.
         guard twoDeckMode else {
             if masterDeck != .a { masterDeck = .a }
-            stickyMaster = .a
+            masterRule = MasterRule()
             return
         }
-        // A deck counts once its play state has held: a crackling
-        // cartridge contact starts and stops a timecode deck many
-        // times a second, and must not take the master each time.
-        let now = Date()
-        for (side, deck) in [(DeckSide.a, deckA), (.b, deckB)]
-        where settledPlay[side, default: SettledPlay()].update(
-            playing: deck.isPlaying, at: now.timeIntervalSinceReferenceDate) {
-            lastPlayStart[side] = now
+        let now = Date().timeIntervalSinceReferenceDate
+        for side in [DeckSide.a, .b] {
+            settledPlay[side, default: SettledPlay()].update(playing: state(for: side).isPlaying, at: now)
         }
-        let aPlaying = settledPlay[.a]?.isPlaying ?? false
-        let bPlaying = settledPlay[.b]?.isPlaying ?? false
-        let newMaster: DeckSide
-        switch (aPlaying, bPlaying) {
-        case (true, false): newMaster = .a
-        case (false, true): newMaster = .b
-        case (true, true):
-            let aTs = lastPlayStart[.a] ?? .distantPast
-            let bTs = lastPlayStart[.b] ?? .distantPast
-            newMaster = (aTs >= bTs) ? .a : .b
-        case (false, false): newMaster = stickyMaster
-        }
-        if masterDeck != newMaster {
-            masterDeck = newMaster
-        }
-        stickyMaster = newMaster
+        masterRule.update(a: masterPart(.a), b: masterPart(.b))
+        if masterDeck != masterRule.deck { masterDeck = masterRule.deck }
+    }
+
+    private func masterPart(_ side: DeckSide) -> MasterRule.Part {
+        guard settledPlay[side]?.isPlaying == true else { return .stands }
+        let deck = state(for: side)
+        return deck.echoDivision != nil || deck.quickScratch != nil ? .leaves : .plays
     }
 
     // MARK: Track load + transport
@@ -3572,6 +3593,7 @@ final class WaveformAppModel: ObservableObject {
         if target.echoDivision != nil {
             releaseEcho(side)
         }
+        masterRule.isGone(side)
         starting.echoDivision = nil
         tapToGrid(for: side).cancel()
         setState(starting, for: side)
@@ -5154,7 +5176,7 @@ final class WaveformAppModel: ObservableObject {
     private func spaceLoadTarget() -> DeckSide {
         guard twoDeckMode else { return .a }
         return Self.spaceTarget(
-            aLoaded: deckA.hasTrack, bLoaded: deckB.hasTrack, master: masterDeck ?? stickyMaster)
+            aLoaded: deckA.hasTrack, bLoaded: deckB.hasTrack, master: masterDeck ?? masterRule.deck)
     }
 
     /// Space loads into the empty deck (Daniel, 2026-11-17): A when both
@@ -5209,7 +5231,6 @@ final class WaveformAppModel: ObservableObject {
                 s.isPanicPlay = true
                 setState(s, for: side)
             }
-            lastPlayStart[side] = Date()
             settledPlay[side, default: SettledPlay()].force(true)
             recomputeMaster()
         } catch let error as EngineError {
@@ -5291,7 +5312,6 @@ final class WaveformAppModel: ObservableObject {
                 s.isPanicPlay = true
                 setState(s, for: side)
             }
-            lastPlayStart[side] = Date()
             settledPlay[side, default: SettledPlay()].force(true)
             recomputeMaster()
         } catch let error as EngineError {
@@ -5676,7 +5696,6 @@ final class WaveformAppModel: ObservableObject {
                     s.isPanicPlay = true
                     setState(s, for: side)
                 }
-                lastPlayStart[side] = Date()
                 settledPlay[side, default: SettledPlay()].force(true)
                 recomputeMaster()
             } catch let error as EngineError {
@@ -5793,7 +5812,6 @@ final class WaveformAppModel: ObservableObject {
             s.isPanicPlay = true
             s.isPlaying = true
             setState(s, for: side)
-            lastPlayStart[side] = Date()
             settledPlay[side, default: SettledPlay()].force(true)
             recomputeMaster()
         } catch let error as EngineError {
@@ -6254,7 +6272,7 @@ final class WaveformAppModel: ObservableObject {
     /// branch on `nil` — but `nudgeBeatGrid*` early-out when the
     /// deck holds no track.
     var focusedDeckForGridNudge: DeckSide {
-        masterDeck ?? stickyMaster
+        masterDeck ?? masterRule.deck
     }
 
     /// Hot cue gesture on the focused deck's pad `index` (0–3):
@@ -6283,6 +6301,11 @@ final class WaveformAppModel: ObservableObject {
         let to: DeckSide = toDeckB ? .b : .a
         let source = state(for: from)
         guard source.hasTrack else { return }
+        if Self.doubleWouldStopTheTune(
+            onController: isOnController, fromPlays: source.isPlaying, toPlays: state(for: to).isPlaying) {
+            surfaceNotice("Deck \(from == .a ? "A" : "B") isn't playing. Press SHIFT + PLAY on the deck that gets the double.")
+            return
+        }
         // It would land behind the record, unheard.
         if state(for: to).isThru {
             surfaceNotice("Deck \(to == .a ? "A" : "B") is on THRU. Switch it to TC or INT to double onto it.")
@@ -6301,6 +6324,14 @@ final class WaveformAppModel: ObservableObject {
         // The playhead jumped; paused decks redraw on demand.
         destination.seekGeneration &+= 1
         setState(destination, for: to)
+    }
+
+    /// On a controller a double is one press on either side, SHIFT and PLAY,
+    /// and on the wrong side it would put the deck that stands onto the one
+    /// the room hears, and stop it. On turntables the platters keep turning,
+    /// so nothing stops, and juggling doubles onto a running deck.
+    nonisolated static func doubleWouldStopTheTune(onController: Bool, fromPlays: Bool, toPlays: Bool) -> Bool {
+        onController && toPlays && !fromPlays
     }
 
     /// Fire a sampler slot (M17, PRD §7.1) onto the rack's output — the
@@ -6359,7 +6390,10 @@ final class WaveformAppModel: ObservableObject {
 
         for index in 0..<SampleBank.count {
             let url = bank.slot(index)
-            guard previous == nil || url != previous?.slot(index) else { continue }
+            guard previous == nil || url != previous?.slot(index) else {
+                if bank.pressing(index) != previous?.pressing(index) { pressSample(index) }
+                continue
+            }
             let ffiSlot = UInt64(index)
             guard let url else {
                 sampleFaults[index] = nil
@@ -6391,7 +6425,10 @@ final class WaveformAppModel: ObservableObject {
                 do {
                     _ = try engine.samplerLoad(slot: ffiSlot, path: url.path)
                     let wave = engine.samplerWaveform(slot: ffiSlot, bars: UInt32(Self.sampleWaveBars))
-                    await MainActor.run { self.sampleWaves[index] = wave }
+                    await MainActor.run {
+                        self.sampleWaves[index] = wave
+                        self.pressSample(index)
+                    }
                 } catch {
                     let fault = SampleFault.unreadable(url.lastPathComponent)
                     let detail = error.localizedDescription
@@ -6463,10 +6500,15 @@ final class WaveformAppModel: ObservableObject {
         } else {
             parkedTitle = deck.hasTrack ? (deck.trackTitle ?? deck.displayName) : nil
         }
+        let showsRecord = scratchRecordEnabled && engineMode != .prep
+        // Read before the sample is on the deck: from then on the engine
+        // speaks of that.
+        let tune = showsRecord && deck.quickScratch == nil ? ScratchTune(engine: engine, side: side) : nil
         let doubledTo: DeckSide?
         do {
             doubledTo = try stallTimed("quickScratchEngage (FFI)") {
-                try engine.quickScratchEngage(deckIdx: side.ffiDeckIdx, slot: UInt64(slot))
+                try engine.quickScratchEngage(
+                    deckIdx: side.ffiDeckIdx, slot: UInt64(slot), pressed: showsRecord)
                     .map { $0 == 0 ? DeckSide.a : .b }
             }
         } catch {
@@ -6489,6 +6531,7 @@ final class WaveformAppModel: ObservableObject {
         }
         if deck.quickScratch == nil {
             quickScratchParked[side] = deck
+            scratchTunes[side] = tune
         }
         quickScratchEngagedAt[side] = Date()
         var sample = DeckState()
@@ -6500,16 +6543,15 @@ final class WaveformAppModel: ObservableObject {
         deck.adoptLoadedTrack(from: sample)
         deck.quickScratch = QuickScratchState(
             pad: pad, slot: slot, parkedTitle: parkedTitle,
-            doubledTo: doubledTo ?? deck.quickScratch?.doubledTo)
+            doubledTo: doubledTo ?? deck.quickScratch?.doubledTo,
+            record: showsRecord ? engine.quickScratchRecord(deckIdx: side.ffiDeckIdx) : nil)
         deck.atEnd = false
         deck.seekGeneration &+= 1
         setState(deck, for: side)
     }
 
-    /// The file parked behind a quick scratch on `side`, if any.
-    func quickScratchParkedSourceURL(_ side: DeckSide) -> URL? {
-        quickScratchParked[side]?.sourceURL
-    }
+    /// The deck as it was when a quick scratch parked it on `side`, if any.
+    func quickScratchParkedDeck(_ side: DeckSide) -> DeckState? { quickScratchParked[side] }
 
     /// The tune comes back. No-op when nothing is engaged.
     func releaseQuickScratch(_ side: DeckSide) {
@@ -6524,6 +6566,7 @@ final class WaveformAppModel: ObservableObject {
         }
         var deck = state(for: side)
         let parked = quickScratchParked.removeValue(forKey: side)
+        scratchTunes[side] = nil
         if let other = doubledBackFrom {
             // Back from the other deck, which has been playing the tune
             // — its cues and grid may have moved on; take its copy. The
@@ -6546,12 +6589,14 @@ final class WaveformAppModel: ObservableObject {
         deck.atEnd = false
         deck.seekGeneration &+= 1
         setState(deck, for: side)
+        masterRule.comesBack(side)
     }
 
     func handleHotCue(_ side: DeckSide, index: Int, clear: Bool) {
         guard isRunning, index >= 0, index < DeckState.hotCueCount else { return }
         var deck = state(for: side)
-        guard deck.hasTrack else { return }
+        // On the scratch record there are no cues to see: its start is one.
+        guard deck.hasTrack, deck.quickScratch?.record == nil else { return }
 
         if clear {
             guard deck.hotCues[index] != nil else { return }
@@ -6749,7 +6794,7 @@ final class WaveformAppModel: ObservableObject {
     func handleLoopBeats(_ side: DeckSide, beats: Double) {
         guard isRunning, beats > 0 else { return }
         let deck = state(for: side)
-        guard deck.hasTrack else { return }
+        guard deck.hasTrack, deck.quickScratch?.record == nil else { return }
         do {
             try engine.setReverseLoop(deckIdx: side.ffiDeckIdx, lengthBeats: beats)
         } catch {
@@ -6855,6 +6900,10 @@ final class WaveformAppModel: ObservableObject {
         guard isRunning else { return }
         var deck = state(for: side)
         guard deck.hasTrack else { return }
+        if deck.quickScratch?.record != nil {
+            changeScratchTone(side, by: double ? 1 : -1)
+            return
+        }
         guard deck.loopActive else {
             guard let next = LoopEngine.step(deck.loopBeats, double: double) else { return }
             deck.loopBeats = next
@@ -6887,6 +6936,10 @@ final class WaveformAppModel: ObservableObject {
     /// out of the running one, whatever started it.
     func toggleLoop(_ side: DeckSide) {
         let deck = state(for: side)
+        if deck.quickScratch?.record != nil {
+            toggleScratchEveryTurn(side)
+            return
+        }
         if deck.loopActive {
             exitLoop(side)
         } else {
@@ -6956,8 +7009,14 @@ final class WaveformAppModel: ObservableObject {
         if engaging {
             engageEcho(side, divisionBeats: divisionBeats)
         } else {
+            if echoTempos[side]?.isThrow(at: ProcessInfo.processInfo.systemUptime) == true {
+                masterRule.comesBack(side)
+            } else {
+                masterRule.isGone(side)
+            }
             releaseEcho(side)
         }
+        recomputeMaster()
     }
 
     /// Toggle the single 1-beat echo-out on `side` (the one ECHO OUT button).
@@ -6972,6 +7031,7 @@ final class WaveformAppModel: ObservableObject {
         var deck = state(for: side)
         guard deck.echoDivision != nil else { return }
         releaseEcho(side)
+        masterRule.isGone(side)
         deck.echoDivision = nil
         setState(deck, for: side)
     }
@@ -6993,36 +7053,66 @@ final class WaveformAppModel: ObservableObject {
         // that the DUB FX rig's TAP; both are at the platter's real speed
         // already.
         //
-        // With the other deck the master and playing, the echo keeps
-        // *its* time: echoing the old tune out under the one just
-        // dropped in, the repeats have to land on the new tune's beat
-        // (Daniel, 2026-11-19).
-        let (effectiveBpm, _) = echoLead(side)
+        // With the other deck running, the echo keeps *its* time:
+        // echoing the old tune out under the one just dropped in, the
+        // repeats have to land on the new tune's beat (Daniel, 2026-11-19).
+        let other: DeckSide = side == .a ? .b : .a
+        let effectiveBpm = Self.echoOutTempo(
+            own: tempoAsHeard(side),
+            other: masterPart(other) == .plays ? tempoAsHeard(other) : nil,
+            tapped: rig.side == nil ? nil : rig.tappedBpm)
         guard effectiveBpm > 0 else { return }
+        echoTempos[side] = EchoTempo(
+            thrownAt: effectiveBpm, now: effectiveBpm, since: ProcessInfo.processInfo.systemUptime)
         try? engine.engageEchoOut(
             deckIdx: side.ffiDeckIdx,
             divisionBeats: divisionBeats,
             bpm: effectiveBpm,
             feedback: 0.6,    // PRD §6.3 default feedback (60 %)
             lpfHz: 8000)      // PRD §6.3 default feedback low-pass (8 kHz)
-        // The repeats keep the time they were thrown at. They used to
-        // follow the master's grid once in, gliding faster or slower onto
-        // its beat (2026-11-22); Daniel, 2026-11-28, before a set on the
-        // big system: "the echo out follow the grid needs to go". The
-        // engine holds the delay when told nothing to follow.
     }
 
-    /// The tempo an echo-out on `side` keeps, and the deck it takes it
-    /// from: the other deck while that is the master and playing, else its
-    /// own deck.
-    private func echoLead(_ side: DeckSide) -> (bpm: Double, deck: DeckSide) {
-        let other: DeckSide = side == .a ? .b : .a
-        let otherLeads = masterDeck == other && state(for: other).isPlaying
-        let bpm = Self.echoOutTempo(
-            own: tempoAsHeard(side),
-            master: otherLeads ? tempoAsHeard(other) : nil,
-            tapped: rig.side == nil ? nil : rig.tappedBpm)
-        return (bpm, otherLeads ? other : side)
+    struct EchoTempo {
+        let thrownAt: Double
+        var now: Double
+        let since: TimeInterval
+
+        /// Taken off within two bars it was a throw, and the tune is back.
+        /// Later it is a deck being cleared for its next record.
+        func isThrow(at time: TimeInterval) -> Bool { time - since < 8 * 60 / thrownAt }
+    }
+
+    /// The tempo of each echo-out that is on.
+    private var echoTempos: [DeckSide: EchoTempo] = [:]
+
+    /// An echo-out takes up the tempo of the tune dropped over it, and
+    /// follows its pitch, with a short bend like a tape echo's (Daniel,
+    /// 2026-12-28, after Traktor). The tempo and never the grid: from
+    /// 2026-11-22 to 28 it was also pulled onto the new tune's beat lines,
+    /// by up to 20 % over four repeats, and had to go before a set.
+    private func followWithEchoes() {
+        for (side, echo) in echoTempos {
+            let other: DeckSide = side == .a ? .b : .a
+            guard masterPart(other) == .plays, let tempo = tempoToFollow(other) else { continue }
+            let bpm = Self.echoOutTempo(own: echo.thrownAt, other: tempo, tapped: nil)
+            // Finer than this is the readout, not the DJ, and each step is
+            // a bend.
+            guard abs(bpm / echo.now - 1) > 0.0015 else { continue }
+            echoTempos[side]?.now = bpm
+            try? engine.echoFollow(deckIdx: side.ffiDeckIdx, masterIdx: nil, roomBpm: bpm)
+        }
+    }
+
+    /// A deck's tempo once its pitch stands still: a record let go comes up
+    /// through every speed below its own, and an echo would swoop along.
+    /// A controller's fader is never in between.
+    private func tempoToFollow(_ side: DeckSide) -> Double? {
+        let deck = state(for: side)
+        guard !deck.isThru else { return deck.thruReadout?.tempo }
+        guard let bpm = deck.playingBpm, bpm > 0,
+              let pitch = isOnController ? livePitchPercent(side) : deck.tempoPitchPercent
+        else { return nil }
+        return bpm * (1 + pitch / 100)
     }
 
     /// A deck's tempo as the room hears it: a track's tempo where the
@@ -7036,11 +7126,17 @@ final class WaveformAppModel: ObservableObject {
         return deck.thruReadout?.tempo
     }
 
-    /// The tempo an echo-out keeps: the master deck's when that is the
-    /// other deck (`master`), else the deck's own, else the tempo tapped
-    /// on the DUB FX table, else 120.
-    nonisolated static func echoOutTempo(own: Double?, master: Double?, tapped: Double?) -> Double {
-        for tempo in [master, own, tapped] {
+    /// The tempo an echo-out keeps: the other deck's while that runs, else
+    /// the deck's own, else the tempo tapped on the DUB FX table, else 120.
+    /// The other deck's at full, half or double time, whichever is nearest:
+    /// 140 echoed out under 70 is in time as it is.
+    nonisolated static func echoOutTempo(own: Double?, other: Double?, tapped: Double?) -> Double {
+        if let other, other > 0 {
+            guard let own, own > 0 else { return other }
+            let octaves = min(max(log2(own / other).rounded(), -1), 1)
+            return other * exp2(octaves)
+        }
+        for tempo in [own, tapped] {
             if let tempo, tempo > 0 { return tempo }
         }
         return 120
@@ -7049,6 +7145,7 @@ final class WaveformAppModel: ObservableObject {
     /// Release a held echo-out on `side`; the captured-loop tail decays
     /// naturally to silence and the deck's dry signal returns.
     func releaseEcho(_ side: DeckSide) {
+        echoTempos[side] = nil
         guard isRunning else { return }
         try? engine.releaseEchoOut(deckIdx: side.ffiDeckIdx)
     }
@@ -7844,7 +7941,7 @@ struct MainView: View {
     @State private var showingPreferences: Bool = false
     @State private var showingAbout: Bool = false
     @State private var showingOnboarding: Bool = false
-    @State private var showLaunchSplash: Bool = true
+    @StateObject private var launch = LaunchScreen()
     @StateObject private var crashes = CrashDesk()
     @State private var crashShown: CrashReport?
     @StateObject private var updates = UpdateDesk()
@@ -7872,9 +7969,8 @@ struct MainView: View {
                     minWidth: DubLayout.mainWindowMinWidth,
                     minHeight: DubLayout.mainWindowMinHeight)
 
-            if showLaunchSplash {
-                LaunchSplashOverlay()
-                    .transition(.opacity)
+            if launch.isUp {
+                LaunchSplashOverlay(screen: launch)
                     .zIndex(1)
             }
 
@@ -7953,13 +8049,9 @@ struct MainView: View {
             }
     }
 
-    /// Cold-boot sequence: spin up engine + library, keep the splash
-    /// visible for at least ~900 ms so it doesn't flash subliminally,
-    /// then fade out.
+    /// Cold-boot sequence: spin up engine + library, then let the launch
+    /// screen come to its end.
     private func runColdBoot() async {
-        let minimumSplashNs: UInt64 = 900_000_000
-        let bootStart = DispatchTime.now()
-
         // A test is not to depend on what is plugged into this Mac.
         if !QuitGuard.underTest {
             if !model.isRunning { model.applyConfig() }
@@ -7968,15 +8060,7 @@ struct MainView: View {
             updates.start(hasMusic: { [model] in model.hasMusic })
         }
         model.openLibraryIfNeeded()
-
-        let elapsed = DispatchTime.now().uptimeNanoseconds - bootStart.uptimeNanoseconds
-        if elapsed < minimumSplashNs {
-            try? await Task.sleep(nanoseconds: minimumSplashNs - elapsed)
-        }
-
-        withAnimation(.easeOut(duration: 0.35)) {
-            showLaunchSplash = false
-        }
+        await launch.opened()
 
         // U-23 — first launch (or a reset flag): greet the user with
         // the onboarding guide once the splash has cleared.
@@ -8023,7 +8107,7 @@ struct MainView: View {
 /// fields keep their keyDown by detecting the first-responder
 /// kind before consuming Space (otherwise typing a space in the
 /// search field would load a track).
-private struct KeyEventMonitorHost: NSViewRepresentable {
+struct KeyEventMonitorHost: NSViewRepresentable {
     @Binding var showingPreferences: Bool
     let model: WaveformAppModel
 
@@ -8031,9 +8115,15 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
         Coordinator()
     }
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        context.coordinator.install(
+    /// Where the listener sits, and what it does with a key: `nil` for one it
+    /// took. Tests ask here, as macOS calls listeners in no fixed order.
+    final class Listener: NSView {
+        var hear: (NSEvent) -> NSEvent? = { $0 }
+    }
+
+    func makeNSView(context: Context) -> Listener {
+        let view = Listener(frame: .zero)
+        view.hear = context.coordinator.install(
             onCmdComma: {
                 Task { @MainActor in
                     showingPreferences.toggle()
@@ -8053,30 +8143,38 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
             },
             onLostKeyboard: { MainActor.assumeIsolated { model.letGoAllSirens() } },
             // Map mode: while a control is armed, the next key is its
-            // binding — Escape backs out, ⌫ unbinds. Checked on the main
+            // binding, and Escape leaves the mode. Checked on the main
             // actor synchronously so the key never also fires the action
             // it was about to be bound to.
-            mapCapture: { code, characters, flags in
-                guard model.mapArmed != nil else { return false }
-                switch code {
-                case 53: model.cancelMapping()
-                case 51, 117: model.unbindArmedControl()
-                // Modifier keys alone are not a chord.
-                case 54, 55, 56, 57, 58, 59, 60, 61, 62, 63: return true
-                default: model.bindArmedControl(code: code, characters: characters, flags: flags)
+            mapCapture: { [weak view] event in
+                let key = MapKey(
+                    code: event.keyCode, isMapping: model.mapMode, isArmed: model.mapArmed != nil,
+                    isOnSurface: event.window === view?.window)
+                switch key {
+                case nil: return false
+                case .leave: model.mapMode = false
+                case .stopWaiting: model.cancelMapping()
+                case .unbind: model.unbindArmedControl()
+                case .notYet: break
+                // The cap prints the key with no modifier applied — `1`,
+                // where `charactersIgnoringModifiers` would say `!` for ⇧1.
+                case .bind:
+                    model.bindArmedControl(
+                        code: event.keyCode, characters: event.characters(byApplyingModifiers: []),
+                        flags: event.modifierFlags.intersection(.deviceIndependentFlagsMask))
                 }
                 return true
             })
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
+    func updateNSView(_ nsView: Listener, context: Context) {
         // Bindings are captured by reference; no per-update work
         // required — the monitor stays installed for the
         // coordinator's lifetime.
     }
 
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+    static func dismantleNSView(_ nsView: Listener, coordinator: Coordinator) {
         coordinator.uninstall()
     }
 
@@ -8086,16 +8184,17 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
         private var resignObserver: NSObjectProtocol?
         /// Siren keys that are down, by the physical key that pressed them.
         private var sirenKeysDown: [UInt16: Int] = [:]
+        /// Map mode took this Escape. Held on, it repeats, and the next one
+        /// would leave full screen.
+        private var escapeIsTaken = false
 
         func install(
             onCmdComma: @escaping () -> Void,
             onAction: @escaping (_ action: DubAction, _ shift: Bool, _ option: Bool) -> Void,
             onSirenKey: @escaping (_ index: Int, _ down: Bool) -> Void,
             onLostKeyboard: @escaping () -> Void,
-            mapCapture: @escaping (
-                _ code: UInt16, _ characters: String?, _ flags: NSEvent.ModifierFlags
-            ) -> Bool
-        ) {
+            mapCapture: @escaping (NSEvent) -> Bool
+        ) -> (NSEvent) -> NSEvent? {
             uninstall()
             // A key-up goes to whoever has the keyboard then; without this a
             // siren held through ⌘⇥ would sound until the next press.
@@ -8105,7 +8204,7 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 MainActor.assumeIsolated { self?.sirenKeysDown.removeAll() }
                 onLostKeyboard()
             }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            let hear: (NSEvent) -> NSEvent? = { [weak self] event in
                 guard let self else { return event }
                 // The one binding that has a key-up: a siren tone sounds while
                 // its key is down. Matched by the key that pressed it, before
@@ -8117,11 +8216,18 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 }
                 // The quit page owns the keyboard (`QuitGuard`).
                 if MainActor.assumeIsolated({ QuitGuard.shared.asking }) { return event }
+                if RipSplitKeyCapture.Coordinator.owns(event) { return event }
                 let isCmd = event.modifierFlags.contains(.command)
                 let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 if isCmd, event.charactersIgnoringModifiers == "," {
                     onCmdComma()
                     return nil
+                }
+                // Before the text fields: the search may still have the
+                // cursor from before MAP was clicked.
+                if event.keyCode == MapKey.escape {
+                    if !event.isARepeat { self.escapeIsTaken = mapCapture(event) }
+                    if self.escapeIsTaken { return nil }
                 }
                 // Don't intercept Space while the user is typing
                 // into a TextField (Preferences channel fields,
@@ -8150,11 +8256,7 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 // A control armed in map mode takes the key, whatever it
                 // is — before the table, so a key already bound elsewhere
                 // moves rather than fires.
-                // The cap prints the key with no modifier applied — `1`,
-                // where `charactersIgnoringModifiers` would say `!` for ⇧1.
-                if mapCapture(event.keyCode, event.characters(byApplyingModifiers: []), flags) {
-                    return nil
-                }
+                if mapCapture(event) { return nil }
                 // Every binding below resolves through `DubKeymap` —
                 // one table shared with the caps the pads print, so a
                 // rendered legend and the key that fires it cannot drift.
@@ -8188,6 +8290,8 @@ private struct KeyEventMonitorHost: NSViewRepresentable {
                 }
                 return nil
             }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp], handler: hear)
+            return hear
         }
 
         func uninstall() {

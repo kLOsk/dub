@@ -448,6 +448,14 @@ synchronously and renders before the first frame. A track with
 an existing sidecar must never show "waveform building…" on
 load — that's a regression against this spec.
 
+The lines keep the same promise: a grid the library knows is installed in
+the same step as the waveform, never a frame later (2026-12-28). What takes
+the whole song, following a band, is done behind it and moves the lines once
+if they turn out elsewhere. Whatever the DJ does to them in the meantime
+stands. And a file that only guesses its length, as an MP3 without a Xing
+header does, has its saved waveform shown at once and checked against the
+real length when the song is all there.
+
 ### 4.6 Idempotence — fixing a wrong tap by tapping again
 
 The user's recovery path for any tap mistake is "tap again."
@@ -1255,7 +1263,7 @@ written for the *Bam Bam* disco remix, whose "crazy grid" turned out to be
 a drawing fault, and that record does slow down in its middle — a track
 to follow (Daniel). An
 unlocked track is followed afresh at each load, since a saved map does not
-say which tracker made it; a locked one, or one the DJ set the 1 on, plays as saved. Checked on twelve
+say which tracker made it, with the saved lines on screen meanwhile; a locked one, or one the DJ set the 1 on, plays as saved. Checked on twelve
 of his tracks: on six the lines sit 4–9 ms from the hits; on *Mary Jane*
 the pulse is a straight line at 93.0 BPM where the even grid says 92.5 and
 the hits jump half a beat from section to section — the old lines were

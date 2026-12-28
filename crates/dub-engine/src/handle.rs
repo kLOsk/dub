@@ -613,7 +613,8 @@ impl EngineHandle {
 
     /// Quick Scratch (PRD §7.2): put sampler slot `slot` on deck `deck`
     /// and park its track — doubling the track onto `double_to` first
-    /// when given, so it keeps playing there.
+    /// when given, so it keeps playing there. `record` is the sample as
+    /// pressed for scratching, in place of the slot's own.
     ///
     /// # Errors
     /// [`CommandError::ChannelFull`] / [`CommandError::InvalidDeck`].
@@ -622,6 +623,7 @@ impl EngineHandle {
         deck: usize,
         slot: usize,
         double_to: Option<usize>,
+        record: Option<Arc<Track>>,
     ) -> Result<(), CommandError> {
         let deck = self.check_deck(deck)?;
         let slot = Self::check_sampler_slot(slot)?;
@@ -633,7 +635,22 @@ impl EngineHandle {
             deck,
             slot,
             double_to,
+            record,
         })
+    }
+
+    /// Put the record under a Quick Scratch on again, pressed another way.
+    /// It goes on where the last one was.
+    ///
+    /// # Errors
+    /// [`CommandError::ChannelFull`] / [`CommandError::InvalidDeck`].
+    pub fn quick_scratch_record(
+        &mut self,
+        deck: usize,
+        record: Arc<Track>,
+    ) -> Result<(), CommandError> {
+        let deck = self.check_deck(deck)?;
+        self.send(Command::DeckQuickScratchRecord { deck, record })
     }
 
     /// Quick Scratch release: the parked track comes back.

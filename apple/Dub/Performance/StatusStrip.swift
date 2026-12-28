@@ -291,7 +291,7 @@ struct StatusStrip: View {
         }
         .buttonStyle(.plain)
         .help(state.mapMode
-              ? "Map mode is on — click a control, then press its key, or a button or knob on a MIDI controller. Click MAP to leave."
+              ? "Map mode is on — click a control, then press its key, or a button or knob on a MIDI controller. Click MAP or press Escape to leave."
               : "Map mode: click a control, then press the key you want it on, or a button or knob on a MIDI controller")
         .accessibilityLabel(state.mapMode ? "Leave map mode" : "Map mode")
     }

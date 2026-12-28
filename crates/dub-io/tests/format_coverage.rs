@@ -173,31 +173,67 @@ fn alac_in_m4a_loads() {
     );
 }
 
-/// Its length is worked out from the bitrate of its loud start, a second
-/// short of what is in it. A deck load used to stop there.
-#[test]
-fn an_mp3_that_declares_no_length_plays_to_its_end() {
-    let path = fixture("noise-then-tone-no-header.mp3");
+/// Write an MP3, open it for a deck, and see that all of it gets there.
+/// Gives back how long the deck took it to be at first.
+fn plays_to_its_end(name: &str, mp3: &[u8]) -> (usize, usize) {
+    let path = std::env::temp_dir().join(format!("dub-{}-{name}.mp3", std::process::id()));
+    std::fs::write(&path, mp3).expect("writes");
     let whole = Track::load_from_path(&path).expect("decodes").frames();
     let load = Track::begin_streaming(&path).expect("opens");
+    std::fs::remove_file(&path).ok();
     let track = load.track();
     let declared = track.frames();
-    assert!(declared + 20_000 < whole, "declares {declared} of {whole}");
     load.finish().expect("decodes");
-    assert_eq!(track.frames(), whole);
+    assert_eq!(track.frames(), whole, "{name}: declared {declared}");
     assert_eq!(track.decoded_frames(), whole);
     assert!(track.is_fully_decoded());
+    (declared, whole)
 }
 
+/// Without a header its length is worked out from the bitrate of its loud
+/// start. A deck load stopped soon after there: this one lost a third.
+#[test]
+fn an_mp3_that_declares_no_length_plays_to_its_end() {
+    let once = std::fs::read(fixture("noise-then-tone-no-header.mp3")).expect("reads");
+    let (declared, whole) = plays_to_its_end("no-header", &once.repeat(10));
+    assert!(
+        declared.abs_diff(whole) <= 3 * 1_152,
+        "{declared} of {whole}"
+    );
+}
+
+/// Nor is a header to be believed once the file has grown. The size in it
+/// gives it away.
+#[test]
+fn an_mp3_with_an_old_header_plays_to_its_end() {
+    let tone = std::fs::read(fixture("tone.mp3")).expect("reads");
+    let (declared, whole) = plays_to_its_end("old-header", &[&tone[..], &tone.repeat(40)].concat());
+    assert!(
+        declared.abs_diff(whole) <= 60 * 1_152,
+        "{declared} of {whole}"
+    );
+}
+
+/// Where the size does agree there is still room for what it leaves out.
 #[test]
 fn a_song_longer_than_declared_is_not_done_until_it_is() {
-    let mut load = Track::begin_streaming(fixture("noise-then-tone-no-header.mp3")).expect("opens");
+    let mut file = std::fs::read(fixture("tone.mp3")).expect("reads");
+    let header = file
+        .windows(4)
+        .position(|w| w == b"Xing" || w == b"Info")
+        .expect("has a header");
+    // Its name, four bytes of flags, how many frames: 10 of 21.
+    file[header + 8..header + 12].copy_from_slice(&10u32.to_be_bytes());
+    let (declared, whole) = plays_to_its_end("short-header", &file);
+    assert_eq!(declared, 10 * 1_152);
+
+    let path = std::env::temp_dir().join(format!("dub-{}-part.mp3", std::process::id()));
+    std::fs::write(&path, &file).expect("writes");
+    let mut load = Track::begin_streaming(&path).expect("opens");
+    std::fs::remove_file(&path).ok();
     let track = load.track();
-    let declared = track.frames();
-    load.decode_until_secs(declared as f64 / f64::from(SOURCE_SR) + 0.3)
+    load.decode_until_secs((declared + 1_152) as f64 / f64::from(SOURCE_SR))
         .expect("decodes");
-    assert!(track.decoded_frames() > declared);
+    assert!(track.decoded_frames() > declared && track.decoded_frames() < whole);
     assert!(!track.is_fully_decoded(), "there is more to come");
-    load.finish().expect("decodes");
-    assert!(track.is_fully_decoded());
 }

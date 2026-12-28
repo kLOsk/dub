@@ -102,10 +102,11 @@ pub use importer::{import_file, import_folder, ImportError, ImportSummary, Impor
 pub use itunes_import::import_itunes;
 pub use paths::{
     data_dir_override, default_library_db_path, default_own_samples_dir, default_rips_dir,
-    default_samples_dir, default_waveforms_cache_dir, waveform_sidecar_path, DATA_DIR_ENV,
+    default_samples_dir, default_tunes_dir, default_waveforms_cache_dir, waveform_sidecar_path,
+    DATA_DIR_ENV,
 };
 pub use rekordbox_import::import_rekordbox;
-pub use samples::{give_samples, keep_sample, OWN_SAMPLE_CRATE, SAMPLE_CRATE};
+pub use samples::{give_samples, give_tunes, keep_sample, OWN_SAMPLE_CRATE, SAMPLE_CRATE};
 pub use schema::SCHEMA_VERSION;
 pub use serato_import::import_serato;
 pub use sources::{discover_default_sources, discover_source, DiscoveredSource, SourceKind};

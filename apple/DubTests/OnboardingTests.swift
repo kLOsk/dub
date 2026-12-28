@@ -67,6 +67,6 @@ final class OnboardingTests: XCTestCase {
         host.frame = CGRect(x: 0, y: 0, width: 560, height: 600)
         host.layoutSubtreeIfNeeded()
         assertSnapshot(
-            of: host, as: .image(perceptualPrecision: 0.98), named: "onboarding-signal-and-status")
+            of: host, as: PixelDiff.view(), named: "onboarding-signal-and-status")
     }
 }

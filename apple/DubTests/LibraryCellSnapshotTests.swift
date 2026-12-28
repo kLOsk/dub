@@ -42,7 +42,7 @@ final class LibraryCellSnapshotTests: XCTestCase {
         host.frame = CGRect(x: 0, y: 0, width: width, height: height)
         host.layoutSubtreeIfNeeded()
         assertSnapshot(
-            of: host, as: .image(perceptualPrecision: 0.98), named: name,
+            of: host, as: PixelDiff.view(), named: name,
             file: file, testName: testName, line: line)
     }
 
@@ -84,7 +84,7 @@ final class LibraryCellSnapshotTests: XCTestCase {
         }
         row.layoutSubtreeIfNeeded()
         assertSnapshot(
-            of: row, as: .image(perceptualPrecision: 0.98), named: name,
+            of: row, as: PixelDiff.view(), named: name,
             file: file, testName: testName, line: line)
     }
 
@@ -419,7 +419,7 @@ final class LibraryRowSnapshotTests: XCTestCase {
     ) {
         assertSnapshot(
             of: rowView(state, selected: selected),
-            as: .image(perceptualPrecision: 0.98), named: name,
+            as: PixelDiff.view(), named: name,
             file: file, testName: testName, line: line)
     }
 
@@ -502,7 +502,7 @@ final class LibraryHeaderSnapshotTests: XCTestCase {
             x: 0, y: 0, width: width, height: LibraryRowLayout.headerHeight)
         host.layoutSubtreeIfNeeded()
         assertSnapshot(
-            of: host, as: .image(perceptualPrecision: 0.98), named: name,
+            of: host, as: PixelDiff.view(), named: name,
             file: file, testName: testName, line: line)
     }
 

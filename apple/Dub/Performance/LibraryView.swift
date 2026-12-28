@@ -5003,20 +5003,11 @@ struct LazyMenuClickTarget: NSViewRepresentable {
                     let target = LibraryMenuActionTarget(action)
                     anchors.append(target)
                     item.target = target
-                    item.image = Self.icon(symbol: symbol, tint: tint)
+                    item.image = .menuIcon(symbol: symbol, tint: tint)
                     menu.addItem(item)
                 }
             }
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.height), in: self)
-        }
-
-        private static func icon(symbol: String, tint: NSColor?) -> NSImage? {
-            guard let image = NSImage(
-                systemSymbolName: symbol, accessibilityDescription: nil)
-            else { return nil }
-            guard let tint else { return image }
-            return image.withSymbolConfiguration(
-                NSImage.SymbolConfiguration(paletteColors: [tint]))
         }
     }
 }

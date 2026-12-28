@@ -148,6 +148,6 @@ final class InterfaceWatchTests: XCTestCase {
             rootView: plate.frame(width: size.width, height: size.height).background(DubColor.surface0))
         host.frame = CGRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded()
-        assertSnapshot(of: host, as: .image(perceptualPrecision: 0.98), named: name, testName: "plate")
+        assertSnapshot(of: host, as: PixelDiff.view(), named: name, testName: "plate")
     }
 }

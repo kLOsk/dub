@@ -12,8 +12,8 @@ use dub_engine::realtime::RealtimeContext;
 
 use super::*;
 use crate::{
-    lock_state, ControlMode, EngineState, LibraryBeatGrid, RigBox, RigChange, RigMove,
-    SamplerOutput,
+    lock_state, BeatGrid, ControlMode, EngineState, LibraryBeatGrid, LibraryTempoMap, RigBox,
+    RigChange, RigMove, SamplerOutput,
 };
 
 #[global_allocator]
@@ -135,7 +135,10 @@ impl Evening {
             .load_track(deck, path, Some(grid), None, Some(1.0))
             .unwrap();
         let since = Instant::now();
-        while self.dub.beat_grid(deck).beats.is_empty() || self.dub.peaks_len(deck) == 0 {
+        while Self::is_laying(&self.dub)
+            || self.dub.beat_grid(deck).beats.is_empty()
+            || self.dub.peaks_len(deck) == 0
+        {
             assert!(since.elapsed() < Duration::from_secs(20), "never analysed");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -370,6 +373,29 @@ fn a_mix_from_one_record_into_the_next() {
     assert!((level(dub.last(0.4), 330.0) - 0.4).abs() < 0.004);
 }
 
+/// A double made in the app runs on the controller's other deck at once, and
+/// taking the fader from one to the other is not heard.
+#[test]
+fn an_instant_double_is_the_same_tune_twice() {
+    let mut dub = Evening::with(&babble, &sine(330.0), 60.0);
+    dub.tempo(0, 0.7).crossfader(0.0).press(0, PLAY).go(5.0);
+    dub.dub.instant_double(0, 1).unwrap();
+    dub.go(1.0);
+    assert_eq!(dub.dub.controller_lights()[5], 127, "its PLAY is dark");
+    let apart = dub.place(1) - dub.place(0);
+    assert!(apart.abs() < 0.000_05, "{} ms apart", apart * 1e3);
+    let one = rms(dub.last(0.5));
+    dub.crossfader(1.0).go(1.0);
+    let other = rms(dub.last(0.5));
+    assert!((other / one - 1.0).abs() < 0.1, "{one} then {other}");
+    // Stopped by its own PLAY, and the first one runs on.
+    dub.press(1, PLAY).go(0.5);
+    let at = dub.place(0);
+    assert!(rms(dub.last(0.1)) < 1e-4);
+    dub.go(0.5);
+    assert!(dub.place(0) > at + 0.4);
+}
+
 #[test]
 fn a_loop_is_its_beats_long_and_has_no_seam() {
     // 200 Hz goes into a beat of 120 a whole number of times, so a loop that
@@ -481,6 +507,75 @@ fn echo_out_fifty_times_is_the_same_fifty_times() {
     }
 }
 
+/// The old tune echoed out and the next one dropped on a repeat, at another
+/// tempo: the echo goes over to that tempo, on that tune's beat, and does
+/// not click on the way. The app says so a quarter of a second after the
+/// drop, once the deck counts as running.
+#[test]
+fn an_echo_takes_up_the_tempo_of_the_tune_dropped_over_it() {
+    // A soft note on every beat.
+    let notes = |bpm: f64| {
+        move |t: f64| {
+            let since = t % (60.0 / bpm);
+            let shape = if since < 0.12 {
+                0.5 - 0.5 * (TAU * since / 0.12).cos()
+            } else {
+                0.0
+            };
+            0.5 * shape * (TAU * 440.0 * t).sin()
+        }
+    };
+    for (old, new) in [(90.0, 95.0), (140.0, 132.0), (90.0, 110.0)] {
+        let mut dub = Evening::begin();
+        dub.put_on(0, &notes(old), 40.0, old);
+        dub.put_on(1, &notes(new), 40.0, new);
+        dub.volume(1, 0.0).press(0, PLAY);
+        while dub.place(0) < 4.0 * 60.0 / old {
+            dub.block();
+        }
+        dub.dub.engage_echo_out(0, 1.0, old, 0.9, 8_000.0).unwrap();
+        // The beat itself and two repeats of it; the third is the drop.
+        let beat = 60.0 / old;
+        dub.go(3.0 * beat);
+        let drop = dub.now();
+        dub.press(1, PLAY).go(0.25 - 0.03);
+        dub.dub.echo_follow(0, None, new).unwrap();
+        dub.go(7.0 * 60.0 / new);
+
+        // Where the notes are, by the middle of their weight.
+        let step = 60.0 / new;
+        let middle = |around: f64| {
+            let half = (0.5 * step.min(beat) * SR) as usize;
+            let at = (around * SR) as usize;
+            let (mut weight, mut sum) = (0.0, 0.0);
+            for i in at.saturating_sub(half)..(at + half).min(dub.room.len()) {
+                let w = f64::from(dub.room[i]).powi(2);
+                weight += w;
+                sum += w * i as f64;
+            }
+            sum / weight / SR
+        };
+        let first = middle(drop - beat + 0.06) + beat;
+        let off: Vec<f64> = (1..7)
+            .map(|n| 1e3 * (middle(first + f64::from(n) * step) - first - f64::from(n) * step))
+            .collect();
+        let clicks = above(dub.last(6.0 * step), 4_000.0);
+        println!("{old} to {new}: {off:.1?} ms off, above 4 kHz {clicks:.0} dB");
+        // A normal change is done by the first repeat, a big one by the
+        // fifth, and its long bend has squeezed the note a little.
+        let (there, within) = if (old - new).abs() < 10.0 {
+            (0, 6.0)
+        } else {
+            (4, 10.0)
+        };
+        for miss in &off[there..] {
+            assert!(miss.abs() < within, "{old} to {new}: {off:?}");
+        }
+        assert!((off[5] - off[4]).abs() < 0.5, "it drifts: {off:?}");
+        assert!(clicks < -50.0, "{old} to {new}: {clicks} dB of clicks");
+    }
+}
+
 #[test]
 fn key_lock_holds_the_key_at_both_ends_of_the_fader() {
     let mut dub = Evening::with(&sine(440.0), &sine(110.0), 120.0);
@@ -568,7 +663,7 @@ fn quick_scratch_gives_the_tune_back_where_it_would_be() {
         let idx = u64::from(deck);
         dub.press(deck, PLAY).go(4.0);
         let (from, since) = (dub.place(idx), dub.now());
-        dub.dub.quick_scratch_engage(idx, 0).unwrap();
+        dub.dub.quick_scratch_engage(idx, 0, false).unwrap();
         dub.says([0x90 | deck, TOUCH, 127]).go(0.1);
         let other = 1 - deck;
         dub.volume(other, 0.0).go(0.1);
@@ -583,6 +678,92 @@ fn quick_scratch_gives_the_tune_back_where_it_would_be() {
         assert!(off.abs() < 0.03, "deck {deck}: {off} s off");
         dub.press(deck, PLAY).go(0.3);
     }
+}
+
+/// How many times a sound starts in `x` after a tenth of a second of rest.
+fn starts(x: &[f32]) -> usize {
+    let (mut found, mut rest) = (0, usize::MAX / 2);
+    for s in x {
+        if s.abs() > 0.05 {
+            found += usize::from(rest > (0.1 * SR) as usize);
+            rest = 0;
+        } else {
+            rest += 1;
+        }
+    }
+    found
+}
+
+#[test]
+fn a_pressed_sample_comes_back_with_the_platter() {
+    let mut dub = Evening::with(&babble, &sine(330.0), 60.0);
+    let word = dub.record("fresh", &sine(800.0), 0.3);
+    let phrase = dub.record("phrase", &sine(800.0), 5.0);
+    dub.dub.sampler_load(0, word).unwrap();
+    dub.dub.sampler_load(1, phrase).unwrap();
+    assert_eq!(dub.dub.sampler_press(2, None, 0).unwrap(), None);
+    assert_eq!(dub.dub.quick_scratch_record(0), None);
+    assert!(dub.dub.sampler_print(0).is_none());
+    dub.volume(1, 0.0);
+
+    let short = dub.dub.sampler_press(0, None, 0).unwrap().unwrap();
+    let print = dub.dub.sampler_print(0).unwrap();
+    assert_eq!(print.record, short);
+    let columns = print.columns.len() as f64 / 12.0;
+    assert!((columns * print.column_secs - 1.8).abs() < 0.01);
+    assert!(!print.bands.is_empty() && print.colour_gain > 0.0);
+    assert!(short.every_turn);
+    assert_eq!((short.turns, short.turn_secs), (1, 1.8));
+    assert!((short.sound_secs - 0.3).abs() < 1e-3);
+    let long = dub.dub.sampler_press(1, None, 0).unwrap().unwrap();
+    assert!(!long.every_turn, "a phrase plays once unless asked");
+
+    // Pressed: with every turn, and its picture one turn long.
+    let drawn = dub.dub.peaks_generation(0);
+    dub.dub.quick_scratch_engage(0, 0, true).unwrap();
+    assert_eq!(dub.dub.quick_scratch_record(0), Some(short));
+    assert!((dub.dub.peaks_repeat_secs(0) - 1.8).abs() < 1e-3);
+    assert_eq!(dub.dub.peaks_repeat_secs(1), 0.0);
+    let drawn_print = dub.dub.quick_scratch_print(0).unwrap();
+    assert_eq!(
+        (drawn_print.record, &drawn_print.columns),
+        (short, &print.columns)
+    );
+    assert!(dub.dub.quick_scratch_print(1).is_none());
+    assert!(dub.dub.peaks_generation(0) > drawn);
+    dub.press(0, PLAY).go(5.0);
+    assert_eq!(starts(dub.last(4.95)), 3);
+
+    // Deeper, while it is on: the same record goes on, longer drawn.
+    let (at, drawn) = (dub.place(0), dub.dub.peaks_generation(0));
+    let deep = dub.dub.sampler_press(0, None, -12).unwrap().unwrap();
+    assert!((deep.sound_secs - 0.6).abs() < 1e-3);
+    assert_eq!(dub.dub.quick_scratch_record(0), Some(deep));
+    assert!(dub.dub.peaks_generation(0) > drawn);
+    dub.go(1.8);
+    assert!((dub.place(0) - at - 1.8).abs() < 0.02);
+    assert!(level(dub.last(1.7), 400.0) > 0.05);
+    assert!(level(dub.last(1.7), 800.0) < 0.01);
+
+    // Once: what is past the word stays silent.
+    let once = dub.dub.sampler_press(0, Some(false), 0).unwrap().unwrap();
+    assert!(!once.every_turn);
+    assert_eq!(dub.dub.peaks_repeat_secs(0), 0.0);
+    dub.go(4.0);
+    assert_eq!(starts(dub.last(2.0)), 0);
+    dub.dub.quick_scratch_release(0).unwrap();
+    assert_eq!(dub.dub.quick_scratch_record(0), None);
+
+    // Without the record: the sample as it always was.
+    dub.dub.quick_scratch_engage(0, 0, false).unwrap();
+    assert_eq!(dub.dub.quick_scratch_record(0), None);
+    assert!(dub.dub.quick_scratch_print(0).is_none());
+    assert_eq!(dub.dub.peaks_repeat_secs(0), 0.0);
+    // Pressing it now changes nothing under the needle.
+    let drawn = dub.dub.peaks_generation(0);
+    dub.dub.sampler_press(0, Some(true), 3).unwrap();
+    assert_eq!(dub.dub.peaks_generation(0), drawn);
+    dub.dub.quick_scratch_release(0).unwrap();
 }
 
 #[test]
@@ -793,7 +974,7 @@ fn everything_at_once(mut seed: u64) {
         let idx = u64::from(deck);
         let at = random(1_001) as f64 / 1_000.0;
         let on = random(2) == 1;
-        match random(27) {
+        match random(28) {
             0 | 1 => drop(dub.press(deck, PLAY)),
             2 => drop(dub.press(deck, CUE)),
             3 => drop(dub.says([0x90 | deck, CUE, if on { 127 } else { 0 }])),
@@ -834,7 +1015,11 @@ fn everything_at_once(mut seed: u64) {
                 .dub
                 .sampler_trigger(random(4), SamplerOutput::Both)
                 .unwrap(),
-            22 => drop(dub.dub.quick_scratch_engage(idx, random(4)).unwrap()),
+            22 => drop(
+                dub.dub
+                    .quick_scratch_engage(idx, random(4), random(2) == 0)
+                    .unwrap(),
+            ),
             23 => drop(dub.dub.quick_scratch_release(idx).unwrap()),
             24 => {
                 let mode = [
@@ -848,6 +1033,7 @@ fn everything_at_once(mut seed: u64) {
                 dub.dub.set_deck_control_mode(idx, mode).unwrap();
             }
             25 => dub.dub.rig_change_record(idx).unwrap(),
+            26 => dub.dub.instant_double(idx, 1 - idx).unwrap(),
             _ => {
                 let path = records[random(2) as usize].clone();
                 dub.dub.load_track(idx, path, None, None, None).unwrap();
@@ -1191,4 +1377,233 @@ fn a_tapped_one_is_there_the_next_time() {
         ..map
     }));
     assert!(one_from(&old, band_at(84.0)) > 0.2);
+}
+
+/// A click on every beat of a band that speeds up from 100 to 105.
+fn wandering(t: f64) -> f64 {
+    // Beats so far, which is the tempo summed up.
+    let beats = (100.0 * t + 2.5 * t * t / 90.0) / 60.0;
+    let since = beats.fract() * 0.6;
+    0.8 * (-since * 73.0).exp()
+}
+
+impl Evening {
+    /// Load the band with `grid` and give back its lines at the moment the
+    /// waveform is there.
+    fn load_the_band(&mut self, path: &str, grid: LibraryBeatGrid) -> BeatGrid {
+        self.dub
+            .load_track(0, path.into(), Some(grid), None, Some(1.0))
+            .unwrap();
+        self.until("a waveform", |dub| dub.peaks_len(0) > 0);
+        self.dub.beat_grid(0)
+    }
+
+    fn until(&self, what: &str, there: impl Fn(&DubEngine) -> bool) {
+        let since = Instant::now();
+        while !there(&self.dub) {
+            assert!(since.elapsed() < Duration::from_secs(30), "never {what}");
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    /// The worker of a load holds on to this until it has no more to say.
+    fn is_laying(dub: &DubEngine) -> bool {
+        Arc::strong_count(&dub.beat_grid_generation_seq) > 1
+    }
+
+    fn settled(&self) {
+        self.until("done", |dub| !Self::is_laying(dub));
+    }
+}
+
+fn band_grid(follow: Option<bool>) -> LibraryBeatGrid {
+    LibraryBeatGrid {
+        source: "traktor".into(),
+        grid_locked: false,
+        grid_follow: follow,
+        ..even_grid(102.5)
+    }
+}
+
+/// The library knows the grid: it is there with the waveform, not once the
+/// whole song has been decoded and listened to for a band that wanders.
+#[test]
+fn the_lines_come_with_the_waveform() {
+    let mut dub = Evening::begin();
+    let path = dub.record("band", &wandering, 90.0);
+    for (follows, word) in [(false, None), (true, Some(false)), (true, Some(true))] {
+        dub.dub.set_following_grid(follows);
+        let first = dub.load_the_band(&path, band_grid(word));
+        assert!((first.bpm - 102.5).abs() < 1e-9, "{word:?}");
+        assert!(first.beats.len() > 100, "{word:?}: no lines yet");
+        dub.settled();
+        let last = dub.dub.beat_grid(0);
+        assert_eq!(last.follows, word == Some(true), "{word:?}");
+        if !last.follows {
+            assert_eq!(first.beats, last.beats);
+        }
+    }
+}
+
+/// Followed once and saved: the band's lines are there from the start, and
+/// following it again moves nothing.
+#[test]
+fn a_band_followed_before_is_there_at_once() {
+    let mut dub = Evening::begin();
+    dub.dub.set_following_grid(true);
+    let path = dub.record("band", &wandering, 90.0);
+    dub.load_the_band(&path, band_grid(Some(true)));
+    dub.settled();
+    let followed = dub.dub.beat_grid(0);
+    assert!(followed.follows);
+
+    let mut grid = band_grid(Some(true));
+    grid.tempo_map = Some(LibraryTempoMap {
+        beats: followed.beats.clone(),
+        bar_phase: followed.bar_phase,
+        base_source: grid.source.clone(),
+        base_bpm: grid.bpm,
+        base_anchor_secs: grid.anchor_secs,
+    });
+    let first = dub.load_the_band(&path, grid.clone());
+    let shown = dub.dub.beat_grid_generation(0);
+    assert!(first.follows);
+    assert_eq!(first.beats, followed.beats);
+    assert_eq!(first.bar_phase, followed.bar_phase);
+    dub.settled();
+    assert_eq!(dub.dub.beat_grid(0).beats, followed.beats);
+    assert_eq!(dub.dub.beat_grid_generation(0), shown, "nothing to redraw");
+
+    // Followed from another grid than the track has now: not its lines.
+    if let Some(map) = &mut grid.tempo_map {
+        map.base_bpm = 98.0;
+    }
+    assert!(!dub.load_the_band(&path, grid).follows);
+}
+
+/// The lines are there to be moved while the band is still being listened
+/// to: what the DJ did stands, and the band is followed from that.
+#[test]
+fn a_grid_moved_while_it_is_being_laid_stays_moved() {
+    let mut dub = Evening::begin();
+    dub.dub.set_following_grid(true);
+    let path = dub.record("band", &wandering, 90.0);
+    for word in [Some(true), None] {
+        dub.load_the_band(&path, band_grid(word));
+        dub.dub.install_beat_grid(0, 102.0, 0.25).unwrap();
+        assert!(Evening::is_laying(&dub.dub), "too late to say anything");
+        dub.settled();
+        let last = dub.dub.beat_grid(0);
+        assert!((last.even_anchor_secs - 0.25).abs() < 1e-9, "{word:?}");
+        assert!((last.bpm - 102.0).abs() < 1e-9, "{word:?}");
+        assert!(last.follows || word.is_none());
+    }
+}
+
+/// A song whose file says it is two per cent longer than it is, as an MP3
+/// does that has to guess, and what Dub saved of it when it was analysed.
+fn a_file_with_the_wrong_length(dub: &mut Evening) -> (String, dub_peaks::OfflinePeaks) {
+    let path = dub.record("guess", &wandering, 90.0);
+    let whole = dub_io::Track::load_from_path(&path).unwrap();
+    let peaks =
+        dub_peaks::compute_offline_peaks(whole.samples(), whole.sample_rate(), whole.channels())
+            .unwrap();
+    let mut file = std::fs::read(&path).unwrap();
+    let size = 4 + file.windows(4).position(|w| w == b"data").unwrap();
+    let real = u32::from_le_bytes(file[size..size + 4].try_into().unwrap());
+    let said = (real + real / 50) & !15;
+    let riff = u32::from_le_bytes(file[4..8].try_into().unwrap()) + (said - real);
+    file[4..8].copy_from_slice(&riff.to_le_bytes());
+    file[size..size + 4].copy_from_slice(&said.to_le_bytes());
+    std::fs::write(&path, file).unwrap();
+    let said = dub_io::Track::begin_streaming(&path).unwrap().track();
+    assert!(said.frames() > whole.frames() + 10_000);
+    (path, peaks)
+}
+
+fn load_with(dub: &Evening, path: &str, saved: &dub_peaks::OfflinePeaks) {
+    let file = dub.records.path().join("saved.wf");
+    dub_peaks::write_sidecar(&file, saved).unwrap();
+    let grid = LibraryBeatGrid {
+        waveform_sidecar_path: Some(file.to_string_lossy().into_owned()),
+        ..even_grid(120.0)
+    };
+    dub.dub
+        .load_track(0, path.into(), Some(grid), None, Some(1.0))
+        .unwrap();
+    dub.until("a waveform", |dub| dub.peaks_len(0) > 0);
+}
+
+/// Such a file only guesses, so its saved waveform never fitted and was
+/// drawn again at every load.
+#[test]
+fn a_saved_waveform_is_used_for_a_file_that_guesses_its_length() {
+    let mut dub = Evening::begin();
+    let (path, mut peaks) = a_file_with_the_wrong_length(&mut dub);
+    let secs = (peaks.broadband.len() * peaks.samples_per_broadband_chunk) as f64
+        / f64::from(peaks.sample_rate);
+    // Something only the saved one has.
+    peaks.broadband[7].max = 0.123;
+    load_with(&dub, &path, &peaks);
+    let lines = dub.dub.beat_grid(0).beats;
+    dub.settled();
+    let state = lock_state(&dub.dub.state);
+    let EngineState::Running(running) = &*state else {
+        panic!("not running")
+    };
+    let Some(crate::PeakSource::File(shown)) = &running.peaks[0] else {
+        panic!("no waveform")
+    };
+    assert!((shown.broadband[7].max - 0.123).abs() < 1e-6, "drawn again");
+    assert_eq!(shown.beat_grid.beats, lines);
+    let end = *lines.last().unwrap();
+    assert!(
+        (secs - end) < 0.51 && end <= secs,
+        "lines to {end} of {secs}"
+    );
+}
+
+/// It is still only let in on trial: another song's goes once the length is
+/// known, and the DJ's lines stay.
+#[test]
+fn a_saved_waveform_of_another_song_does_not_stay() {
+    let mut dub = Evening::begin();
+    let (path, peaks) = a_file_with_the_wrong_length(&mut dub);
+    let mut other = peaks.clone();
+    other.broadband.truncate(peaks.broadband.len() * 99 / 100);
+    for moved in [false, true] {
+        load_with(&dub, &path, &other);
+        if moved {
+            dub.dub.install_beat_grid(0, 90.0, 0.2).unwrap();
+        }
+        dub.settled();
+        let shown = dub.dub.peaks_len(0) as usize;
+        assert_eq!(shown, peaks.broadband.len());
+        let bpm = if moved { 90.0 } else { 120.0 };
+        assert!((dub.dub.beat_grid(0).bpm - bpm).abs() < 1e-9);
+        assert_eq!(saved_chunks(&dub), peaks.broadband.len(), "for next time");
+    }
+}
+
+fn saved_chunks(dub: &Evening) -> usize {
+    let saved = dub_peaks::read_sidecar(&dub.records.path().join("saved.wf"));
+    saved.unwrap().unwrap().broadband.len()
+}
+
+/// Nowhere near, so not even on trial. It used to stay in its place, and the
+/// song was drawn again at every load.
+#[test]
+fn a_saved_waveform_that_does_not_fit_is_replaced() {
+    let dub = Evening::begin();
+    let path = dub.record("song", &wandering, 60.0);
+    let song = dub_io::Track::load_from_path(&path).unwrap();
+    let (rate, channels) = (song.sample_rate(), song.channels());
+    let whole = song.samples();
+    let part = &whole[..whole.len() / 8];
+    let other = dub_peaks::compute_offline_peaks(part, rate, channels).unwrap();
+    let right = dub_peaks::compute_offline_peaks(whole, rate, channels).unwrap();
+    load_with(&dub, &path, &other);
+    dub.settled();
+    assert_eq!(dub.dub.peaks_len(0) as usize, right.broadband.len());
+    assert_eq!(saved_chunks(&dub), right.broadband.len());
 }

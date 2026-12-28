@@ -732,8 +732,7 @@ pub struct Library {
     /// was minted by [`Self::open_in_memory`]. Stored on the
     /// struct so the dir is deleted when the Library is dropped
     /// (i.e. when the test ends). `None` for libraries opened
-    /// via `open_default` / `open_at` (those use the platform
-    /// cache and want it persisted across runs).
+    /// via `open_default` / `open_at`, which keep theirs.
     _owned_waveforms_tempdir: Option<tempfile::TempDir>,
     /// M11d-columns — the configurable columns the browser currently
     /// shows (PRD §8.5.3.1). Held on the handle rather than passed to
@@ -872,7 +871,7 @@ impl Library {
             conn,
             db_path: path.to_path_buf(),
             is_mounted: volumes::is_mounted,
-            waveforms_cache_dir_override: None,
+            waveforms_cache_dir_override: crate::paths::waveforms_beside(path),
             _owned_waveforms_tempdir: None,
             extra_columns: ColumnSet::default(),
             track_select: track_row_select(&ColumnSet::default()),

@@ -82,6 +82,7 @@
 //
 
 #include <metal_stdlib>
+#include "WaveformColour.h"
 using namespace metal;
 
 /// Per-frame uniforms. Field order + types must match
@@ -116,6 +117,10 @@ struct Uniforms {
     float colourLift;
     /// 0 = vertical (time→y), 1 = horizontal (time→x).
     uint orientation;
+    /// After how many chunks the record comes round again
+    /// (`peaksRepeatSecs`), 0 for one that does not. Not a whole number at
+    /// every sample rate.
+    float repeatChunks;
 };
 
 /// Ring sizes, `WaveformRenderer.chunkCapacity` / `bandChunkCapacity`.
@@ -126,6 +131,14 @@ constant uint bandRingMask = 131072u - 1u;
 /// Whether a chunk index is on the track.
 static inline bool chunkOnTrack(int global, uint len) {
     return global >= 0 && uint(global) < len;
+}
+
+/// Where on the track a chunk lies: itself, or on a record that comes round
+/// every turn its place in the one round the ring holds.
+static inline int chunkOfRound(int global, float round) {
+    if (round < 1.0) { return global; }
+    const float at = float(global) + 0.5;
+    return int(floor(at - floor(at / round) * round));
 }
 
 /// One element of the broadband-peak ring. CPU-side
@@ -166,8 +179,9 @@ struct VertexOut {
 static inline float2 columnPeak(int first, constant Uniforms& u, constant PeakChunk* chunks) {
     float2 peak = float2(0.0);
     for (int i = 0; i < int(u.chunksPerColumn); ++i) {
-        if (!chunkOnTrack(first + i, u.peaksLen)) { continue; }
-        const PeakChunk pc = chunks[uint(first + i) & chunkRingMask];
+        const int at = chunkOfRound(first + i, u.repeatChunks);
+        if (!chunkOnTrack(at, u.peaksLen)) { continue; }
+        const PeakChunk pc = chunks[uint(at) & chunkRingMask];
         peak = max(peak, float2(pc.maxSample, fabs(pc.minSample)));
     }
     return peak;
@@ -220,16 +234,14 @@ vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
     // its 48 kHz samples read the colour 0.5 % too far along — 1.3 s
     // late, four minutes into a song (found 2026-12-27).
     const int perBand = max(int(u.chunksPerBand), 1);
-    const int twice = 2 * first + agg - perBand;
+    const int twice = 2 * chunkOfRound(first, u.repeatChunks) + agg - perBand;
     const int slot = min(twice > 0 ? twice / (2 * perBand) : 0, int(u.bandsLen) - 1);
     // Off either end the nearest slot stands in: those columns have no
     // height, and a colour of their own would only bleed into the first
     // or last one that has.
     if (slot >= 0) {
         const BandPeakChunk bc = bands[uint(slot) & bandRingMask];
-        out.bands = float3(max(bc.b0, bc.b1),
-                           max(max(max(bc.b2, bc.b3), bc.b4), bc.b5 * 0.92),
-                           max(max(bc.b5 * 0.35, bc.b6), bc.b7));
+        out.bands = waveformBands(bc.b0, bc.b1, bc.b2, bc.b3, bc.b4, bc.b5, bc.b6, bc.b7);
         out.subBass = bc.b0;
     } else {
         out.bands = float3(0.0);
@@ -250,76 +262,10 @@ vertex VertexOut waveformVertex(uint vid                       [[vertex_id]],
     return out;
 }
 
-/// Fragment shader. Brightness comes from the column's loudest band; hue
-/// comes from a **calibrated** low/mid/high comparison.
-///
-/// The calibration is not cosmetic. `dub-spectral`'s RMS-over-log-
-/// magnitude bands are structurally bass-heavy: on "Potential
-/// Victims" at 1:24-1:28, the raw grouped max classifier produced
-/// low/mid/high winners of 338/7/0. Serato shows obvious mid/high
-/// colour in the same region, so the renderer must whiten the
-/// groups before deciding hue. The bias/gain below is a compressed-
-/// domain equal-loudness correction for this analysis path.
+/// Fragment shader: the column's colour (`WaveformColour.h`).
 fragment float4 waveformFragment(VertexOut in [[stage_in]],
                                  constant Uniforms& u [[buffer(0)]]) {
-    // The bands arrive as `ln(1 + λ·|X|)`. Taking the 1 out leaves a true
-    // logarithm, where turning the music up is an addition: every record
-    // is brought to one level here, so how it was mastered no longer
-    // decides its colours (`colourLift`).
-    const float3 raw = log(max(exp(max(in.bands, 0.0)) - 1.0, 1e-3)) + u.colourLift;
-    const float rawMax = max(max(raw.x, raw.y), raw.z);
-    const float peak = in.peak * exp(u.colourLift);
-
-    // Strong music lands around 8-12, a quiet break around 4-6. Anything
-    // that sounds is drawn at least at `quietFloor`: a waveform the DJ
-    // cannot see is not there.
-    const float quietFloor = 0.42;
-    const float brightness = mix(quietFloor, 1.0, smoothstep(3.0, 11.0, rawMax))
-        * smoothstep(-2.0, 1.0, rawMax);
-
-    // Serato-faithful anchors. After moving the 1.5-3.3 kHz
-    // presence band (`b5`) into mid, guitars/strings and many vocal
-    // consonants should read green, while true top-end (`b6-b7`)
-    // stays cyan/blue.
-    const float3 lowColor  = float3(1.00, 0.12, 0.24);
-    const float3 midColor  = float3(0.08, 0.94, 0.22);
-    const float3 highColor = float3(0.58, 0.36, 1.00);
-
-    // Equal-loudness calibration in the compressed domain. These
-    // numbers are deliberately offsets, not multipliers alone: a
-    // constant broadband hip-hop loop raises the low band by about
-    // two log-loudness units over mid and four over high before
-    // there is any useful colour information. Subtract that fixed
-    // bias first, then give high a modest gain so hats/brilliance
-    // can win instead of just tinting red.
-    const float3 bandBias = float3(9.45, 7.75, 5.75);
-    const float3 bandGain = float3(1.00, 0.82, 1.00);
-    float3 over = raw - bandBias;
-    // A passage below every threshold used to come out colourless. It is
-    // the same music with the fader down: lift all three alike until the
-    // strongest stands `quietChroma` clear, and it keeps its colours.
-    const float quietChroma = 1.0;
-    over += max(quietChroma - max(max(over.x, over.y), over.z), 0.0);
-    float3 calibrated = max(over * bandGain, float3(0.0));
-
-    // Loud, short columns with real low-band content are usually
-    // kicks. Give those a modest low-band push so kick transients
-    // stay pink/red instead of being pulled green by the broad
-    // mid/presence bucket. Quiet strings/guitars do not trigger
-    // this because their broadband peak is low and their low band
-    // is weak.
-    const float kickPush =
-        smoothstep(0.18, 0.42, peak) * smoothstep(0.25, 1.10, calibrated.x);
-    calibrated.x *= mix(1.0, 1.35, kickPush);
-    calibrated.y *= mix(1.0, 0.78, kickPush);
-    const float chromaMax = max(max(calibrated.x, calibrated.y), calibrated.z);
-    const float3 weights = pow(saturate(calibrated / max(chromaMax, 1e-6)), float3(1.45));
-    const float3 mixRgb = weights.x * lowColor
-                        + weights.y * midColor
-                        + weights.z * highColor;
-    const float3 hue = mixRgb / max(max(max(mixRgb.r, mixRgb.g), mixRgb.b), 1e-6);
-
-    return float4(saturate(hue * brightness), 1.0);
+    return float4(waveformColour(in.bands, in.peak, u.colourLift), 1.0);
 }
 
 // MARK: - Beat grid (B-24 Metal pass)

@@ -303,6 +303,115 @@ fn shift_goes_through_the_track_and_back_to_its_start() {
     assert!(rig.lights().cue[0] && !rig.lights().play[0]);
 }
 
+/// How far deck B is from deck A, in seconds of track.
+fn apart(rig: &Rig) -> f64 {
+    rig.place(1) - rig.place(0)
+}
+
+/// Daniel, 2026-12-28: a double onto the controller's other deck stood there
+/// until PLAY was pressed, and by then it was late. It runs from the block it
+/// is made in, as fast as the deck it came from, whatever its own fader says.
+#[test]
+fn an_instant_double_runs_at_once_and_in_time() {
+    let tune = tone(220.0, 60.0, 0.4);
+    for tempo in [0.5, 0.8, 0.15] {
+        let mut rig = Rig::with(&tune);
+        rig.does(DeskMove::Tempo { deck: 0, at: tempo });
+        rig.does(DeskMove::Play { deck: 0 }).go(3.0);
+        rig.handle.instant_double(0, 1).unwrap();
+        rig.block();
+        assert!(rig.engine.deck(1).is_playing());
+        let mut most = 0.0_f64;
+        while rig.now() < 8.0 {
+            rig.block();
+            most = most.max(apart(&rig).abs());
+        }
+        println!("fader at {tempo}: at most {:.3} ms apart", most * 1e3);
+        assert!(most < 0.000_3, "{} ms apart", most * 1e3);
+        assert!(rig.lights().play[1], "its PLAY is lit");
+        // Two of the same, in phase: twice as loud, not half gone.
+        let both = rig.heard(0.5).0;
+        assert!(both > 0.7, "{both}");
+        // PLAY stops it, as if it had been started with it.
+        rig.does(DeskMove::Play { deck: 1 }).go(0.3);
+        assert!(!rig.engine.deck(1).is_playing() && rig.engine.deck(0).is_playing());
+    }
+}
+
+/// Onto a deck that is playing something else it does the same.
+#[test]
+fn a_double_onto_a_running_deck_is_in_time_too() {
+    let mut rig = Rig::with(&tone(220.0, 60.0, 0.4));
+    rig.does(DeskMove::Tempo { deck: 1, at: 0.9 });
+    rig.does(DeskMove::Play { deck: 0 });
+    rig.does(DeskMove::Play { deck: 1 }).go(4.0);
+    assert!(apart(&rig) > 0.05);
+    rig.handle.instant_double(0, 1).unwrap();
+    rig.go(4.0);
+    assert!(apart(&rig).abs() < 0.000_3, "{} s apart", apart(&rig));
+}
+
+/// A deck that stands gives a double that stands, on the same place and with
+/// the same cue point.
+#[test]
+fn a_double_of_a_standing_deck_stands_and_keeps_the_cue_point() {
+    let cue = |deck, down| DeskMove::Cue { deck, down };
+    let mut rig = Rig::with(&tone(220.0, 60.0, 0.4));
+    rig.does(DeskMove::Play { deck: 0 }).go(2.0);
+    rig.does(DeskMove::Play { deck: 0 }).go(0.5);
+    rig.does(cue(0, true)).does(cue(0, false)).go(0.1);
+    let point = rig.place(0);
+    rig.does(DeskMove::Play { deck: 0 }).go(1.0);
+    rig.does(DeskMove::Play { deck: 0 }).go(0.5);
+    // The other one runs, and is stood still by it.
+    rig.does(DeskMove::Play { deck: 1 }).go(0.5);
+    rig.handle.instant_double(0, 1).unwrap();
+    rig.go(0.5);
+    assert!(!rig.engine.deck(1).is_playing() && !rig.lights().play[1]);
+    assert!(apart(&rig).abs() < 1e-6, "{} s apart", apart(&rig));
+    rig.does(DeskMove::Play { deck: 1 }).go(1.0);
+    rig.does(cue(1, true)).does(cue(1, false)).go(0.1);
+    assert!(
+        (rig.place(1) - point).abs() < 1e-6,
+        "back to the cue point it came with"
+    );
+}
+
+/// The double runs at the other deck's tempo until its own fader is touched,
+/// and then at once where the fader is. A hand on its wheel has it at once.
+#[test]
+fn a_double_is_in_the_hands_of_its_own_controls() {
+    let mut rig = Rig::with(&tone(220.0, 60.0, 0.4));
+    rig.does(DeskMove::Play { deck: 0 }).go(2.0);
+    rig.handle.instant_double(0, 1).unwrap();
+    rig.go(1.0);
+    rig.does(DeskMove::Tempo { deck: 1, at: 1.0 }).go(1.0);
+    let from = apart(&rig);
+    rig.go(2.0);
+    let gained = (apart(&rig) - from) / 2.0;
+    assert!((gained - 0.08).abs() < 0.003, "{gained} faster");
+
+    rig.handle.instant_double(0, 1).unwrap();
+    rig.block();
+    rig.does(DeskMove::Touch {
+        deck: 1,
+        down: true,
+    })
+    .go(0.5);
+    let held = rig.place(1);
+    rig.go(0.5);
+    assert!(
+        (rig.place(1) - held).abs() < 0.002,
+        "it slips under the hand"
+    );
+    rig.does(DeskMove::Touch {
+        deck: 1,
+        down: false,
+    })
+    .go(1.0);
+    assert!(rig.engine.deck(1).is_playing());
+}
+
 #[test]
 fn a_scratch_leaves_the_sticker_where_it_was() {
     let mut rig = Rig::with(&tone(220.0, 60.0, 0.5));

@@ -96,6 +96,17 @@ struct TrackOverviewView: View {
     /// splits are placed: the strip is a map of the side there.
     var showsPlayed = true
 
+    /// A tune under a Quick Scratch, which the engine has no peaks of any
+    /// more: what the deck was, its map, and where it is. It cannot be
+    /// seeked from here.
+    struct Parked {
+        var deck: DeckState
+        var map: [OverviewBucket]
+        /// 0…1, asked like the playhead's.
+        var fraction: () -> Double?
+    }
+    var parked: Parked?
+
     /// Bucket count for the decimated overview. 480 is enough to
     /// resolve every visible pixel on a typical 600 px-tall strip
     /// at 2× DPR (1200 device pixels) without being so dense that
@@ -175,12 +186,20 @@ struct TrackOverviewView: View {
     /// labels ride the loudest peaks rather than the dark margin.
     private static let minuteLabelInset: CGFloat = 8
 
-    private var deckState: DeckState { deck.state }
+    private var deckState: DeckState { parked?.deck ?? deck.state }
+    private var shown: [OverviewBucket]? { parked?.map ?? buckets }
+
+    private var playhead: () -> Double? {
+        if let parked { return parked.fraction }
+        return { [engine = model.engine, deckIdx] in
+            Self.enginePlayheadFraction(engine: engine, deckIdx: deckIdx)
+        }
+    }
 
     init(
         model: WaveformAppModel, side: DeckSide, deckIdx: UInt64,
         orientation: WaveformOrientation = .vertical, height: CGFloat? = nil,
-        showsPlayed: Bool = true
+        showsPlayed: Bool = true, parked: Parked? = nil
     ) {
         self.model = model
         self._deck = ObservedObject(wrappedValue: model.deckStore(side))
@@ -189,6 +208,7 @@ struct TrackOverviewView: View {
         self.orientation = orientation
         self.height = height
         self.showsPlayed = showsPlayed
+        self.parked = parked
     }
 
     var body: some View {
@@ -232,20 +252,18 @@ struct TrackOverviewView: View {
             ZStack {
                 Canvas { ctx, size in
                     drawBackground(ctx: ctx, size: size)
-                    if let buckets, !buckets.isEmpty {
-                        drawBars(ctx: ctx, size: size, buckets: buckets)
+                    if let shown, !shown.isEmpty {
+                        drawBars(ctx: ctx, size: size, buckets: shown)
                         drawMinuteMarkers(ctx: ctx, size: size)
                     } else {
                         drawEmptyState(ctx: ctx, size: size)
                     }
                 }
-                if let buckets, !buckets.isEmpty {
+                if let shown, !shown.isEmpty {
                     if showsPlayed {
                         PlayedShade(
                             orientation: orientation,
-                            fraction: { [engine = model.engine, deckIdx] in
-                                Self.enginePlayheadFraction(engine: engine, deckIdx: deckIdx)
-                            },
+                            fraction: playhead,
                             dragFraction: dragPlayheadFraction)
                             .allowsHitTesting(false)
                     }
@@ -260,9 +278,7 @@ struct TrackOverviewView: View {
                     // each pass made the Metal strip drop a frame.
                     PlayheadLayer(
                         orientation: orientation,
-                        fraction: { [engine = model.engine, deckIdx] in
-                            Self.enginePlayheadFraction(engine: engine, deckIdx: deckIdx)
-                        },
+                        fraction: playhead,
                         dragFraction: dragPlayheadFraction)
                         .allowsHitTesting(false)
                     minuteMarkerLabels(in: geo.size)
@@ -705,6 +721,7 @@ struct TrackOverviewView: View {
     /// Track duration on the same peak-chunk grid as the bars and
     /// playhead bracket.
     private func overviewDurationSecs() -> Double? {
+        if let parked { return parked.deck.durationSecs > 0 ? parked.deck.durationSecs : nil }
         // M11d.6 round 5 — lock-free FFI snapshot. The renderer
         // and the chrome consumers all read the same atomic
         // `DeckSharedState` values, so there is no longer a need
@@ -857,7 +874,8 @@ struct TrackOverviewView: View {
         in size: CGSize,
         isFinal: Bool
     ) {
-        guard let fraction = overviewFraction(at: point, in: size),
+        guard parked == nil,
+              let fraction = overviewFraction(at: point, in: size),
               let seekSecs = overviewSeekSecs(for: fraction)
         else {
             if isFinal {
@@ -940,13 +958,17 @@ struct TrackOverviewView: View {
         // `stallTimed` stays as the fence; the watchdog log is where a
         // regression shows.
         stallTimed("overview reloadIfStale") {
-            let flat = model.engine.peaksOverview(
-                deckIdx: deckIdx, bucketCount: UInt32(Self.bucketCount))
-            buckets = stride(from: 0, to: flat.count - 1, by: 2).map {
-                OverviewBucket(peak: flat[$0], rms: flat[$0 + 1])
-            }
+            buckets = Self.map(engine: model.engine, deckIdx: deckIdx)
         }
         lastSeenGeneration = currentGen
+    }
+
+    /// The whole of what is on `deckIdx`, as the overview draws it.
+    static func map(engine: DubEngine, deckIdx: UInt64) -> [OverviewBucket] {
+        let flat = engine.peaksOverview(deckIdx: deckIdx, bucketCount: UInt32(bucketCount))
+        return stride(from: 0, to: flat.count - 1, by: 2).map {
+            OverviewBucket(peak: flat[$0], rms: flat[$0 + 1])
+        }
     }
 }
 

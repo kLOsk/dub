@@ -194,6 +194,19 @@ enum DubColor {
     /// own thing on the pads + overview + waveform band.
     static let loop = Color(hex: 0x4FD18B)
 
+    /// The sticker on the record a Quick Scratch puts on the deck, the line
+    /// at the same place on its strip, and the scratch written down beside
+    /// it. One colour on both decks: it means the start of the sound.
+    /// `WaveformRenderer.scratchMarkerRGBA` and `ScratchRecord.metal` have
+    /// the same one.
+    static let scratchMarker = Color(hex: 0xFFB45C)
+
+    /// The label in the middle of that record, and of the small ones on the
+    /// Quick Scratch pads: the paper of a white label (Daniel, 2026-12-28 —
+    /// flat colours were turned down).
+    static let recordPaper = Color(hex: 0xE1DFD9)
+    static let recordVinyl = Color(hex: 0x050506)
+
     /// Echo-out FX / pad accent (M15, PRD §6.3). A bright violet — hue-
     /// distinct from the loop mint, the cue magenta, and both deck tints
     /// (amber, teal) — so a glowing echo pad reads as its own thing while
@@ -735,8 +748,8 @@ enum DubLayout {
 
     /// Centre gutter for the phase meter (`PhaseMeterCanvas`, round 4 —
     /// Traktor's one-beat meter, standing between the strips). The meter
-    /// is a 10 pt track with 4 pt ticks either side and a 24 pt marker,
-    /// so the gutter is the marker plus 6 pt of air each side — the
+    /// is a 10 pt track with 4 pt ticks either side and the two decks'
+    /// marks, 28 pt together, with 4 pt of air each side — the
     /// meter's own width and no more, at the DJ's ask (2026-09-16); the
     /// width it gave up went to the deck columns. It was 132 for
     /// Stillpoint's three faces and 88 for the meter's first cut. The
@@ -765,10 +778,9 @@ enum DubLayout {
     /// which here is the full column width rather than 26 pt of it.
     static let deckColumnOverviewHeight: CGFloat = 56
 
-    /// A Quick Scratch pad: its key and its sample's name, lower than a hot
-    /// cue. Not lower still: the signal panel shares the column's height
-    /// and needs 414 pt of it for its scope.
-    static let deckColumnScratchPadHeight: CGFloat = 34
+    /// A Quick Scratch pad: a record in its sleeve, as high as the print on
+    /// it takes to be told from the next one.
+    static let deckColumnScratchPadHeight: CGFloat = 44
 
     /// The deck column's last row: the loop, and ECHO OUT at its end.
     static let deckColumnLoopHeight: CGFloat = 40

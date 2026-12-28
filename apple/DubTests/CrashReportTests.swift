@@ -200,7 +200,7 @@ final class CrashReportTests: XCTestCase {
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: host.fittingSize)
         host.layoutSubtreeIfNeeded()
-        assertSnapshot(of: host, as: .image(perceptualPrecision: 0.98), named: "crash-chip-and-report")
+        assertSnapshot(of: host, as: PixelDiff.view(), named: "crash-chip-and-report")
     }
 
     // MARK: - Helpers

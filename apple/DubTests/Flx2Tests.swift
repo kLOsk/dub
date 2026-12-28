@@ -96,8 +96,19 @@ final class Flx2Tests: XCTestCase {
         tap(0x96, 0x01)
         XCTAssertEqual(
             table.pressed,
-            ["echo.a", "echo.b", "keylock.a", "transport.load.a", "transport.load.b",
+            ["echo.a", "echo.b", "deck.instantDouble.a", "keylock.a", "keylock.b",
              "down siren.preset.0", "up siren.preset.0"])
+    }
+
+    /// SHIFT and PLAY put the other deck's tune on the deck pressed. On the
+    /// deck that plays alone it would stop the room, so it does nothing.
+    func testADoubleNeverStopsTheTuneThatPlays() {
+        let stops = WaveformAppModel.doubleWouldStopTheTune
+        XCTAssertFalse(stops(true, true, false), "onto the deck that stands")
+        XCTAssertFalse(stops(true, true, true), "again, onto the running copy")
+        XCTAssertFalse(stops(true, false, false), "getting ready")
+        XCTAssertTrue(stops(true, false, true))
+        XCTAssertFalse(stops(false, false, true), "a turntable turns on")
     }
 
     /// With SHIFT a pad says another note, and clears its cue.
@@ -165,6 +176,59 @@ final class Flx2Tests: XCTestCase {
         XCTAssertEqual(table.pressed, ["tempo.tap.a"])
     }
 
+    /// SHIFT is held on the way to what is wanted, however long that takes.
+    func testShiftIsNeverTheAnswer() {
+        table.mapMode = true
+        desk.mapModeChanged()
+        table.mapArmed = .toStart(.b)
+        say([0x90, 0x3F, 127])
+        now += 3
+        desk.settleUp(at: now)
+        XCTAssertEqual(table.mapArmed, .toStart(.b))
+        say([0x98, 0x07, 127])
+        now += 3
+        desk.settleUp(at: now)
+        say([0x98, 0x07, 0])
+        say([0x90, 0x3F, 0])
+        XCTAssertNil(table.mapArmed)
+        let binding = DubKeymapStore.shared.midi(for: .toStart(.b))
+        XCTAssertEqual(binding?.control.printed, "L SHIFT HOT CUE 8")
+        XCTAssertEqual(binding?.style, .gate, "every button of this one lets go, held or not")
+        table.mapMode = false
+        desk.mapModeChanged()
+        table.pressed = []
+        say([0x90, 0x3F, 127])
+        tap(0x98, 0x07)
+        tap(0x98, 0x06)
+        XCTAssertEqual(table.pressed, ["transport.start.b", "⇧ cue.a.6"])
+    }
+
+    /// Before 2026-12-28 a SHIFT could be mapped, and then was none any more.
+    func testAShiftMappedOnceIsAShiftAgain() throws {
+        let suite = "dub.tests.flx2.\(UUID().uuidString)", saved = DubKeymapStore.shared
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            DubKeymapStore.shared = saved
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let shift = #"{"style":"latch","control":{"kind":"note","channel":0,"device":"DDJ-FLX2","number":63}}"#
+        let pad = #"{"style":"gate","control":{"kind":"note","channel":7,"device":"DDJ-FLX2","number":7}}"#
+        let echo = #"{"kind":"note","channel":0,"device":"DDJ-FLX2","number":88}"#
+        let taken = #"{"kind":"note","channel":7,"device":"DDJ-FLX2","number":7}"#
+        defaults.set(Data(#"{"echo.a":\#(shift),"tempo.tap.a":\#(pad)}"#.utf8), forKey: "dub.midimap.v1")
+        defaults.set(Data("[\(echo),\(taken)]".utf8), forKey: "dub.midimap.off.v1")
+        DubKeymapStore.shared = DubKeymapStore(defaults: defaults)
+        desk.plugged([Flx2.device])
+        say([0x90, 0x3F, 127])
+        tap(0x98, 0x02)
+        say([0x90, 0x3F, 0])
+        tap(0x97, 0x07)
+        tap(0x90, 0x58)
+        XCTAssertEqual(
+            table.pressed, ["⇧ cue.a.2", "tempo.tap.a", "echo.a"],
+            "what the DJ did map stays, and what SHIFT had taken is back where it was")
+    }
+
     func testAMessageKnowsHowOldItIs() {
         XCTAssertEqual(MidiRig.age(of: 0), 0)
         XCTAssertEqual(MidiRig.age(of: 500, now: 400), 0, "never from the future")
@@ -202,6 +266,6 @@ final class Flx2Tests: XCTestCase {
             .background(DubColor.surface0)
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: host.fittingSize)
-        assertSnapshot(of: host, as: .image(precision: 0.99, perceptualPrecision: 0.98), named: "controller-section")
+        assertSnapshot(of: host, as: PixelDiff.view(share: 0.01), named: "controller-section")
     }
 }

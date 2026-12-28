@@ -80,8 +80,9 @@ enum Flx2 {
             // Held a little longer it says something else.
             add("BEAT SYNC", "SYNC", note(ch, 0x58), .echoOut(side))
             add("BEAT SYNC HELD", "SYN…", note(ch, 0x5C), .echoOut(side))
-            add("SHIFT PLAY", "⇧PLY", note(ch, 0x47), .keyLock(side))
-            add("SHIFT HEADPHONES", "⇧HP", note(ch, side == .a ? 0x08 : 0x07), .loadInto(side))
+            // Onto the deck whose PLAY it is, and it plays.
+            add("SHIFT PLAY", "⇧PLY", note(ch, 0x47), .instantDouble(toDeckB: side == .b))
+            add("SHIFT HEADPHONES", "⇧HP", note(ch, side == .a ? 0x08 : 0x07), .keyLock(side))
             for pads in Pads.allCases {
                 for i in 0..<8 {
                     let number = pads.rawValue + UInt8(i)
@@ -101,10 +102,23 @@ enum Flx2 {
 
     static let shifts = [note(0, 0x3F), note(1, 0x3F)]
 
+    /// Whether it says this only with SHIFT held.
+    static func needsShift(_ control: MidiControl) -> Bool { shifted.contains(control) }
+    private static let shifted = Set(names.filter { $0.value.whole.contains(" SHIFT ") }.keys)
+
     static func name(of control: MidiControl) -> KontrolLayout.Name? { names[control] }
     private static let names: [MidiControl: KontrolLayout.Name] = {
         var names = Dictionary(uniqueKeysWithValues: buttons.map { ($0.control, $0.name) })
         for (shift, half) in zip(shifts, ["L", "R"]) { names[shift] = .init("\(half) SHIFT", "SHFT") }
+        // The pads that do nothing with SHIFT until the DJ maps them.
+        for (half, ch) in [("L", UInt8(0)), ("R", 1)] {
+            for pads in Pads.allCases {
+                for i in 0..<8 where names[note(8 + ch * 2, pads.rawValue + UInt8(i))] == nil {
+                    names[note(8 + ch * 2, pads.rawValue + UInt8(i))] =
+                        .init("\(half) SHIFT \(pads.word) \(i + 1)", "⇧\(pads.mark)\(i + 1)")
+                }
+            }
+        }
         return names
     }()
 }

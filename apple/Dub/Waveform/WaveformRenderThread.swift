@@ -49,6 +49,15 @@ import Foundation
 import QuartzCore
 import os
 
+/// What a render thread draws with: the strips' renderer, and those of the
+/// record and the scratch line a Quick Scratch brings (`Dub/Scratch`).
+protocol MetalLayerRenderer: AnyObject, Sendable {
+    /// One frame into the layer's next drawable. On the render thread.
+    func drawIfPossible(
+        into metalLayer: CAMetalLayer, drawableSize: CGSize,
+        targetEngineHostTimeNs: UInt64?, targetPresentSeconds: CFTimeInterval?)
+}
+
 /// One render thread per waveform Metal view. The Coordinator on
 /// `WaveformMetalView` (Phase 5) owns the instance; the
 /// `WaveformRenderer` it draws via is also owned by that
@@ -66,7 +75,7 @@ final class WaveformRenderThread: @unchecked Sendable {
     /// Metal draw calls. Phase 4 makes this `@unchecked Sendable`;
     /// Phase 3 ships the lifecycle scaffolding and treats the
     /// renderer as an opaque "drawable into a layer" surface.
-    private let renderer: WaveformRenderer
+    private let renderer: any MetalLayerRenderer
     /// M11d.6 round 11 — converts the CVDisplayLink callback's
     /// predicted vsync `CVTimeStamp.hostTime` (mach_absolute_time
     /// ticks) into the engine's `host_time_ns` domain so the
@@ -126,7 +135,7 @@ final class WaveformRenderThread: @unchecked Sendable {
 
     init(
         metalLayer: CAMetalLayer,
-        renderer: WaveformRenderer,
+        renderer: any MetalLayerRenderer,
         hostTimeMapping: EngineHostTimeMapping,
         label: String
     ) {

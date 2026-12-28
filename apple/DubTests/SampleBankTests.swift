@@ -143,6 +143,40 @@ final class SampleBankTests: XCTestCase {
         XCTAssertEqual(bank.quickScratchTag(0), 2)
     }
 
+    func testASleevesColourStaysWithItsSampleAndNotWithThePad() {
+        var bank = SampleBank(urls: [URL(fileURLWithPath: "/a.wav"), URL(fileURLWithPath: "/b.wav")])
+        bank.setQuickScratch(0, for: 0)
+        bank.setColor("red", for: 0)
+        bank.setColor("blue", for: 7)
+        XCTAssertNil(bank.color(7), "an empty slot has no sleeve")
+        XCTAssertEqual(SampleBank(persisted: bank.persisted).color(0), "red")
+
+        bank.setQuickScratch(2, for: 0)
+        XCTAssertEqual(bank.color(0), "red")
+        bank.setColor(nil, for: 0)
+        XCTAssertNil(bank.color(0))
+        bank.setColor("red", for: 0)
+        bank.load(URL(fileURLWithPath: "/c.wav"), into: 0)
+        XCTAssertNil(bank.color(0))
+    }
+
+    @MainActor
+    func testTheColourMenuIsTheTracksPalette() throws {
+        var picked: [String?] = []
+        let view = SecondaryClickView()
+        let menu = view.menu([.color("blue") { picked.append($0) }])
+        let colours = try XCTUnwrap(menu.items.first?.submenu)
+        XCTAssertEqual(
+            colours.items.filter { !$0.isSeparatorItem }.map(\.title),
+            DubColor.trackLabelPalette.map { $0.token.capitalized } + ["None"])
+        XCTAssertEqual(colours.items.filter { $0.state == .on }.map(\.title), ["Blue"])
+        for title in ["Red", "None"] {
+            let item = try XCTUnwrap(colours.item(withTitle: title))
+            _ = try XCTUnwrap(item.target).perform(item.action)
+        }
+        XCTAssertEqual(picked, ["red", nil])
+    }
+
     func testANameSurvivesPersistence() {
         var bank = SampleBank(urls: [horn, stab])
         bank.rename(1, to: "STAB")

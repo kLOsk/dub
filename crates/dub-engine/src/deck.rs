@@ -1995,6 +1995,14 @@ impl Deck {
         self.pending_advance = Some(self.pending_advance.unwrap_or(0.0) + delta_track_frames);
     }
 
+    /// Play this block at `rate` and no further than that takes it, whatever
+    /// the groove was heard to do.
+    pub(crate) fn run_by_itself(&mut self, rate: f64) {
+        self.pending_advance = None;
+        self.set_rate(rate);
+        self.set_playing(true);
+    }
+
     /// Engage a loop over `[in_frames, out_frames)` (track frames).
     ///
     /// This is the audio-thread half of the reverse-loop gesture: the
@@ -2386,8 +2394,7 @@ impl Deck {
                     // at the jump that started this fade, and wrapping it
                     // now would cut it into the new loop.
                     if let Some(t) = prev_source.as_ref() {
-                        #[allow(clippy::cast_precision_loss)]
-                        let tlen = t.frames() as f64;
+                        let tlen = t.end_frame();
                         kl_next(
                             &mut self.stretchers.splice,
                             t,
@@ -2407,8 +2414,7 @@ impl Deck {
                 } else if *prev_playing {
                     if let Some(t) = prev_source.as_ref() {
                         let [l, r] = t.read_at(*prev_position, prev_increment);
-                        #[allow(clippy::cast_precision_loss)]
-                        let tlen = t.frames() as f64;
+                        let tlen = t.end_frame();
                         let edge = track_tail_fade_scale(tlen, *prev_position, env);
                         (l * edge, r * edge)
                     } else {
@@ -2422,8 +2428,7 @@ impl Deck {
                 let (new_l, new_r) = if self.playing {
                     if let Some(t) = self.source.as_ref() {
                         let [l, r] = t.read_at(pos, raw_increment);
-                        #[allow(clippy::cast_precision_loss)]
-                        let tlen = t.frames() as f64;
+                        let tlen = t.end_frame();
                         let edge = track_tail_fade_scale(tlen, pos, env);
                         (l * edge, r * edge)
                     } else {
@@ -2462,8 +2467,7 @@ impl Deck {
             // mutably alongside the other deck fields.
             if let Some(track_arc) = self.source.clone() {
                 let track: &Track = &track_arc;
-                #[allow(clippy::cast_precision_loss)]
-                let track_len = track.frames() as f64;
+                let track_len = track.end_frame();
 
                 // --- M14 key-lock state machine (per block). ---
                 let declick_active = frames_consumed_in_fade > 0;
@@ -2585,7 +2589,8 @@ impl Deck {
                 // End-of-track flag tracks the steady-state position only;
                 // during a fade the snapshot is meaningful but not load-bearing.
                 // A looping deck never reaches the end, so this stays false.
-                let off_end = pos < 0.0 || pos >= track_len;
+                // Neither does a record that comes round again.
+                let off_end = !track.repeats() && (pos < 0.0 || pos >= track_len);
                 if off_end != self.shared.load_at_end() {
                     self.shared.store_at_end(off_end);
                 }

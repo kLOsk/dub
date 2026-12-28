@@ -164,7 +164,14 @@ impl Library {
             .map_err(|e| LibraryError::sqlite("library_setting_store", e))
     }
 
+    /// The app sends its switches at every launch, on the main thread. The
+    /// importers pick by the same settings, so what is stored already is
+    /// already picked: going through every track again held a launch up for
+    /// over a second (2026-12-28).
     fn store_and_repick(&self, key: &str, value: &str) -> Result<()> {
+        if self.setting(key)?.as_deref() == Some(value) {
+            return Ok(());
+        }
         let tx = self
             .connection()
             .unchecked_transaction()
@@ -378,6 +385,26 @@ mod tests {
         lib.upsert_imported_beatgrid_locked("new", "serato", 0.1, 90.0, false)
             .unwrap();
         assert_eq!(active_grid(&lib, "new"), "traktor");
+    }
+
+    #[test]
+    fn a_setting_sent_again_touches_nothing() {
+        let lib = Library::open_in_memory().unwrap();
+        let changes = || -> i64 {
+            lib.connection()
+                .query_row("SELECT total_changes()", [], |r| r.get(0))
+                .unwrap()
+        };
+        lib.set_disabled_sources(&["serato".to_string()]).unwrap();
+        lib.set_import_order(&order(["traktor", "serato", "rekordbox"]))
+            .unwrap();
+        let before = changes();
+        lib.set_disabled_sources(&["serato".to_string()]).unwrap();
+        lib.set_import_order(&order(["traktor", "serato", "rekordbox"]))
+            .unwrap();
+        assert_eq!(changes(), before);
+        lib.set_disabled_sources(&[]).unwrap();
+        assert!(changes() > before);
     }
 
     #[test]

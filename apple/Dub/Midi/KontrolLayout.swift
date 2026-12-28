@@ -81,7 +81,7 @@ struct KontrolLayout {
         return nil
     }
 
-    /// Both have a SHIFT, which is the keyboard's ⇧ until it is mapped.
+    /// Both have a SHIFT.
     static let shifts: [MidiControl] = [x1, f1].compactMap { $0.find("SHIFT")?.0 }
 
     /// What is printed beside a control, for one of these.

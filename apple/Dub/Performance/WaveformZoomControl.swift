@@ -15,7 +15,7 @@
 //
 //  The phase meter has no time axis to zoom. It is one beat long by
 //  definition, whatever the strips show, so a "zoom" would either do
-//  nothing or change what the marker's position means — a scale change
+//  nothing or change what a mark's position means — a scale change
 //  on an instrument whose whole job is to be read the same way every
 //  time. The control sits above it because that is where both strips
 //  can see it, not because it applies to it.

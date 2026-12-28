@@ -121,7 +121,7 @@ extension DubAction {
 
     /// What an armed control asks for.
     func mapAsk(hasMidi: Bool) -> (cap: String, help: String) {
-        let ways = "Escape cancels, ⌫ unbinds"
+        let ways = "⌫ takes away what it has, Escape stops"
         if isKnob { return ("TURN A KNOB", "Turn the MIDI knob for this one — \(ways)") }
         if hasMidi { return ("KEY OR MIDI", "Press the key or the MIDI button for this control — \(ways)") }
         return ("PRESS A KEY", "Press the key for this control — \(ways)")

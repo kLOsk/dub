@@ -221,7 +221,7 @@ final class PerformanceLayoutTests: XCTestCase {
                 width: columnWidthAt1440).height
         }
         let loaded = height { _ in }
-        XCTAssertEqual(loaded, 414, accuracy: 0.5)
+        XCTAssertEqual(loaded, 424, accuracy: 0.5)
         XCTAssertEqual(height { $0.isThru = true; $0.hasTrack = false }, loaded, accuracy: 0.5)
         XCTAssertEqual(height { $0.echoEnabled = false }, loaded, accuracy: 0.5)
         XCTAssertEqual(
@@ -265,7 +265,7 @@ final class PerformanceLayoutTests: XCTestCase {
 
     /// The header stands clear of the play line, a quarter down the strip.
     func test_tempoHeader_coversOnlyWhatHasPlayed() {
-        XCTAssertLessThan(DubLayout.deckTempoHeight, 414 * 0.25 - 40)
+        XCTAssertLessThan(DubLayout.deckTempoHeight, 424 * 0.25 - 40)
     }
 
     // MARK: - Names on pads

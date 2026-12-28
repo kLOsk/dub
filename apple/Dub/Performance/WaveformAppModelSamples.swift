@@ -4,7 +4,8 @@
 //
 //  The sounds Dub comes with (`Resources/Samples`; how they are made is in
 //  `tools/samples/README.md`): a crate of them in the library, and eight on
-//  the pads of a DJ who has none yet.
+//  the pads of a DJ who has none yet. And the tune it comes with
+//  (`Resources/Tunes`), in the collection.
 //
 
 import DubCore
@@ -18,6 +19,7 @@ extension WaveformAppModel {
         guard let bundled = Bundle.main.url(forResource: "Samples", withExtension: nil) else {
             return
         }
+        let tunes = Bundle.main.url(forResource: "Tunes", withExtension: nil)
         let library = self.library
         Task.detached(priority: .utility) {
             do {
@@ -28,6 +30,10 @@ extension WaveformAppModel {
                 // with 2,183 tracks of Apple Music, 2026-12-27).
                 let crates = try library.listCrates()
                 await self.samplesAreIn(folder, crates: crates)
+                if let tunes, try library.giveTunes(bundled: tunes.path) {
+                    let count = try library.trackCount()
+                    await MainActor.run { self.libraryModel.libraryTrackCount = count }
+                }
             } catch {
                 // The set goes on without a train horn: a line in the log,
                 // and the next launch tries again.

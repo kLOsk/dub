@@ -91,7 +91,13 @@ extension WaveformAppModel: MidiHands {
 
     func isLit(_ action: DubAction) -> Bool? {
         switch action {
-        case .loopToggle(let side): return state(for: side).loopActive
+        case .loopToggle(let side):
+            let deck = state(for: side)
+            // On a scratch record the loop's key is EVERY TURN.
+            if let scratch = deck.quickScratch, let record = scratch.record {
+                return sampleBank.pressing(scratch.slot)?.everyTurn ?? record.everyTurn
+            }
+            return deck.loopActive
         case .loopSize(let side, let index):
             let deck = state(for: side)
             guard deck.loopActive, let beats = deck.activeLoopBeats, LoopEngine.sizes.indices.contains(index)
@@ -145,6 +151,8 @@ extension WaveformAppModel {
     /// As its pad on the screen is.
     func tint(of action: DubAction) -> MidiTint {
         switch action {
+        case .loopToggle(let side) where state(for: side).quickScratch?.record != nil:
+            return .of(DubColor.deckTint(side))
         case .loopToggle, .loopSize, .loopScale: return .of(DubColor.loop)
         case .hotCue(let index): return tint(of: .deckCue(focusedDeckForGridNudge, index))
         case .deckCue(let side, let index):

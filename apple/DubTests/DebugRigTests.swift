@@ -89,7 +89,7 @@ final class DebugRigTests: XCTestCase {
                 .background(DubColor.surface0)
             let host = NSHostingView(rootView: view)
             host.frame = CGRect(origin: .zero, size: host.fittingSize)
-            assertSnapshot(of: host, as: .image(precision: 0.99, perceptualPrecision: 0.98), named: name)
+            assertSnapshot(of: host, as: PixelDiff.view(share: 0.01), named: name)
         }
     }
 }

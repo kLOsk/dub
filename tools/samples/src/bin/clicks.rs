@@ -4,13 +4,30 @@
 //!
 //! A click put into the Ahh by hand reads 10.8; the cycles of a clean voice
 //! reach 4.5, and every sound that ships is under 3.3 (2026-12-27).
+//!
+//! With `--every <seconds>` it is a tune with drums on that grid: a jump on
+//! the grid is a hit, or its echo on the right side, and one between is a fault.
 use samples::{Failed, SR};
 
 const LIMIT: f64 = 6.0;
+/// How long a hit's own attack may take.
+const HIT: f64 = 0.004;
+/// How much later Speaker Box's echo reaches the right side.
+const RIGHT: f64 = 0.013;
 
 fn main() -> Result<(), Failed> {
     let mut bad = vec![];
-    for path in std::env::args().skip(1) {
+    let mut every: Option<f64> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(path) = args.next() {
+        if path == "--every" {
+            every = Some(args.next().ok_or("--every <seconds>")?.parse()?);
+            continue;
+        }
+        let on_a_hit = |at: f64| {
+            let near = |at: f64, e: f64| (at / e - (at / e).round()).abs() * e < HIT;
+            every.is_some_and(|e| near(at, e) || near(at - RIGHT, e))
+        };
         let mut r = hound::WavReader::open(&path)?;
         let ch = r.spec().channels as usize;
         let full = (1_i64 << (r.spec().bits_per_sample - 1)) as f64;
@@ -69,7 +86,10 @@ fn main() -> Result<(), Failed> {
                 near.sort_by(f64::total_cmp);
                 // Against the biggest errors nearby: a voice's own pulses are regular.
                 let top = near[near.len() * 995 / 1000].max(2e-4);
-                worst.push((e[i].abs() / top, i as f64 / f64::from(SR)));
+                let at = i as f64 / f64::from(SR);
+                if !on_a_hit(at) {
+                    worst.push((e[i].abs() / top, at));
+                }
             }
         }
         worst.sort_by(|p, q| q.0.total_cmp(&p.0));

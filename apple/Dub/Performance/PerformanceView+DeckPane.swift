@@ -195,7 +195,9 @@ extension PerformanceView {
     @ViewBuilder
     func overviewBand(side: DeckSide, deckIdx: UInt64) -> some View {
         // A THRU deck's map is the record so far, not a file's whole.
-        if (side == .a ? model.deckA : model.deckB).isThru {
+        if (side == .a ? model.deckA : model.deckB).quickScratch?.record != nil {
+            scratchedTuneMap(side: side)
+        } else if (side == .a ? model.deckA : model.deckB).isThru {
             ThruSideOverview(
                 engine: model.engine, deckIdx: deckIdx,
                 tint: DubColor.deckTint(side),
@@ -221,13 +223,42 @@ extension PerformanceView {
         }
     }
 
+    /// The map over a scratch record is the tune's: on the deck it went on
+    /// to, or as it lies parked underneath.
+    @ViewBuilder
+    private func scratchedTuneMap(side: DeckSide) -> some View {
+        let height = ScratchDeckLayout.mapHeight(line: model.scratchLineEnabled)
+        let state = deckColumnState(side: side)
+        if let other = state.header.scratch?.playingOn {
+            TrackOverviewView(
+                model: model, side: other, deckIdx: other.ffiDeckIdx, orientation: .horizontal,
+                height: height)
+                .allowsHitTesting(false)
+        } else {
+            let parked = model.quickScratchParkedDeck(side) ?? DeckState()
+            TrackOverviewView(
+                model: model, side: side, deckIdx: side.ffiDeckIdx, orientation: .horizontal,
+                height: height,
+                parked: TrackOverviewView.Parked(
+                    deck: parked, map: model.scratchTunes[side]?.map ?? [],
+                    fraction: { [engine = model.engine, long = parked.durationSecs] in
+                        let at = engine.deckTelemetry(deckIdx: side.ffiDeckIdx).quickScratchParkedSecs
+                        return long > 0 ? min(max(at / long, 0), 1) : nil
+                    }))
+                .allowsHitTesting(false)
+        }
+    }
+
     @ViewBuilder
     func deckColumn(side: DeckSide, deckIdx: UInt64, width: CGFloat?) -> some View {
         DeckColumn(
             state: deckColumnState(side: side),
             callbacks: deckColumnCallbacks(side: side),
             liveEngine: model.engine,
-            liveDeckIdx: deckIdx
+            liveDeckIdx: deckIdx,
+            scratchParts: ScratchParts(
+                engine: model.engine, deckIdx: deckIdx, side: side,
+                parked: model.scratchTunes[side]?.grid)
         ) {
             if Self.overviewEnabled {
                 overviewBand(side: side, deckIdx: deckIdx)
@@ -249,6 +280,7 @@ extension PerformanceView {
         let deck = side == .a ? model.deckA : model.deckB
         var state = DeckTempoState(headerState(side: side), side: side, hasTrack: deck.hasTrack)
         state.fromFader = model.isOnController
+        state.onScratchRecord = deck.quickScratch?.record != nil
         return DeckTempoHeader(
             state: state,
             live: DeckTempoLive(engine: model.engine, deckIdx: deckIdx),

@@ -344,7 +344,7 @@ final class UpdateTests: XCTestCase {
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(origin: .zero, size: host.fittingSize)
         host.layoutSubtreeIfNeeded()
-        assertSnapshot(of: host, as: .image(perceptualPrecision: 0.98), named: "update-chip-and-page")
+        assertSnapshot(of: host, as: PixelDiff.view(), named: "update-chip-and-page")
     }
 
     // MARK: - Helpers

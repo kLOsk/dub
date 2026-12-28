@@ -44,7 +44,7 @@ final class PrepPadSnapshotTests: XCTestCase {
         host.frame = CGRect(x: 0, y: 0, width: width, height: height)
         host.layoutSubtreeIfNeeded()
         assertSnapshot(
-            of: host, as: .image(perceptualPrecision: 0.98), named: name,
+            of: host, as: PixelDiff.view(), named: name,
             file: file, testName: testName, line: line)
     }
 
@@ -184,7 +184,7 @@ final class PrepPadSnapshotTests: XCTestCase {
         host.frame = CGRect(x: 0, y: 0, width: width, height: height)
         host.layoutSubtreeIfNeeded()
         assertSnapshot(
-            of: host, as: .image(perceptualPrecision: 0.98), named: name, testName: testName)
+            of: host, as: PixelDiff.view(), named: name, testName: testName)
     }
 
     // MARK: - Formatting

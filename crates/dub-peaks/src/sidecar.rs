@@ -69,6 +69,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::offline::OfflinePeaks;
 use crate::{BandPeakChunk, FilteredPeakChunk, OnsetChunk, PeakChunk, NUM_BANDS};
@@ -97,9 +98,9 @@ pub enum SidecarWriteError {
 
 /// Serialise `peaks` to a `.wf` cache file at `path`.
 ///
-/// The write is buffered and synced via [`File::sync_all`] before
-/// the function returns, so a process crash after this call cannot
-/// leave a truncated file (the standard Unix `fsync` guarantee).
+/// The write is buffered, synced via [`File::sync_all`] and then moved
+/// into place, so neither a crash nor a deck that reads it meanwhile
+/// ever finds half a file.
 /// Caller is responsible for choosing `path` (typically
 /// `default_waveforms_cache_dir().join(format!("{fingerprint}.wf"))`
 /// from `dub_library::paths`) and for ensuring the parent directory
@@ -110,6 +111,17 @@ pub enum SidecarWriteError {
 /// * [`SidecarWriteError::Io`] when the file cannot be created,
 ///   written, or synced.
 pub fn write_sidecar(path: &Path, peaks: &OfflinePeaks) -> Result<(), SidecarWriteError> {
+    static WRITTEN: AtomicU32 = AtomicU32::new(0);
+    let nth = WRITTEN.fetch_add(1, Ordering::Relaxed);
+    let part = path.with_extension(format!("{}-{nth}.part", std::process::id()));
+    let written = write_to(&part, peaks).and_then(|()| Ok(std::fs::rename(&part, path)?));
+    if written.is_err() {
+        std::fs::remove_file(&part).ok();
+    }
+    written
+}
+
+fn write_to(path: &Path, peaks: &OfflinePeaks) -> Result<(), SidecarWriteError> {
     let file = File::create(path)?;
     let mut w = BufWriter::new(file);
     w.write_all(SIDECAR_MAGIC)?;

@@ -30,6 +30,9 @@ const RIPS_SUBDIR: &str = "Rips";
 /// Subdirectory beside the database for the sounds Dub comes with.
 const SAMPLES_SUBDIR: &str = "Samples";
 
+/// The folder for the music that comes with Dub, beside the library database.
+const TUNES_SUBDIR: &str = "Tunes";
+
 /// Subdirectory for the samples the DJ cuts: `~/Music/Dub/My Samples/`
 /// by default.
 const OWN_SAMPLES_SUBDIR: &str = "My Samples";
@@ -140,6 +143,15 @@ pub fn default_samples_dir() -> Result<PathBuf> {
     Ok(default_library_db_path()?.with_file_name(SAMPLES_SUBDIR))
 }
 
+/// Where the music Dub comes with is kept: `Tunes/`, as
+/// [`default_samples_dir`].
+///
+/// # Errors
+/// As [`default_library_db_path`].
+pub fn default_tunes_dir() -> Result<PathBuf> {
+    Ok(default_library_db_path()?.with_file_name(TUNES_SUBDIR))
+}
+
 /// The default on-disk directory holding waveform sidecars. The
 /// renderer + M10.5j cache use this path; the library subsystem
 /// stores filenames relative to it in `analysis_cache.waveform_sidecar_path`.
@@ -162,6 +174,19 @@ pub fn default_waveforms_cache_dir() -> Result<PathBuf> {
     let dir = base.join(APP_SUPPORT_SUBDIR).join(WAVEFORMS_CACHE_SUBDIR);
     ensure_dir(&dir)?;
     Ok(dir)
+}
+
+/// Where a library that is not the DJ's own keeps its waveforms: beside its
+/// database. `None` for the one at the default path.
+///
+/// Waveforms are named by the database's own row ids, so two libraries in one
+/// folder write over each other's. `cargo test` did that to the first five
+/// songs of Daniel's (2026-12-28).
+pub(crate) fn waveforms_beside(db: &std::path::Path) -> Option<PathBuf> {
+    if default_library_db_path().is_ok_and(|own| own == db) {
+        return None;
+    }
+    Some(waveforms_in(db.parent()?))
 }
 
 /// Absolute path to the waveform sidecar file for a fingerprint id
@@ -228,5 +253,17 @@ mod data_dir_tests {
             Path::new("/tmp/dub-scratch/library.sqlite")
         );
         assert_eq!(waveforms_in(dir), Path::new("/tmp/dub-scratch/waveforms"));
+    }
+
+    /// A test's library named its waveforms like the DJ's own, in the same
+    /// folder.
+    #[test]
+    fn another_library_keeps_its_waveforms_to_itself() {
+        let own = default_library_db_path().unwrap();
+        assert_eq!(waveforms_beside(&own), None);
+        assert_eq!(
+            waveforms_beside(Path::new("/somewhere/else/lib.sqlite")),
+            Some(PathBuf::from("/somewhere/else/waveforms"))
+        );
     }
 }

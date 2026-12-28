@@ -24,6 +24,28 @@ struct MidiControl: Codable, Hashable {
     var channel: UInt8
     /// The note or control number; 0 for the bend, which has none.
     var number: UInt8
+    /// `nil` but for a button that says the same with SHIFT held as without:
+    /// an X1's or an F1's. Other controllers send another number then.
+    var layer: Layer?
+
+    enum Layer: String, Codable { case shift }
+
+    /// The thing on the controller itself, SHIFT or not.
+    var plain: MidiControl { on(nil) }
+
+    func on(_ layer: Layer?) -> MidiControl {
+        var control = self
+        control.layer = layer
+        return control
+    }
+
+    /// Every SHIFT Dub knows. Held, it makes another control of the next
+    /// one; by itself it is none and cannot be mapped (Daniel, 2026-12-28).
+    static let shifts = Set(KontrolLayout.shifts + Flx2.shifts)
+    var isShift: Bool { Self.shifts.contains(self) }
+
+    /// Whether it takes SHIFT to say this.
+    var needsShift: Bool { layer == .shift || Flx2.needsShift(self) }
 
     /// What a cap prints: the name beside the control where Dub knows it.
     var legend: String {
@@ -37,11 +59,14 @@ struct MidiControl: Codable, Hashable {
 
     /// The name on the controller itself, for one Dub knows.
     var printed: String? { name?.whole }
-    private var name: KontrolLayout.Name? { KontrolLayout.name(of: self) ?? Flx2.name(of: self) }
+    private var name: KontrolLayout.Name? {
+        guard let name = KontrolLayout.name(of: plain) ?? Flx2.name(of: plain) else { return nil }
+        return layer == .shift ? .init("SHIFT \(name.whole)", "⇧\(name.mark.prefix(3))") : name
+    }
 
     /// Dub reads it without MIDI: its lights can glow a little, and have no
     /// mind of their own.
-    var isKontrol: Bool { KontrolLayout.name(of: self) != nil }
+    var isKontrol: Bool { KontrolLayout.name(of: plain) != nil }
 
     /// The whole of it, for a tooltip or a list.
     var detail: String {
@@ -87,7 +112,11 @@ extension MidiEvent {
         while i < words.count {
             let word = words[i]
             let type = Int(word >> 28)
-            if type == 2, let event = voice(word, from: device) { events.append(event) }
+            if type == 2, var event = voice(word, from: device) {
+                // Nothing on it stays in, however long it is held.
+                if device == Flx2.device, event.control.kind == .note { event.style = .gate }
+                events.append(event)
+            }
             i += wordsPerMessage[type]
         }
         return events

@@ -46,16 +46,16 @@ const SPEECH_RATE: &str = "185";
 
 /// One checkbox of the checklist.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Item {
+pub(crate) struct Item {
     /// `section.n`, counting every item of the section whatever its
     /// tag, so an id means the same line to the DJ and to the agent.
-    id: String,
+    pub(crate) id: String,
     section: u32,
     section_title: String,
     /// `hands`, `robot`, `loop` or `suite`; empty when the item carries none.
-    tag: String,
+    pub(crate) tag: String,
     /// The item's text with its markdown, joined onto one line.
-    text: String,
+    pub(crate) text: String,
 }
 
 fn section_heading(line: &str) -> Option<(u32, String)> {
@@ -76,7 +76,7 @@ fn split_tag(text: &str) -> (String, &str) {
     (tag.to_string(), rest.trim_start())
 }
 
-fn parse_checklist(markdown: &str) -> Vec<Item> {
+pub(crate) fn parse_checklist(markdown: &str) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     let mut section: Option<(u32, String)> = None;
     let mut in_section = 0_u32;
@@ -166,14 +166,14 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Verdict {
+pub(crate) enum Verdict {
     Pass,
     Fail,
     Skip,
 }
 
 impl Verdict {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Pass => "PASS",
             Self::Fail => "FAIL",
@@ -200,19 +200,19 @@ impl Verdict {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Answer {
-    verdict: Verdict,
+pub(crate) struct Answer {
+    pub(crate) verdict: Verdict,
     /// What happened, in the DJ's words. Asked for on a FAIL.
-    note: String,
+    pub(crate) note: String,
     /// Stall dumps that appeared while the item was up.
-    stalls: Vec<String>,
+    pub(crate) stalls: Vec<String>,
     /// The item's take, when the run records one.
-    take: Option<String>,
+    pub(crate) take: Option<String>,
 }
 
 /// What a run file says about itself, above its answers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-struct RunHeader {
+pub(crate) struct RunHeader {
     started: String,
     commit: String,
     machine: String,
@@ -244,7 +244,11 @@ fn answer_line(item: &Item, answer: &Answer) -> String {
     line
 }
 
-fn render_run(header: &RunHeader, items: &[Item], answers: &BTreeMap<String, Answer>) -> String {
+pub(crate) fn render_run(
+    header: &RunHeader,
+    items: &[Item],
+    answers: &BTreeMap<String, Answer>,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# Rig run {}", header.started);
     let _ = writeln!(out);
@@ -418,7 +422,7 @@ fn parse_args(args: &[String]) -> Result<Args> {
     Ok(out)
 }
 
-fn command_line(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn command_line(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     (output.status.success() && !text.is_empty()).then_some(text)
@@ -435,7 +439,7 @@ fn plugged_interfaces() -> Vec<dub_audio::AudioDevice> {
 /// The interface a run records and its input count: the one named, else
 /// the first DJ interface plugged in. Every input, so a take holds both
 /// decks and the aux pair whichever the item uses.
-fn recording_device(named: Option<&str>) -> Option<(String, u32)> {
+pub(crate) fn recording_device(named: Option<&str>) -> Option<(String, u32)> {
     let device = match named {
         Some(name) => {
             let needle = name.to_lowercase();
@@ -458,7 +462,7 @@ fn interface_names() -> String {
     }
 }
 
-fn new_header(tag: &str) -> RunHeader {
+pub(crate) fn new_header(tag: &str) -> RunHeader {
     let unknown = || "unknown".to_string();
     RunHeader {
         started: command_line("date", &["+%Y-%m-%d %H:%M"]).unwrap_or_else(unknown),
@@ -474,7 +478,7 @@ fn new_header(tag: &str) -> RunHeader {
     }
 }
 
-fn run_file_name(header: &RunHeader) -> String {
+pub(crate) fn run_file_name(header: &RunHeader) -> String {
     let stamp: String = header
         .started
         .chars()
@@ -587,7 +591,7 @@ impl Drop for Take {
     }
 }
 
-fn stall_dir() -> Option<PathBuf> {
+pub(crate) fn stall_dir() -> Option<PathBuf> {
     Some(dirs_home()?.join("Library/Logs/Dub"))
 }
 
@@ -595,7 +599,7 @@ fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-fn stall_dumps(dir: Option<&Path>) -> BTreeSet<String> {
+pub(crate) fn stall_dumps(dir: Option<&Path>) -> BTreeSet<String> {
     let Some(dir) = dir else {
         return BTreeSet::new();
     };
@@ -611,13 +615,27 @@ fn stall_dumps(dir: Option<&Path>) -> BTreeSet<String> {
 
 /// The voice. One utterance at a time: a new one cuts the last off, so
 /// a key pressed mid-sentence is answered at once.
-struct Voice {
+pub(crate) struct Voice {
     mute: bool,
     speaking: Option<Child>,
 }
 
 impl Voice {
-    fn say(&mut self, text: &str) {
+    pub(crate) fn new(mute: bool) -> Self {
+        Self {
+            mute,
+            speaking: None,
+        }
+    }
+
+    /// Whether the last line is still being said.
+    pub(crate) fn speaking(&mut self) -> bool {
+        self.speaking
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
+
+    pub(crate) fn say(&mut self, text: &str) {
         self.hush();
         if self.mute {
             return;
@@ -638,7 +656,7 @@ impl Voice {
         }
     }
 
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         if let Some(mut child) = self.speaking.take() {
             let _ = child.wait();
         }
@@ -822,10 +840,7 @@ pub fn run(args: &[String]) -> Result<()> {
             .with_context(|| format!("writing {}", path.display()))
     };
 
-    let mut voice = Voice {
-        mute: args.mute,
-        speaking: None,
-    };
+    let mut voice = Voice::new(args.mute);
     let stalls_in = stall_dir();
     let mut seen_stalls = stall_dumps(stalls_in.as_deref());
 

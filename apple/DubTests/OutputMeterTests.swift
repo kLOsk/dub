@@ -80,6 +80,6 @@ final class OutputMeterTests: XCTestCase {
             v.refresh()
             host.addSubview(v)
         }
-        assertSnapshot(of: host, as: .image(perceptualPrecision: 0.98), named: "output-meter-states")
+        assertSnapshot(of: host, as: PixelDiff.view(), named: "output-meter-states")
     }
 }

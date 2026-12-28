@@ -40,6 +40,8 @@ mod loopback;
 mod recognize;
 mod rig_check;
 mod rig_coach;
+mod rig_listen;
+mod rig_walk;
 mod rip;
 mod rip_resplit;
 mod rip_tune;
@@ -72,6 +74,7 @@ fn main() -> ExitCode {
         "loopback" => loopback::run(&args[2..]),
         "stall-check" => stall_check::run(&args[2..]),
         "rig-coach" => rig_coach::run(&args[2..]),
+        "rig-walk" => rig_walk::run(&args[2..]),
         "loop-check" => rig_check::run_loop_check(&args[2..]),
         "echo-check" => rig_check::run_echo_check(&args[2..]),
         "thru-check" => rig_check::run_thru_check(&args[2..]),
@@ -194,6 +197,10 @@ fn print_help() {
     eprintln!("                    answer p / f / s at the decks. Writes the run to");
     eprintln!("                    docs/rig-runs/ as it goes, names any stall dump that");
     eprintln!("                    lands during an item, and picks an unfinished run up.");
+    eprintln!("  rig-walk          [--device NAME] [--from STEP] [--list] [--mute] [--take FILE]");
+    eprintln!("                    the checklist's timecode items with no key: it listens to");
+    eprintln!("                    both records beside Dub, moves on once a step is heard,");
+    eprintln!("                    and takes hold / pull back for yes / no.");
     eprintln!("  rip               [--device NAME] [--input-channels N,M] [--duration SECS]");
     eprintln!("                    [--out DIR] [--splits SEC,SEC,...] [--titles T,T,...]");
     eprintln!("                    [--artist A] [--album B] [--genre G] [--year Y]");

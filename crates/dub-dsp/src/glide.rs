@@ -46,7 +46,7 @@ impl Glide {
         self.value = self.target;
     }
 
-    #[cfg(test)]
+    /// Where it is going.
     pub(crate) fn target(self) -> f32 {
         self.target
     }

@@ -219,6 +219,13 @@ pub struct EchoOut {
     /// outgoing deck's beat line if one fell inside the capture. Moves on
     /// each lap to where the sample is written back.
     marker: Option<f64>,
+    /// Frames since the captured beat line was last heard.
+    since_line: f64,
+    /// Following a tempo and no grid: how far through its beat that tempo
+    /// is, `0..1`, counted from the repeat it was taken up on.
+    tempo_beat: Option<f64>,
+    /// How far `tempo_beat` moves a frame.
+    beat_step: f64,
     /// Per-lap decay, clamped to `[0, MAX_FEEDBACK]`.
     feedback: f32,
     /// One-pole low-pass coefficient `a = 1 − e^(−2π·fc/sr)` for the
@@ -268,6 +275,9 @@ impl EchoOut {
             glide_ease: 1.0 - (-1.0 / (GLIDE_SETTLE_SECS * f64::from(sample_rate)).max(1.0)).exp(),
             glide_gain: 0.25 / (GLIDE_SETTLE_SECS * f64::from(sample_rate)).max(1.0),
             marker: None,
+            since_line: 0.0,
+            tempo_beat: None,
+            beat_step: 0.0,
             feedback: DEFAULT_FEEDBACK,
             lp_coeff: one_pole_coeff(DEFAULT_LPF_HZ, sample_rate),
             lp_l: 0.0,
@@ -313,6 +323,8 @@ impl EchoOut {
         self.glide = 0.0;
         self.glide_aim = 0.0;
         self.delay_aim = None;
+        self.since_line = 0.0;
+        self.tempo_beat = None;
         // The press is the beat line until the deck says otherwise.
         #[allow(clippy::cast_precision_loss)]
         {
@@ -334,8 +346,10 @@ impl EchoOut {
 
     /// Follow a master for the next block: `period` is its beat in output
     /// frames, `to_next_beat` how many output frames until its next beat
-    /// line (`None` without a grid, which follows the tempo only). `None`
-    /// for `master` holds the delay where it is. Call once a block, before
+    /// line. `None` there follows the tempo only: the beats are counted on
+    /// from the last repeat, which is where a DJ drops the next tune, so
+    /// the time the glide takes does not leave the echo late. `None` for
+    /// `master` holds the delay where it is. Call once a block, before
     /// [`EchoOut::process_block`]; ignored until the beat is captured.
     pub fn follow(&mut self, master: Option<(f64, Option<f64>)>) {
         if self.state != EchoState::Engaged {
@@ -343,6 +357,7 @@ impl EchoOut {
         }
         let Some((period, to_next_beat)) = master else {
             self.delay_aim = None;
+            self.tempo_beat = None;
             return;
         };
         #[allow(clippy::cast_precision_loss)]
@@ -352,6 +367,12 @@ impl EchoOut {
             return;
         }
         let period = period.min(longest);
+        let to_next_beat = to_next_beat.or_else(|| {
+            let through = self.tempo_beat.unwrap_or(self.since_line / period);
+            self.tempo_beat = Some(through.fract());
+            Some((1.0 - through.fract()) * period)
+        });
+        self.beat_step = 1.0 / period;
         let mut aim = period;
         if let (Some(to_beat), Some(marker)) = (to_next_beat, self.marker) {
             if to_beat.is_finite() {
@@ -489,7 +510,12 @@ impl EchoOut {
                         #[allow(clippy::cast_precision_loss)]
                         let here = self.write as f64;
                         self.marker = Some((here - since).rem_euclid(cap));
+                        self.since_line = since;
                     }
+                }
+                self.since_line += 1.0;
+                if let Some(beat) = &mut self.tempo_beat {
+                    *beat += self.beat_step;
                 }
             }
             let (echo_l, echo_r) = self.read_interpolated();
@@ -793,6 +819,43 @@ mod tests {
                 (lap - 22_000.0).abs() < 3.0,
                 "a lap of {lap}, not 22 000: {laps:?}"
             );
+        }
+    }
+
+    /// The next tune is dropped on a repeat and is known a quarter of a
+    /// second later: from then on the repeats come where that tune's beats
+    /// do, counted from the one it was dropped on, however far apart the two
+    /// tempos are. After a glide alone they stay as late as it made them.
+    #[test]
+    fn a_tune_dropped_on_a_repeat_keeps_the_repeats_on_its_beat() {
+        let beat = |bpm: f64| 60.0 * f64::from(SR) / bpm;
+        for (from, to) in [
+            (90.0, 95.0),
+            (95.0, 90.0),
+            (140.0, 150.0),
+            (90.0, 110.0),
+            (128.0, 100.0),
+        ] {
+            let (old, new) = (beat(from), beat(to));
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let delay = old as usize;
+            // The click is thrown at 0 and comes back at one and two beats.
+            let drop = 2.0 * delay as f64;
+            let known = drop + 0.25 * f64::from(SR);
+            let arrivals = click_repeats(delay, 1_500, |frame| {
+                (frame as f64 >= known).then_some((new, None))
+            });
+            let off = |at: f64| wrap_half(at - drop, new) / f64::from(SR) * 1e3;
+            let misses: Vec<f64> = arrivals.iter().skip(2).map(|&at| off(at)).collect();
+            println!("{from} to {to}: ms off the beat {misses:.1?}");
+            assert!(misses.len() > 8);
+            for miss in &misses[4..] {
+                assert!(miss.abs() < 1.0, "{from} to {to}: {misses:?}");
+            }
+            // A normal change is over before the first repeat.
+            if (from - to).abs() < 6.0 {
+                assert!(misses[0].abs() < 3.0, "{from} to {to}: {misses:?}");
+            }
         }
     }
 

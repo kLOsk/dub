@@ -470,6 +470,18 @@
   a THRU deck reads (no genre), three-two readings fell 54 → 21 of 1,747
   and 70 → 34 on songs' first 20 s. Features that include the third
   harmonic made it worse: it is exactly what makes the rival score.
+- **What a load can show now must not wait for what it finds out later.** The
+  library's grid takes microseconds to lay and came one to two seconds after the
+  waveform: `followed_grid(&grid, &track, full_samples.get(), …)` waited for the
+  whole decode to fill an argument, wanted or not, and the grid was installed
+  only after the answer. Install what is known, then refine it, and only over
+  what you put there yourself (`LoadDesk::lay`): the DJ may have been faster.
+- **A streaming track's length is a guess until it is decoded.** An MP3 without a
+  Xing header has none, and symphonia works it out from the first frames: 206 of
+  913 songs were off, by a frame or by twenty seconds. Do not turn away a cached
+  result, or end a grid, by `Track::frames()` before `is_fully_decoded()`. Nor is a
+  Xing header proof: 57 songs had one from before the file grew. Its size field
+  tells (right to 5 kB, or 11 to 890 kB out).
 
 ## Waveform rendering (Metal)
 
@@ -1277,21 +1289,23 @@
 - **A snapshot test with no pixel tolerance fails on anti-aliasing.** Eight
   baselines were carried as "stale — the views moved through M11d / M14 / M15 /
   M16"; measured, two of them differed by **310 bytes out of 1.25 MB** (0.025 %,
-  max delta 16/255) and were visually identical. Every suite now compares at
-  `perceptualPrecision: 0.98`. Diagnose an image failure by *measuring the
+  max delta 16/255) and were visually identical. Every suite now compares by
+  what the eye can tell (`PixelDiff.view()`). Diagnose an image failure by *measuring the
   diff*, not by assuming the view changed — and re-record view by view, because
   the six that really had changed hid a test asserting a distinction the code
   had deliberately dropped (`SourceControlView.overridden`) and a frame too
   narrow for its own content.
-- **A snapshot test that crashes is a picture that differs.** On the Intel
-  Mac's GPU, swift-snapshot-testing's perceptual compare can segfault inside
-  Metal Performance Shaders (`ThresholdImageProcessorKernel`) instead of
-  reporting the difference. xcodebuild restarts, prints "0 failures" for the
-  last launch and names the test only under *Failing tests*, and a
-  `SNAPSHOT_TESTING_RECORD=failed` run dies the same way **before saving**, so
-  the old baseline stays. Trust the exit code, look for "Restarting", and
-  re-record those tests by name with `=all`, which compares nothing
-  (2026-12-27).
+- **A test that crashes is a picture that differs, and it starts Dub again.**
+  On the Intel Mac's GPU, swift-snapshot-testing's perceptual compare
+  segfaults inside Metal Performance Shaders (`ThresholdImageProcessorKernel`)
+  as soon as two pictures are not the same bytes. xcodebuild starts the app
+  again and goes on, so a run after a changed view opened Dub full screen in
+  front of the DJ a dozen times, and never said which picture had moved. Since
+  2026-12-28 every suite compares on the CPU (`PixelDiff.view()`: the same
+  just-noticeable difference, CIE 1994) and under test the app opens no window
+  and takes no focus (`DubAppDelegate`). Don't call the library's own
+  `.image(perceptualPrecision:)`. A log with "Restarting after" is a crash to
+  read, not noise.
 - **An untracked regression gate is not a gate.** The baselines were gitignored
   for months, so no review ever saw them and nobody noticed eight were wrong.
   They are tracked now; `project.yml` excludes them from the DubTests
@@ -1412,10 +1426,13 @@
   workflow FSM, honesty gates, a growing green lock line, a pitch coach —
   and Daniel's verdict was "to be honest it sucks … Traktor's phase meter
   is simply the easiest." Cleverer than the standard lost to the standard
-  every time it was tried; the axis is the
-  strips' own: late = below the line, where the late deck's beat line is
-  (turned round 2026-12-23; Stillpoint's late-above ran against the
-  strips). Do not add motion-nulling, coaching or
+  every time it was tried. **Late = above the line** (2026-12-28): it ran
+  with the strips, late below, from 2026-12-23, and Daniel turned it back
+  once each deck had its own mark; the reasoning from the strips' direction
+  lost to the hands, so don't argue it round again. **One mark per deck, never one for "the other deck"**: it was the
+  deck's that is not the master, the master was the deck started last, and
+  Daniel could "never really judge" which way to push until each hand had its
+  own (2026-12-28). Do not add motion-nulling, coaching or
   role-inference back into the gutter. `PhaseMeter.swift`; the Stillpoint
   sub-spec stays in `docs/investigations/` as history.
 
@@ -1500,6 +1517,12 @@
   starts by itself; on timecode a loop wanders by less than a sample against the
   record, so compare its rounds by the best lag, not sample for sample; and pitch is
   measured by how far the phase moves, not by crossings.
+- **Local event monitors have no order.** Two `NSEvent.addLocalMonitorForEvents`
+  for the same key are called whichever way round macOS likes, and it differs
+  from launch to launch: a test that listened "behind" Dub's failed one run in
+  three. Where two could want a key, one asks the other (`QuitGuard.asking`,
+  `RipSplitKeyCapture.Coordinator.owns`); a test asks the listener itself
+  (`KeyEventMonitorHost.Listener.hear`).
 - **A Swift test runs on the DJ's own settings.** The test bundle is hosted in
   Dub, so `UserDefaults.standard` is the real `com.klos.dub`. On 2026-12-26 a new
   test called `DubKeymapStore.shared.reset()` and wiped Daniel's own keys; only a

@@ -41,13 +41,18 @@ final class DubAppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicControllerEnabled": false])
         let app = NSApplication.shared
         app.delegate = sharedDelegate
+        if QuitGuard.underTest { app.setActivationPolicy(.accessory) }
         _ = NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The tests run inside the app and make their own views. Its window
+        // would take the whole screen from whoever sits at the Mac.
+        guard !QuitGuard.underTest else { return }
         #if DEBUG
         MainThreadWatchdog.start()
         #endif
+        DispatchQueue.global(qos: .userInteractive).async { _ = LaunchPictures.get() }
         NSApp.setActivationPolicy(.regular)
         installMainMenu()
 
@@ -77,7 +82,7 @@ final class DubAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !QuitGuard.underTest
     }
 
     // MARK: - Menu bar

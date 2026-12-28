@@ -92,8 +92,8 @@ front and the screen is unlocked. The measurements are `dub` commands:
   estimator's every reading underneath. A tempo seen on the rig can be
   reproduced, and fixed, at the desk.
 
-`scripts/rig/` runs whole items: `loops.sh` (4.1), `echo-out.sh` (0.10,
-5.1), `soak.sh` (3.1, 9.6).
+`scripts/rig/` runs whole items: `loops.sh` (4.1), `echo-out.sh` (5.1,
+5.2), `soak.sh` (3.1, 9.9).
 
 **Order of a run.**
 
@@ -104,6 +104,25 @@ front and the screen is unlocked. The measurements are `dub` commands:
    preference and key it changed.
 4. Uncable. `hands`: the DJ's session, with the coach, on the DJ's own
    library.
+
+**The walk.** `make rig-walk` is the short way through the timecode items, about
+fifteen minutes with no key to press. Dub open, both decks on TC, key lock on, a
+track with a steady beat on each. A voice says what to do and moves on once it
+has heard the record do it: the walk reads both decks' timecode itself, beside
+Dub. Then it asks how it was, and the answer is given on a playing record,
+either deck:
+
+| | |
+|---|---|
+| Hold the record still, let go | Yes |
+| Pull it back, let go | No |
+
+Nothing done for a while and it says the step again, three times, then leaves it
+out. What it asked goes into a run file as the coach writes one, under the items
+below, and one recording of both decks (`testdata/rig-takes/<run>/walk.wav`)
+has a log beside it with the second of every step and answer. An item it left out
+stays open for the coach. `make rig-walk WALK='--from 9'` starts at a step, for
+after a break; `WALK=--list` prints them all.
 
 **The coach.** `make rig` reads the `hands` items aloud, one at a time, so
 the list doesn't have to be followed on a screen from the decks. Do the
@@ -158,55 +177,6 @@ picks one when two are plugged in.
 
 ---
 
-## 0. Owed now — shipped, never confirmed on the rig
-
-Clear these first; they are the open items in `history/CURRENT.md`.
-
-- [ ] `hands` **One-turntable swap.** DUB FX on (Preferences ▸ Alpha: *Alpha
-      features*, then *Dub FX channel*). Play a record in THRU on deck A,
-      ECHO OUT on the last phrase, **HOLD**, lift the needle, change the
-      record, drop it, **HOLD** off → the echo carries the whole swap
-      (10–20 s) at nearly its level, never grows, fades when released.
-- [ ] `hands` **Space Echo HOLD.** Patch first: the mixer's aux send into deck B's
-      input pair on the SL 3 (line, in place of turntable 2) — the channel
-      has no software routing, it processes whatever is on its pair. Deck B
-      on DUB FX, deck A's channel sent on the mixer. Throw a
-      phrase into the Space Echo, **HOLD**, lift and drop the needle → the
-      loop sustains, and the lift, crackle and drop thump are *not* in it.
-      Listen for whether the held loop sounds like tape or turns boomy.
-- [ ] `hands` **SYNC on a timecode deck.** Space Echo SYNC at ¾ (the keys on the
-      Space Echo's top row in the DUB FX deck), deck A on timecode
-      with an analysed track. The line under REPEAT reads `♩ A · <bpm>`;
-      the repeats sit on the beat. Ride the pitch fader −8 → +8 % → the
-      echoes stay in time, bend smoothly, never click.
-- [ ] `loop` **TAP on a real record.** Deck A in THRU: the deck's BPM shows the
-      record's tempo once it is heard, and SYNC reads `♩ A · <bpm>`. Tap the
-      deck's BPM four times → `BPM · TAP`, echoes on your beat. (The
-      Space Echo's own TAP is the fallback while nothing is heard yet.)
-- [ ] `robot` **Following beat grid (Alpha).** Preferences ▸ Alpha: *Alpha
-      features* and *Following beat grid* on. Load a live-band track (roots
-      reggae, soul) → the beat lines are unevenly spaced. Load a
-      drum-machine track → an even grid, as before. Switch it off, load the
-      live track again → the even grid is back.
-- [ ] `hands` **Following beat grid, by eye.** On your own live-band tracks
-      the lines sit on the band's beats through the track. Note any track
-      where they wobble or hop.
-- [ ] `robot` **Deck HOLD only with DUB FX.** Preferences ▸ Alpha: either switch
-      off → the echo is the single ECHO OUT, no HOLD, and the source switch
-      has no DUB FX. Both on → OUT · HOLD.
-- [ ] `robot` **FX rack responsiveness.** Switch a deck to DUB FX and back five
-      times; fold and unfold the rack bar. The rack appears in well under
-      a second, knobs answer at once, no stall dumps appear.
-- [ ] `hands` **SL 3 connect.** Quit Dub, unplug the SL 3, launch, plug it in →
-      no long freeze; the decks come up.
-- [ ] `loop` **Echo Out on the next beat.** Press ECHO OUT on a beat → that beat
-      plays, then mutes and repeats, the first repeat already quieter than
-      the beat. Press again inside the beat → nothing is muted.
-- [ ] `robot` **Vertical waveform drag.** Drag the strip up → the track moves
-      forward.
-- [ ] `loop` **A rip end to end** (section 7) with the new file names.
-- [ ] `loop` **REC → PREP parks a take** (section 7).
-
 ## 1. Launch and library
 
 - [ ] `robot` Cold launch with no library configured → the first-run experience, no crash.
@@ -241,6 +211,8 @@ Clear these first; they are the open items in `history/CURRENT.md`.
       (drum machine, locked grid; a live band drifts and hides the answer)
       → the waveform stretches with the pitch the whole way (no jump, no new
       zoom at the end); BPM reads the track's BPM × the pitch.
+- [ ] `hands` Ride the pitch fader slowly to one end, the other, and back → the
+      tempo and the waveform follow, with no jump.
 - [ ] `hands` Scratch hard → the waveform keeps its zoom; the deck follows the hand.
 - [ ] `loop` The motions without hands: `dub timecode-gen motions.wav` (a
       lift and drop 60 s on, a hand stop, hard scratching, −8 / +8 %) into
@@ -257,13 +229,21 @@ Clear these first; they are the open items in `history/CURRENT.md`.
       occasional scratching (the takes, back to back) → no xruns, no click
       or dropout in the recorded output, no stall dumps.
 - [ ] `hands` Two decks beatmatched → the strips scroll at the same speed and the
-      beat spacing matches; the phase meter reads late below the line.
+      beat spacing matches; on the phase meter the late record's own mark is
+      above the line, and pushing that record brings it down.
 - [ ] `hands` Waveforms never jump left/right while a deck plays steadily.
 - [ ] `suite` Key lock at a pitched platter (−8 % and +8 %, a test tone on the
       deck) → the tone comes out at its own pitch, and at the platter's with it off.
 - [ ] `suite` A track loaded onto one deck, stopped or turning → nothing is heard
       of it on the other.
 - [ ] `hands` Key lock at a pitched platter, on music → no warble.
+- [ ] `robot` Drag the strip up → the track moves forward.
+- [ ] `robot` Preferences ▸ Alpha: *Alpha features* and *Following beat grid* on.
+      Load a live-band track (roots reggae, soul) → the beat lines are unevenly
+      spaced. Load a drum-machine track → an even grid. Switch it off, load the
+      live track again → the even grid is back.
+- [ ] `hands` The same on your own live-band tracks → the lines sit on the band's
+      beats through the track. Note any track where they wobble or hop.
 
 ## 4. Loops and hot cues
 
@@ -287,6 +267,17 @@ Clear these first; they are the open items in `history/CURRENT.md`.
 
 - [ ] `suite` Echo Out 50 times in a row → no degradation; each tail decays
       cleanly; the record comes back.
+- [ ] `loop` Press ECHO OUT on a beat → that beat plays, then mutes and repeats,
+      the first repeat already quieter than the beat. Press again inside the
+      beat → nothing is muted.
+- [ ] `hands` Echo Out over a tune, pressed on the beat and pressed again → the
+      echo sits on the beat, and the tune comes back clean.
+- [ ] `hands` Echo out the running tune, then drop the next one on a repeat, at
+      another tempo → the echo bends once and goes on at the new tempo, in time;
+      **MASTER** moves to the new deck while the old record still turns.
+- [ ] `hands` One tune plays, start the next in the headphones and push, brake and
+      scratch both → **MASTER** stays with the first. Hold the first record for
+      two seconds → it moves.
 - [ ] `loop` Echo Out on a THRU deck (a recorded side) → the record
       **mutes**, the echo plays out; off → the record is back. The side goes
       silent while it rings → the echo finishes before it turns itself off.
@@ -310,6 +301,11 @@ Clear these first; they are the open items in `history/CURRENT.md`.
 - [ ] `suite` Quick Scratch on both decks → the sample follows the hand; release
       gives the track back where it would be by then.
 - [ ] `hands` Quick Scratch with a record → it feels right under the hand.
+- [ ] `hands` Quick Scratch a short word for a minute, letting the platter carry
+      it round → the sound is back at the same place on the platter every turn,
+      and the marker on screen moves as your hand does, with no lag you can see.
+- [ ] `hands` EVERY TURN off and on, TONE down and up, while scratching → no
+      click, no jump.
 - [ ] `robot` Every mapped key fires its control; map mode rebinds and
       unbinds.
 
@@ -361,6 +357,9 @@ record swap, clicks and bounds on every build; the ear still judges the sound.
       when the loop is stopped with a key. F1: the pad that lights is the one
       pressed, a cue's pad has the cue's colour. A knob left alone moves nothing.
       Unplug and plug back → plays and lights again.
+- [ ] `hands` MAP on, click a control, hold SHIFT on the controller for a few
+      seconds, then press a button → the pair is mapped, not SHIFT. Then in full
+      screen: MAP on, Escape → map mode is off and Dub is still full screen.
 - [ ] `hands` The X1 and the F1 with nothing mapped → they play by the tables in
       the manual (Map mode). Empty sample pads are dark, and so is DUB FX while no
       deck is one. SHIFT with a cue clears it. The F1's digits: the tempo in the
@@ -444,7 +443,7 @@ and its import all stay inside the scratch folder.
       2026-11-14).
       **Known:** dnb reads two-thirds of its tempo (~116 for ~175) — note it.
 - [ ] `loop` Tap override: tap the deck's BPM four times on the beat → it reads
-      your tempo with `TAP` under it; the Space Echo's SYNC follows it. Lift the
+      your tempo with `TAP` under it; Round Trip follows it. Lift the
       needle, put the next record down → the tap is gone and the deck listens
       again.
 - [ ] `loop` Right-click the BPM → ×2, ÷2, ×1.5 and ×⅔: the line under
@@ -472,6 +471,8 @@ and its import all stay inside the scratch folder.
       five times → sound within 3 s each time, never the long silence.
 - [ ] `hands` Sleep and wake the Mac with Dub running → both decks are still
       loaded and the sound comes back by itself without artefacts.
+- [ ] `hands` Quit Dub, unplug the SL 3, launch, plug it in → no long freeze; the
+      decks come up.
 - [ ] `loop` 60 minutes of the takes and scripted presses, then quit →
       no crash, no orphan processes (`pgrep -l Dub` is empty), no stall
       dumps.
@@ -493,10 +494,9 @@ the cut is built from a commit whose tests are green.
 
 | Section | Robot | Loop | Hands | Notes |
 |---|---|---|---|---|
-| 0 Owed now | | | | |
 | 1 Launch and library | | — | — | |
 | 2 Interface and timecode | — | | | |
-| 3 Playback | — | | | |
+| 3 Playback | | | | |
 | 4 Loops and cues | | | | |
 | 5 Echo, siren, sampler | | | | |
 | 6 DUB FX | | — | | |

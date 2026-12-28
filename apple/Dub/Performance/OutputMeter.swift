@@ -141,7 +141,7 @@ final class OutputMeterPairView: NSView {
         }
     }
 
-    /// Where the meters stand: under the phase meter's letter, down to
+    /// Where the meters stand: under the phase meter, down to
     /// the gutter's foot. Below this height there is no meter worth
     /// drawing, and none is.
     static let minHeight: CGFloat = 48
@@ -149,8 +149,8 @@ final class OutputMeterPairView: NSView {
     static let trackGap: CGFloat = 6
     static let segmentGap: CGFloat = 2
     static let letterHeight: CGFloat = 14
-    /// Air under the phase meter's A / B letter.
-    static let topGap: CGFloat = 16
+    /// Air under the phase meter's track.
+    static let topGap: CGFloat = 26
 
     /// Thirty a second: echo out switching on has to read as instant.
     private static let interval: TimeInterval = 1.0 / 30
@@ -201,7 +201,7 @@ final class OutputMeterPairView: NSView {
     /// letters below it. `nil` when the gutter is too short.
     static func meterRect(in size: CGSize) -> CGRect? {
         let phase = PhaseMeterCanvas.geometry(size)
-        let top = phase.letterCentre.y + topGap
+        let top = phase.track.maxY + topGap
         let bottom = size.height - letterHeight - 4
         guard bottom - top >= minHeight else { return nil }
         let width = trackWidth * 2 + trackGap

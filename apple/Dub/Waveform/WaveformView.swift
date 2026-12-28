@@ -716,6 +716,11 @@ struct WaveformView: View {
     }
 }
 
+extension WaveformView {
+    /// The GPU a waveform view starts on, for the others that draw one.
+    static func preferredDevice() -> MTLDevice? { WaveformMetalView.preferredDevice() }
+}
+
 /// SwiftUI bridge that hosts a `CAMetalLayer`-backed
 /// `WaveformMetalHostView` and a per-deck `WaveformRenderThread`.
 /// Separated from `WaveformView` so the playhead overlay can live

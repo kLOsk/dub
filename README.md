@@ -64,7 +64,9 @@ place, tap the BPM on the beat where you hear it.
   rekordbox.
 - **Loops** from 1/8 to 16 beats, on the grid.
 - **Quick Scratch** puts a scratch sample under the needle in one press and
-  parks your tune. Press again and it's back.
+  parks your tune. The deck becomes the record: the sound printed round it, your
+  marker on it, and your hand drawn against the beat. Press again and the tune
+  is back.
 - **Instant doubles** copy the playing tune to the other deck.
 - **Echo out** drops the dry sound and lets the last beat ring.
 - **Key lock** holds the pitch while you move the tempo.
@@ -176,7 +178,7 @@ open apple/build/Build/Products/Release/Dub.app
 ## Under the hood
 
 A Rust engine, a SwiftUI and AppKit shell, and Metal waveforms drawn off the main
-thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **110**).
+thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **111**).
 
 - **The audio thread is guarded.** It makes no allocations, locks or system
   calls. [`assert_no_alloc`](https://crates.io/crates/assert_no_alloc) checks

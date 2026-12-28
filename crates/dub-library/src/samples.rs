@@ -1,6 +1,7 @@
 //! The sounds Dub comes with (`apple/Dub/Resources/Samples`), laid into a
 //! library once: copied beside the database, listed in a crate of their
-//! own. And the ones the DJ cuts in Prep, in a crate beside it.
+//! own. The ones the DJ cuts in Prep, in a crate beside it. And the tune it
+//! comes with (`Resources/Tunes`), which is a track like any other.
 //!
 //! Copied, not read out of the app: an app opened straight from the
 //! download folder runs from a path that is different every time, and a
@@ -9,12 +10,13 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{LibraryError, Result};
-use crate::importer::{has_audio_extension, import_for_crate};
+use crate::importer::{has_audio_extension, import_file, import_for_crate};
 use crate::Library;
 
 /// The files this library has been given, a name to a line. What is on the
 /// list and gone was thrown away, and is not brought back.
 const GIVEN_KEY: &str = "samples_given";
+const TUNES_GIVEN_KEY: &str = "tunes_given";
 
 /// The crate the samples are listed in.
 pub const SAMPLE_CRATE: &str = "Dub Samples";
@@ -35,13 +37,68 @@ pub const OWN_SAMPLE_CRATE: &str = "My Samples";
 /// [`LibraryError::Io`] when a file cannot be copied, and whatever the
 /// import or the crate reports. Nothing is marked as given then.
 pub fn give_samples(library: &mut Library, bundled: &Path, folder: &Path) -> Result<bool> {
-    let given = library.setting(GIVEN_KEY)?.unwrap_or_default();
+    let there = crate_named(library, SAMPLE_CRATE)?;
+    // No crate and not the first time: the DJ wants none of this.
+    let mut handed = hand_over(library, GIVEN_KEY, bundled, folder, there.is_some())?;
+    if handed.sounds.is_empty() {
+        return Ok(false);
+    }
+    handed
+        .sounds
+        .sort_by_cached_key(|s| (track_number(s), s.clone()));
+
+    let id = match there {
+        Some(id) => id,
+        None => library.create_crate(SAMPLE_CRATE, None)?,
+    };
+    for sound in &handed.sounds {
+        let track = import_for_crate(library, sound)?;
+        library.add_track_to_crate(id, &track.uuid)?;
+    }
+    library.store_setting(GIVEN_KEY, &handed.given)?;
+    Ok(true)
+}
+
+/// Copy the music in `bundled` to `folder` and take it into the collection:
+/// each tune once, so one the DJ threw away stays away. The new tracks' ids.
+///
+/// # Errors
+/// As [`give_samples`].
+pub fn give_tunes(library: &mut Library, bundled: &Path, folder: &Path) -> Result<Vec<String>> {
+    let handed = hand_over(library, TUNES_GIVEN_KEY, bundled, folder, true)?;
+    if handed.sounds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ids = Vec::new();
+    for tune in &handed.sounds {
+        ids.push(import_file(library, tune)?.uuid);
+    }
+    library.store_setting(TUNES_GIVEN_KEY, &handed.given)?;
+    Ok(ids)
+}
+
+struct Handed {
+    /// What was not there before and is audio.
+    sounds: Vec<PathBuf>,
+    /// The list with them on it, to be stored once they are in the library.
+    given: String,
+}
+
+/// Copy what is new in `bundled` to `folder` (`more`: also on a later run
+/// than the first) and mend what is there and has changed.
+fn hand_over(
+    library: &Library,
+    key: &str,
+    bundled: &Path,
+    folder: &Path,
+    more: bool,
+) -> Result<Handed> {
+    let given = library.setting(key)?.unwrap_or_default();
     let mut given: Vec<String> = given.lines().map(str::to_owned).collect();
     let first_time = given.is_empty();
-    let there = crate_named(library, SAMPLE_CRATE)?;
     std::fs::create_dir_all(folder).map_err(|e| LibraryError::io(folder, e))?;
 
-    let mut sounds: Vec<(u32, PathBuf)> = Vec::new();
+    let mut sounds = Vec::new();
     for entry in std::fs::read_dir(bundled).map_err(|e| LibraryError::io(bundled, e))? {
         let from = entry.map_err(|e| LibraryError::io(bundled, e))?.path();
         let Some(name) = from.file_name().and_then(|n| n.to_str()) else {
@@ -49,32 +106,20 @@ pub fn give_samples(library: &mut Library, bundled: &Path, folder: &Path) -> Res
         };
         let to = folder.join(name);
         let known = given.iter().any(|g| g == name);
-        // No crate and not the first time: the DJ wants none of this.
-        if !known && (first_time || there.is_some()) {
+        if !known && (first_time || more) {
             copy(&from, &to)?;
             given.push(name.to_owned());
             if has_audio_extension(&to) {
-                sounds.push((track_number(&to), to));
+                sounds.push(to);
             }
         } else if known && to.exists() && !same(&from, &to) {
             copy(&from, &to)?;
         }
     }
-    if sounds.is_empty() {
-        return Ok(false);
-    }
-    sounds.sort();
-
-    let id = match there {
-        Some(id) => id,
-        None => library.create_crate(SAMPLE_CRATE, None)?,
-    };
-    for (_, sound) in &sounds {
-        let track = import_for_crate(library, sound)?;
-        library.add_track_to_crate(id, &track.uuid)?;
-    }
-    library.store_setting(GIVEN_KEY, &given.join("\n"))?;
-    Ok(true)
+    Ok(Handed {
+        sounds,
+        given: given.join("\n"),
+    })
 }
 
 /// List a sample the DJ has cut in [`OWN_SAMPLE_CRATE`], made with the first
@@ -115,9 +160,13 @@ fn track_number(path: &Path) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-/// The samples are small and this runs once a launch, off the main thread:
-/// reading both is 6 MB.
+/// The files are small and this runs once a launch, off the main thread:
+/// reading both is 22 MB, and nothing where the length already differs.
 fn same(a: &Path, b: &Path) -> bool {
+    let long = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    if long(a) != long(b) {
+        return false;
+    }
     match (std::fs::read(a), std::fs::read(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
@@ -292,6 +341,28 @@ mod tests {
         assert!(give_samples(&mut f.library, &f.bundled, &f.folder).unwrap());
         assert_eq!(f.library.list_crates().unwrap().len(), 1);
         assert_eq!(crate_titles(&f.library), ["Air Horn", "Thunder"]);
+    }
+
+    #[test]
+    fn the_tune_dub_ships_is_a_track_until_it_is_thrown_away() {
+        let mut f = fixture();
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apple/Dub/Resources/Tunes");
+        let folder = f.folder.with_file_name("Tunes");
+        let given = give_tunes(&mut f.library, &shipped, &folder).unwrap();
+        assert_eq!(given.len(), 1);
+        assert!(folder.join("About this tune.txt").exists());
+        let tracks = f.library.list_tracks(10, 0).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title.as_deref(), Some("Speaker Box"));
+        assert_eq!(tracks[0].artist.as_deref(), Some("Dub"));
+        assert!(f.library.list_crates().unwrap().is_empty());
+
+        let again = give_tunes(&mut f.library, &shipped, &folder).unwrap();
+        assert!(again.is_empty());
+        std::fs::remove_file(folder.join("Speaker Box.flac")).unwrap();
+        let again = give_tunes(&mut f.library, &shipped, &folder).unwrap();
+        assert!(again.is_empty());
+        assert!(!folder.join("Speaker Box.flac").exists());
     }
 
     #[test]

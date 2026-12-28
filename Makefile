@@ -28,7 +28,7 @@ APP_SIGNING      =
 APP_SIGNING_NOTE = Signed ad hoc: no $(DEV_IDENTITY) certificate in the keychain, so macOS asks for the microphone again after every rebuild.
 endif
 
-.PHONY: help fmt fmt-check clippy test smoke rig rig-drive rt-audit cov fuzz-quick soak clean ci hooks docs-check deny audit attribution app app-release dist run-app open-app xcframework snapshot sweep check-stale
+.PHONY: help fmt fmt-check clippy test smoke rig rig-walk rig-drive rt-audit cov fuzz-quick soak clean ci hooks docs-check deny audit attribution app app-release dist run-app open-app xcframework snapshot sweep check-stale
 
 # --- Build-artifact hygiene -------------------------------------------
 #
@@ -103,6 +103,12 @@ smoke:
 # make rig RIG='--section 2', RIG=--list, RIG=--mute.
 rig:
 	cargo run -q -p dub-cli -- rig-coach --record $(RIG)
+
+# The timecode items of that list with no key to press: a voice says what to
+# do, the records say when it is done, and hold / pull back answers yes / no.
+# make rig-walk WALK='--from 9', WALK=--list.
+rig-walk:
+	cargo run -q -p dub-cli -- rig-walk $(WALK)
 
 # The agent's half: synthetic clicks and window ids for driving Dub during
 # the checklist's robot and loop items (scripts/rig/lib.sh uses them).

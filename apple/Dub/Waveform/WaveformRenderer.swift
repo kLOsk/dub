@@ -57,6 +57,7 @@ struct WaveformUniforms {
     var yScale: Float
     var colourLift: Float
     var orientation: UInt32
+    var repeatChunks: Float
 }
 
 /// Renderer orientation. Vertical is the Performance-mode default
@@ -470,7 +471,7 @@ struct BeatGridSnapshot {
     var fetchInFlight: Bool = false
 }
 
-final class WaveformRenderer: NSObject, @unchecked Sendable {
+final class WaveformRenderer: NSObject, MetalLayerRenderer, @unchecked Sendable {
 
     // MARK: Configuration
 
@@ -850,6 +851,10 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
     /// the **exact** value as reported by the engine. The
     /// authoritative source for `elapsed_secs → playhead_chunk`.
     private var peakChunkDurationSecs: Double = 0.0
+
+    /// After how many chunks the record on the deck comes round again: one
+    /// pressed for a Quick Scratch. 0 for a track.
+    private var repeatChunks: Double = 0
 
     /// Lock-protected snapshot of every property SwiftUI pushes
     /// in (palette, orientation, side, timeAxisZoom,
@@ -1350,6 +1355,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         colourGain = 1
         colourGainReadAt = 0
         peakChunkDurationSecs = 0.0
+        repeatChunks = 0
         beatGridFetchCooldown = 0
         beatGridState.withLock { state in
             // Don't touch `fetchInFlight`: a Task that's already
@@ -1715,7 +1721,8 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
                 ndcPerChunk: Float(axis.ndcPerChunk),
                 yScale: WaveformRenderer.scaledYScale(appearance.displayGain),
                 colourLift: log(colourGain),
-                orientation: appearance.orientation.rawValue)
+                orientation: appearance.orientation.rawValue,
+                repeatChunks: Float(repeatChunks))
         }
 
         // 4. Record one render pass.
@@ -1902,9 +1909,12 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
     /// than 1365 pixels shows more than that, and its bottom drew whatever
     /// the ring still held, the last song's end included.
     static func ingestWindow(
-        playhead: Double, behind: Double, ahead: Double, len: UInt64, liveEdge: Bool
+        playhead: Double, behind: Double, ahead: Double, len: UInt64, liveEdge: Bool,
+        comesRound: Bool = false
     ) -> Range<UInt64> {
         guard len > 0 else { return 0..<0 }
+        // Any part of it may be on the strip, wherever the playhead is.
+        if comesRound { return 0..<len }
         // The columns overfill the strip by one at each end, and each asks
         // its neighbours for their height.
         let margin = 64
@@ -1936,7 +1946,8 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             held: broadbandCoverage[bufferIndex],
             window: Self.ingestWindow(
                 playhead: axis.playheadChunk, behind: axis.chunksBehind,
-                ahead: axis.chunksAhead, len: currentLen, liveEdge: liveEdge),
+                ahead: axis.chunksAhead, len: currentLen, liveEdge: liveEdge,
+                comesRound: repeatChunks > 0),
             peaksLen: currentLen,
             capacity: UInt64(WaveformRenderer.chunkCapacity)
         ) { range in
@@ -2029,7 +2040,8 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
             held: bandCoverage[bufferIndex],
             window: Self.ingestWindow(
                 playhead: axis.playheadChunk / perBand, behind: axis.chunksBehind / perBand,
-                ahead: axis.chunksAhead / perBand, len: currentLen, liveEdge: liveEdge),
+                ahead: axis.chunksAhead / perBand, len: currentLen, liveEdge: liveEdge,
+                comesRound: repeatChunks > 0),
             peaksLen: currentLen,
             capacity: UInt64(WaveformRenderer.bandChunkCapacity)
         ) { range in
@@ -2048,6 +2060,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         let bandDur = engine.bandPeaksChunkDurationSecs(deckIdx: deckIdx)
         if peakDur > 0 {
             peakChunkDurationSecs = peakDur
+            repeatChunks = engine.peaksRepeatSecs(deckIdx: deckIdx) / peakDur
         }
         chunksPerBand = Self.chunksPerBand(peakDurSecs: peakDur, bandDurSecs: bandDur)
     }
@@ -2284,6 +2297,23 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Where a record that comes round every `roundSecs` starts again within
+    /// a stretch. Bounded, for the render thread.
+    static func forEachRoundStart(
+        roundSecs: Double, from: Double, to: Double, _ body: (Double) -> Void
+    ) {
+        guard roundSecs.isFinite, roundSecs > 0.05, from < to else { return }
+        var at = (from / roundSecs).rounded(.up)
+        for _ in 0..<64 {
+            guard at * roundSecs <= to else { return }
+            body(at * roundSecs)
+            at += 1
+        }
+    }
+
+    /// `DubColor.scratchMarker`.
+    static let scratchMarkerRGBA = SIMD4<Float>(1, 180 / 255, 92 / 255, 1)
+
     /// Time-axis / cross-axis NDC to a clip-space point. The horizontal
     /// strip mirrors time across X (`xNDC = -timeNDC`), as the waveform's
     /// vertex shader and `appendCrossAxisStrip` do.
@@ -2463,7 +2493,7 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
         // turning record reads as a record that has not reached its music
         // yet. Appended before the beats so the carried-on grid lies over
         // it. A THRU deck has no track start to lead into.
-        if predicted == nil, visibleStart < 0 {
+        if predicted == nil, visibleStart < 0, repeatChunks == 0 {
             let crossAxisPixels: Float
             switch appearance.orientation {
             case .vertical: crossAxisPixels = max(1, Float(drawableSize.width))
@@ -2492,6 +2522,23 @@ final class WaveformRenderer: NSObject, @unchecked Sendable {
                     quadHalfNDC: grooveQuadHalfNDC,
                     visibleHalfNDC: grooveVisibleHalfNDC,
                     color: grooveColor)
+            }
+        }
+
+        // A Quick Scratch record's sound comes round: a line where it starts,
+        // every time. The sticker on the drawn record is the same line.
+        if repeatChunks > 0 {
+            Self.forEachRoundStart(
+                roundSecs: repeatChunks * peakDur, from: visibleStart, to: visibleEnd
+            ) { secs in
+                Self.appendBeatLineQuad(
+                    vertices: &beatGridScratchVertices,
+                    orientation: appearance.orientation,
+                    timeNDC: Float(place(secs)),
+                    quadHalfNDC: barQuadHalfNDC,
+                    visibleHalfNDC: barVisibleHalfNDC,
+                    color: Self.scratchMarkerRGBA,
+                    isDownbeat: true)
             }
         }
 

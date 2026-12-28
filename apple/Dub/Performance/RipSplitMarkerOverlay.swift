@@ -586,7 +586,7 @@ private struct RipTrimGlyph: View {
 /// mirrors `MainView`'s `KeyEventMonitorHost` approach: consume
 /// ← / → / ⌫ only while a marker is selected and no text field has
 /// first-responder status.
-private struct RipSplitKeyCapture: NSViewRepresentable {
+struct RipSplitKeyCapture: NSViewRepresentable {
     let isActive: Bool
     let onNudge: (Double) -> Void
     let onDelete: () -> Void
@@ -612,12 +612,14 @@ private struct RipSplitKeyCapture: NSViewRepresentable {
     @MainActor
     final class Coordinator {
         var isActive = false
+        private static weak var current: Coordinator?
         private var monitor: Any?
         private var onNudge: (Double) -> Void = { _ in }
         private var onDelete: () -> Void = {}
 
         func install(onNudge: @escaping (Double) -> Void, onDelete: @escaping () -> Void) {
             update(onNudge: onNudge, onDelete: onDelete)
+            Self.current = self
             guard monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, self.isActive, !self.isTextFirstResponder() else {
@@ -640,6 +642,12 @@ private struct RipSplitKeyCapture: NSViewRepresentable {
                     return event
                 }
             }
+        }
+
+        /// The key is the selected marker's. The surface's own listener asks:
+        /// macOS calls the two in any order, and ⇧← there loads a deck.
+        static func owns(_ event: NSEvent) -> Bool {
+            current?.isActive == true && [123, 124, 51].contains(event.keyCode)
         }
 
         func update(onNudge: @escaping (Double) -> Void, onDelete: @escaping () -> Void) {

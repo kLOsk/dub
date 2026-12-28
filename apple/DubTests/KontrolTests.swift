@@ -174,16 +174,20 @@ final class KontrolDeskTests: XCTestCase {
         var mapArmed: DubAction?
         var pressed: [DubAction] = []
         var shifted: [DubAction] = []
+        var holding: Set<DubAction> = []
         var lit = false
+        var on: Set<DubAction> = []
         var missing: Set<DubAction> = []
         func press(_ action: DubAction, times: Int, shift: Bool) {
             pressed += Array(repeating: action, count: times)
             if shift { shifted.append(action) }
         }
-        func hold(_ action: DubAction, down: Bool) { if down { pressed.append(action) } }
+        func hold(_ action: DubAction, down: Bool) {
+            if down { pressed.append(action); holding.insert(action) } else { holding.remove(action) }
+        }
         func turn(_ knob: RigKnob, to position: Double) {}
         func position(of knob: RigKnob) -> Double? { 0.5 }
-        func isLit(_ action: DubAction) -> Bool? { lit }
+        func isLit(_ action: DubAction) -> Bool? { lit || on.contains(action) }
         func isThere(_ action: DubAction) -> Bool { !missing.contains(action) }
         var reading: KontrolReading?
         func tint(of action: DubAction) -> MidiTint { .white }
@@ -365,7 +369,8 @@ final class KontrolDeskTests: XCTestCase {
         XCTAssertEqual(table.pressed, [.deckCue(.a, 0), .browse(next: true)])
     }
 
-    /// The controller's SHIFT is the keyboard's, until it has another job.
+    /// The controller's SHIFT is the keyboard's where nothing is mapped with
+    /// it.
     func testItsShiftIsAShift() throws {
         desk.plugged([KontrolLayout.x1.device])
         XCTAssertEqual(light("SHIFT"), 1)
@@ -382,11 +387,92 @@ final class KontrolDeskTests: XCTestCase {
         desk.plugged([KontrolLayout.x1.device])
         try tap("L OUT")
         XCTAssertEqual(table.shifted, [.deckCue(.a, 0)])
-        try map(.keyLock(.a)) { try tap("SHIFT") }
+    }
+
+    /// SHIFT and a button are one control to map, beside the button alone.
+    func testShiftAndAButtonAreOneControl() throws {
+        desk.plugged([KontrolLayout.x1.device])
+        try map(.toStart(.b)) {
+            try tap("SHIFT")
+            XCTAssertEqual(table.mapArmed, .toStart(.b), "SHIFT alone is no answer")
+            try say("SHIFT", 127)
+            try tap("L IN")
+            try say("SHIFT", 0)
+        }
+        XCTAssertNil(table.mapArmed)
+        func check(_ when: String) throws {
+            table.pressed = []
+            table.shifted = []
+            try tap("L IN")
+            try say("SHIFT", 127)
+            try tap("L IN")
+            // The one beside it has nothing of its own with SHIFT.
+            try tap("L OUT")
+            try say("SHIFT", 0)
+            XCTAssertEqual(table.pressed, [.deckCue(.a, 0), .toStart(.b), .deckCue(.a, 1)], when)
+            XCTAssertEqual(table.shifted, [.deckCue(.a, 1)], when)
+        }
+        try check("mapped")
+        let control = try XCTUnwrap(store.midi(for: .toStart(.b))?.control)
+        XCTAssertEqual(control.printed, "SHIFT L IN")
+        XCTAssertEqual(control.legend, "⇧IN")
+        try restart()
+        try check("opened again")
+
+        // A cue mapped there is played, not cleared.
+        try map(.deckCue(.b, 7)) {
+            try say("SHIFT", 127)
+            try tap("L IN")
+            try say("SHIFT", 0)
+        }
+        table.pressed = []
+        table.shifted = []
         try say("SHIFT", 127)
-        try tap("L OUT")
-        XCTAssertEqual(table.pressed.suffix(2), [.keyLock(.a), .deckCue(.a, 1)])
-        XCTAssertEqual(table.shifted, [.deckCue(.a, 0)])
+        try tap("L IN")
+        XCTAssertEqual(table.pressed, [.deckCue(.b, 7)])
+        XCTAssertEqual(table.shifted, [])
+    }
+
+    /// SHIFT let go before the button: it comes up as what it went down as,
+    /// or a siren would sound on.
+    func testShiftMayBeLetGoFirst() throws {
+        desk.plugged([KontrolLayout.x1.device])
+        try map(.sirenPreset(2)) {
+            try say("SHIFT", 127)
+            try say("L IN", 127)
+            try say("SHIFT", 0)
+            try say("L IN", 0)
+        }
+        try say("SHIFT", 127)
+        try say("L IN", 127)
+        XCTAssertEqual(table.holding, [.sirenPreset(2)])
+        try say("SHIFT", 0)
+        try say("L IN", 0)
+        XCTAssertEqual(table.holding, [])
+        // And the other way round.
+        try map(.sirenPreset(3)) { try tap("L OUT") }
+        try say("L OUT", 127)
+        try say("SHIFT", 127)
+        try say("L OUT", 0)
+        XCTAssertEqual(table.holding, [])
+    }
+
+    /// The light is the button's, whichever of its two it shows.
+    func testALightShowsWhatIsInReach() throws {
+        desk.plugged([KontrolLayout.x1.device])
+        try map(.keyLock(.b)) {
+            try say("SHIFT", 127)
+            try tap("L IN")
+            try say("SHIFT", 0)
+        }
+        table.on = [.keyLock(.b)]
+        desk.showLights(at: clock)
+        XCTAssertEqual(light("L IN"), 1, "the cue's")
+        try say("SHIFT", 127)
+        XCTAssertEqual(light("L IN"), 127, "key lock's")
+        try say("SHIFT", 0)
+        XCTAssertEqual(light("L IN"), 1)
+        XCTAssertFalse(sent.contains { $0.control.layer != nil }, "no light is called SHIFT and something")
     }
 
     func testTheDigits() throws {

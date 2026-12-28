@@ -35,6 +35,11 @@ pub(crate) const DESK_ROUTING: OutputRouting = [Some(0), Some(2)];
 /// record for a few milliseconds after it has stopped.
 const SEAT_SECS: f64 = 0.02;
 
+/// How long the copy of a running deck runs by itself. Its record turns from
+/// the start, but the decoder wants to hear some of it before it follows, and
+/// what it misses until then the copy would be late by.
+const DOUBLE_SECS: f64 = 0.15;
+
 /// A whole turn of the wheel with SHIFT held.
 pub const SEARCH_SECS_PER_TURN: f64 = 30.0;
 /// Searching goes in jumps this far apart, so that between them there is
@@ -221,6 +226,9 @@ pub struct StandIn {
     seats: [Option<(f64, f64)>; DECK_COUNT],
     /// CUE is held and plays.
     trying: [bool; DECK_COUNT],
+    /// A deck that has just become the copy of a running one: how fast it
+    /// runs, and until when by itself.
+    doubles: [Option<(f64, f64)>; DECK_COUNT],
     /// Turned with SHIFT and not gone yet, in seconds of track, and when
     /// each deck may go again.
     search: [f64; DECK_COUNT],
@@ -261,6 +269,7 @@ impl StandIn {
             cues: [0.0; DECK_COUNT],
             seats: [None; DECK_COUNT],
             trying: [false; DECK_COUNT],
+            doubles: [None; DECK_COUNT],
             search: [0.0; DECK_COUNT],
             search_at: [0.0; DECK_COUNT],
             shared: shared.clone(),
@@ -335,6 +344,7 @@ impl StandIn {
                 }
                 DeskMove::Tempo { deck, at } if known(deck) => {
                     self.platters[deck].set_tempo(f64::from(at));
+                    self.doubles[deck] = None;
                 }
                 DeskMove::Volume { deck, at } if known(deck) => {
                     self.desk.strips[deck].set_volume(at);
@@ -369,6 +379,7 @@ impl StandIn {
         let trying = std::mem::take(&mut self.trying[deck]);
         let on = trying || !self.platters[deck].is_running();
         self.seats[deck] = None;
+        self.doubles[deck] = None;
         self.platters[deck].run(on);
         on
     }
@@ -377,6 +388,7 @@ impl StandIn {
     /// standing still, if it has to.
     pub(crate) fn cue(&mut self, deck: usize, down: bool, at: f64) -> Option<f64> {
         let at = self.seats[deck].map_or(at, |(to, _)| to);
+        self.doubles[deck] = None;
         let platter = &mut self.platters[deck];
         if !down {
             if !std::mem::take(&mut self.trying[deck]) {
@@ -400,6 +412,7 @@ impl StandIn {
     /// The start of the track, standing: where the deck has to go.
     pub(crate) fn go_to_start(&mut self, deck: usize) -> f64 {
         self.trying[deck] = false;
+        self.doubles[deck] = None;
         self.cues[deck] = 0.0;
         self.platters[deck].halt();
         self.seats[deck] = Some((0.0, self.now + SEAT_SECS));
@@ -413,6 +426,7 @@ impl StandIn {
         }
         self.search_at[deck] = self.now + SEARCH_EVERY_SECS;
         self.seats[deck] = None;
+        self.doubles[deck] = None;
         Some(std::mem::take(&mut self.search[deck]))
     }
 
@@ -432,7 +446,48 @@ impl StandIn {
             *trying = false;
             self.seats[deck] = None;
             self.search[deck] = 0.0;
+            self.doubles[deck] = None;
         }
+    }
+
+    /// Deck `to` has become a copy of deck `from`, standing at `at` (track
+    /// frames): its record does what the other's does, at once, and it has the
+    /// same cue point. `source` is whether the other plays and how fast, for
+    /// one that is off its platter; `on_platter` whether the copy is on its.
+    pub(crate) fn double(
+        &mut self,
+        from: usize,
+        to: usize,
+        source: Option<(bool, f64)>,
+        on_platter: bool,
+        at: f64,
+    ) {
+        self.new_track(to);
+        self.cues[to] = self.cues[from];
+        if !on_platter {
+            return;
+        }
+        let (on, tempo) = source.unwrap_or_else(|| {
+            let platter = &self.platters[from];
+            // CUE held is a try, not a tune that plays.
+            (platter.is_running() && !self.trying[from], platter.tempo())
+        });
+        self.platters[to].go_like(on, tempo);
+        if on {
+            self.doubles[to] = Some((tempo, self.now + DOUBLE_SECS));
+        } else {
+            self.seats[to] = Some((at, self.now + SEAT_SECS));
+        }
+    }
+
+    /// How fast deck `deck` runs by itself this block, if it does.
+    pub(crate) fn runs_by_itself(&mut self, deck: usize) -> Option<f64> {
+        let (tempo, until) = self.doubles[deck]?;
+        if self.now > until || self.platters[deck].is_held() {
+            self.doubles[deck] = None;
+            return None;
+        }
+        Some(tempo)
     }
 
     /// Turn both platters for `frames` and put their signal where the decks

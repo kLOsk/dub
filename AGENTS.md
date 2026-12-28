@@ -106,7 +106,8 @@ crates/
                      stall-check (keep the interface waiting on purpose, then time the reopening) /
                      loopback (a recorded take out of one pair of the interface, another
                      pair recorded: the turntable with no hands) / rig-coach (the rig
-                     checklist read aloud; `make rig`) / loop-check / echo-check /
+                     checklist read aloud; `make rig`) / rig-walk (its timecode
+                     items with no key: the records say when a step is done; `make rig-walk`) / loop-check / echo-check /
                      thru-check / dropout-check / thru-tempo (what those takes did) /
                      timecode-gen (the rig's needle lift, hand stop, scratch and pitch
                      steps as a timecode WAV for the loop) / draw-check (what the
@@ -118,8 +119,10 @@ crates/
 
 apple/               SwiftUI + AppKit shell (M0.5+).
 tools/rt-audit/      RT-thread allocation auditor (binary tool).
+tools/launch-art/    Draws the launch screen's record into apple/Dub/Resources/Launch, and the app icon
+                     out of the same sticker (`scripts/generate-app-icon.sh`).
 tools/rig-art/       Draws the DUB FX table's pictures into apple/Dub/Resources/Rig (its README says how).
-tools/samples/       Renders the sounds Dub comes with into apple/Dub/Resources/Samples; its README says what
+tools/samples/       Renders the sounds and the tune Dub comes with into apple/Dub/Resources/{Samples,Tunes}; its README says what
                      may go in (Daniel heard and picked it; ours, or ours to pass on).
 docs/                README.md (routing guide — which doc to load for a task) + UI-BACKLOG.md.
   spec/              PRD.md (forward-looking spec), PRD-BEATS.md, ARCHITECTURE.md,

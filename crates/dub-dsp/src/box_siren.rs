@@ -16,6 +16,9 @@
 //!   diode: quick one way, slow the other. That unevenness *is* the wail.
 //! - **Pitch in octaves**, as an RC oscillator's is, with a little drift.
 //!
+//! One thing the old boxes could not do: given a beat ([`BoxSiren::set_beat`])
+//! the sweep keeps to it, as the laser and the echo do (Daniel, 2026-12-28).
+//!
 //! No schematic was published and none was copied: the shapes are from
 //! public descriptions of the circuits, the pitches and speeds were picked by
 //! ear against the listening bench Daniel chose from.
@@ -119,6 +122,18 @@ pub fn box_patch(id: usize) -> &'static BoxPatch {
     &BOX_PATCHES[id.min(BOX_PATCH_COUNT - 1)]
 }
 
+/// Sweeps a beat may hold, most first. No dotted lengths, which would trip
+/// over the tune.
+const SWEEPS_PER_BEAT: [f32; 4] = [4.0, 2.0, 1.0, 0.5];
+/// The beats after which every one of them starts over.
+const LONGEST_SWEEP_BEATS: f64 = 2.0;
+
+/// The one of [`SWEEPS_PER_BEAT`] nearest `want`, by ratio.
+fn sweeps_per_beat(want: f32) -> f32 {
+    let nearest = |n: &f32| want >= n * std::f32::consts::FRAC_1_SQRT_2;
+    SWEEPS_PER_BEAT.into_iter().find(nearest).unwrap_or(0.5)
+}
+
 /// The shortest a press sounds. A key tapped for 20 ms is a stab, not a tick.
 const MIN_HOLD_SECS: f32 = 0.12;
 /// Fades of the box's own gate: fast on, a short fall off.
@@ -163,6 +178,14 @@ pub struct BoxSiren {
     volume: Glide,
     glide_coeff: f32,
 
+    /// The deck's beat in seconds, 0 for none: the sweep runs free.
+    beat_secs: f32,
+    /// Beats since the key went down, within [`LONGEST_SWEEP_BEATS`]. The
+    /// sweep is read off it, so the knob changes how many fit a beat and
+    /// never where they fall.
+    beats: f64,
+    per_beat: f32,
+
     lfo: f32,
     cap: f32,
     phase: f32,
@@ -196,6 +219,9 @@ impl BoxSiren {
             volume: Glide::new(1.0),
             // ~10 ms: a turn of the knob bends the pitch, never steps it.
             glide_coeff: one_pole_coeff(16.0, sr),
+            beat_secs: 0.0,
+            beats: 0.0,
+            per_beat: 1.0,
             lfo: 0.0,
             cap: 0.0,
             phase: 0.0,
@@ -214,6 +240,28 @@ impl BoxSiren {
         }
     }
 
+    /// The beat the next press keeps its sweeps on, in ms (0 = none: the
+    /// tone's own pace). RT-safe.
+    pub fn set_beat(&mut self, beat_ms: f32) {
+        self.beat_secs = beat_ms.max(0.0) * 0.001;
+        self.fit_sweep();
+    }
+
+    /// Time from one sweep to the next, ms.
+    #[must_use]
+    pub fn sweep_ms(&self) -> f32 {
+        if self.beat_secs > 0.0 {
+            1_000.0 * self.beat_secs / self.per_beat
+        } else {
+            1_000.0 / (self.patch.rate_hz * self.speed.target())
+        }
+    }
+
+    fn fit_sweep(&mut self) {
+        let own = self.patch.rate_hz * self.speed.target();
+        self.per_beat = sweeps_per_beat(own * self.beat_secs);
+    }
+
     /// Hold tone `id` down. Pressed over a tone still sounding, the pitch
     /// slides to the new one and nothing clicks. RT-safe.
     pub fn press(&mut self, id: usize) {
@@ -227,6 +275,8 @@ impl BoxSiren {
         }
         self.volume.set(self.patch.volume, silent);
         self.lfo = 0.0;
+        self.beats = 0.0;
+        self.fit_sweep();
         self.pressed = true;
         self.hold_left = self.min_hold;
     }
@@ -248,6 +298,7 @@ impl BoxSiren {
     pub fn set_speed(&mut self, speed: f32) {
         self.speed
             .set(speed.clamp(0.25, 4.0), self.env <= ENV_FLOOR);
+        self.fit_sweep();
     }
 
     /// Whether anything is sounding.
@@ -288,11 +339,24 @@ impl BoxSiren {
         self.hold_left = self.hold_left.saturating_sub(1);
 
         // The LFO: a square, and the capacitor it charges.
-        let lfo_inc = self.patch.rate_hz * speed * self.dt;
-        self.lfo += lfo_inc;
-        if self.lfo >= 1.0 {
-            self.lfo -= 1.0;
-        }
+        let lfo_inc = if self.beat_secs > 0.0 {
+            let beat_inc = self.dt / self.beat_secs;
+            self.beats += f64::from(beat_inc);
+            if self.beats >= LONGEST_SWEEP_BEATS {
+                self.beats -= LONGEST_SWEEP_BEATS;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let sweeps = (self.beats * f64::from(self.per_beat)) as f32;
+            self.lfo = sweeps - sweeps.floor();
+            beat_inc * self.per_beat
+        } else {
+            let inc = self.patch.rate_hz * speed * self.dt;
+            self.lfo += inc;
+            if self.lfo >= 1.0 {
+                self.lfo -= 1.0;
+            }
+            inc
+        };
         let high = self.lfo < high_for;
         let pulse_tone = self.patch.tone == BoxTone::Pulse;
         let target = if high && held && !pulse_tone {
@@ -508,6 +572,91 @@ mod tests {
         assert!((now / was - 0.65).abs() < 0.03, "{was} Hz became {now} Hz");
     }
 
+    /// Frames at which a sweep starts, of `frames` rendered one by one.
+    fn sweep_starts(v: &mut BoxSiren, frames: usize) -> Vec<usize> {
+        let mut last = v.lfo;
+        let mut starts = Vec::new();
+        let mut frame = [0.0_f32; 2];
+        for n in 0..frames {
+            v.process_block(&mut frame, 2, 0);
+            if v.lfo < last {
+                starts.push(n);
+            }
+            last = v.lfo;
+        }
+        starts
+    }
+
+    /// Given a beat, every tone sweeps on it from the press on, near the pace
+    /// it has by itself, however long it is held.
+    #[test]
+    fn with_a_beat_the_sweeps_fall_on_it() {
+        for bpm in [62.0_f32, 75.0, 90.0, 110.0, 140.0, 174.0] {
+            let beat = 60.0 / bpm;
+            for id in 0..BOX_PATCH_COUNT {
+                for speed in [1.0_f32, 0.65] {
+                    let mut v = BoxSiren::new(SR);
+                    v.set_speed(speed);
+                    v.press(id);
+                    let own = v.sweep_ms();
+                    v.set_beat(beat * 1_000.0);
+                    v.press(id);
+                    let on = v.sweep_ms();
+                    let name = box_patch(id).name;
+                    let ratio = (on / own).max(own / on);
+                    assert!(ratio < 1.42, "{name} at {bpm}: {on} ms, by itself {own}");
+                    let per_beat = beat * 1_000.0 / on;
+                    assert!(SWEEPS_PER_BEAT.iter().any(|n| (n - per_beat).abs() < 1e-3));
+                    let starts = sweep_starts(&mut v, secs(4.0));
+                    assert!(starts.len() > 2, "{name} at {bpm}: {} sweeps", starts.len());
+                    for (k, &at) in starts.iter().enumerate() {
+                        #[allow(clippy::cast_precision_loss)]
+                        let (at, want) = (at as f32, (k + 1) as f32 * on * 0.001 * SR);
+                        assert!((at - want).abs() < 3.0, "{name} at {bpm}: {at}, not {want}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The knob turned under a held key changes how many sweeps a beat has;
+    /// those that follow are where they would have been all along.
+    #[test]
+    fn the_knob_never_takes_a_held_siren_off_the_beat() {
+        let beat = 60.0 / 75.0_f32;
+        let mut v = BoxSiren::new(SR);
+        v.set_beat(beat * 1_000.0);
+        v.press(0);
+        let first = v.sweep_ms();
+        let turned = secs(0.83);
+        let _ = sweep_starts(&mut v, turned);
+        v.set_speed(0.5);
+        let then = v.sweep_ms();
+        assert!(then > first * 1.9, "{first} ms stayed {then}");
+        let every = then * 0.001 * SR;
+        let starts = sweep_starts(&mut v, secs(4.0));
+        assert!(starts.len() > 6);
+        // The turn itself may start one early.
+        for &at in starts.iter().filter(|at| **at > 1) {
+            #[allow(clippy::cast_precision_loss)]
+            let sweeps = (turned + at) as f32 / every;
+            let off = (sweeps - sweeps.round()).abs() * every;
+            assert!(off < 3.0, "{off} frames off the beat");
+        }
+    }
+
+    /// A press without a beat goes back to the tone's own pace.
+    #[test]
+    fn without_a_beat_the_sweep_is_its_own() {
+        let mut v = BoxSiren::new(SR);
+        v.set_beat(800.0);
+        v.press(1);
+        assert!((v.sweep_ms() - 400.0).abs() < 1e-2);
+        v.set_beat(0.0);
+        v.press(1);
+        assert!((v.sweep_ms() - 1_000.0 / 2.89).abs() < 1e-2);
+    }
+
     /// Between a sine (nothing above 1.5 kHz) and a raw square: warm.
     #[test]
     fn it_is_a_rounded_square_and_not_a_sine() {
@@ -541,6 +690,18 @@ mod tests {
         all.extend(render(&mut v, secs(0.02)));
         v.press(0);
         all.extend(render(&mut v, secs(0.2)));
+        v.release();
+        all.extend(render(&mut v, secs(0.4)));
+        // On a beat, with the knob stepping the sweep from one length to
+        // the next in the middle of one.
+        v.set_beat(800.0);
+        for id in 0..BOX_PATCH_COUNT {
+            v.set_speed(1.0);
+            v.press(id);
+            all.extend(render(&mut v, secs(0.33)));
+            v.set_speed(0.5);
+            all.extend(render(&mut v, secs(0.27)));
+        }
         v.release();
         all.extend(render(&mut v, secs(0.4)));
         assert!(
@@ -606,6 +767,7 @@ mod tests {
         let mut out = vec![0.0_f32; 512];
         assert_no_alloc::assert_no_alloc(|| {
             for id in 0..BOX_PATCH_COUNT {
+                v.set_beat(if id % 2 == 0 { 0.0 } else { 800.0 });
                 v.press(id);
                 v.set_speed(0.7);
                 for _ in 0..40 {

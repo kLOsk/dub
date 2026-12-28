@@ -11,6 +11,14 @@ struct SampleSlot: Codable, Equatable {
     /// The DJ's own name for the pad, set with Rename…; `nil` shows the
     /// filename. Optional so a table persisted before it decodes as-is.
     var name: String?
+    /// Whether its Quick Scratch record brings the sound back as the platter
+    /// comes round, `nil` for what its length makes of it; and how many
+    /// semitones it is tuned. Optional for the same reason.
+    var everyTurn: Bool?
+    var tone: Int?
+    /// The colour of its Quick Scratch sleeve, out of the palette the tracks
+    /// are labelled with (`DubColor.trackLabel`); `nil` is plain card.
+    var color: String?
 
     init(url: URL, quickScratch: Int? = nil, name: String? = nil) {
         self.url = url
@@ -162,7 +170,8 @@ struct SampleBank: Equatable {
     /// Put `url` in slot `index`, replacing whatever was there. Dropping
     /// onto a full slot is the same gesture as filling an empty one, and
     /// the slot keeps its Quick Scratch tag — the tag names the pad, not
-    /// the file. A name does not survive: it named the sound that left.
+    /// the file. A name does not survive, nor a sleeve's colour: they went
+    /// with the sound that left.
     mutating func load(_ url: URL, into index: Int) {
         guard slots.indices.contains(index) else { return }
         slots[index] = SampleSlot(url: url, quickScratch: slots[index]?.quickScratch)
@@ -199,6 +208,47 @@ struct SampleBank: Equatable {
             }
         }
         slots[index]?.quickScratch = pad
+    }
+
+    /// The colour of the sleeve slot `index` stands in on its pad.
+    func color(_ index: Int) -> String? {
+        slots.indices.contains(index) ? slots[index]?.color : nil
+    }
+
+    mutating func setColor(_ token: String?, for index: Int) {
+        guard slots.indices.contains(index) else { return }
+        slots[index]?.color = token
+    }
+
+    // MARK: - The scratch record
+
+    /// How a slot's sample is pressed for scratching.
+    struct Pressing: Equatable {
+        /// `nil`: a sample of up to two turns comes back, a longer one plays
+        /// once.
+        var everyTurn: Bool?
+        var tone = 0
+    }
+
+    /// How far TONE goes, either way: the engine's own limit.
+    static let toneRange = 12
+
+    /// `nil` for a slot no Quick Scratch pad plays.
+    func pressing(_ index: Int) -> Pressing? {
+        guard slots.indices.contains(index), let slot = slots[index], slot.quickScratch != nil
+        else { return nil }
+        return Pressing(everyTurn: slot.everyTurn, tone: slot.tone ?? 0)
+    }
+
+    mutating func setEveryTurn(_ on: Bool, for index: Int) {
+        guard slots.indices.contains(index) else { return }
+        slots[index]?.everyTurn = on
+    }
+
+    mutating func setTone(_ semitones: Int, for index: Int) {
+        guard slots.indices.contains(index) else { return }
+        let held = min(max(semitones, -Self.toneRange), Self.toneRange)
+        slots[index]?.tone = held == 0 ? nil : held
     }
 
     /// Display name for a slot — the filename, which is what a DJ

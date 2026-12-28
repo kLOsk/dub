@@ -124,6 +124,7 @@ final class DubKeymapStore: ObservableObject {
         {
             midi.off = stored
         }
+        giveBackShifts()
         rebuild()
         readMidi()
     }
@@ -167,7 +168,7 @@ final class DubKeymapStore: ObservableObject {
     /// Bind `action` to a control on a controller, taking it away from
     /// whatever it played before.
     func bind(_ action: DubAction, to binding: MidiBinding) {
-        guard action.isRemappable else { return }
+        guard action.isRemappable, !binding.control.isShift else { return }
         var next = midi
         next.own = next.own.filter { $0.value.control != binding.control }
         if KontrolMap.given[binding.control] == MidiTarget(action: action, style: binding.style) {
@@ -197,6 +198,23 @@ final class DubKeymapStore: ObservableObject {
     /// The map as it was, after a control that was taken for another.
     func putBackMidi(_ map: MidiMap) {
         midi = map
+        persistMidi()
+    }
+
+    /// Until 2026-12-28 a SHIFT was taken for a button like any other, and
+    /// then was no SHIFT any more. What such a map took goes back.
+    private func giveBackShifts() {
+        let mistaken = midi.own.filter { $0.value.control.isShift }
+        guard !mistaken.isEmpty else { return }
+        var next = midi
+        for (id, binding) in mistaken {
+            next.own[id] = nil
+            next.off = next.off.filter { control in
+                control.device != binding.control.device || KontrolMap.given[control]?.action.id != id
+                    || next.own.values.contains { $0.control == control }
+            }
+        }
+        midi = next
         persistMidi()
     }
 

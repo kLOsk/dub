@@ -65,8 +65,14 @@ targets:
         excludes:
           - "Info.plist"
           - "Dub.entitlements"
+          - "Resources/Launch"
           - "Resources/Rig"
           - "Resources/Samples"
+          - "Resources/Tunes"
+      # The launch screen's record (`tools/launch-art`).
+      - path: Dub/Resources/Launch
+        type: folder
+        buildPhase: resources
       # The DUB FX table's pictures (`tools/rig-art`), as a folder: the app
       # finds them by the names in its rig.json.
       - path: Dub/Resources/Rig
@@ -75,6 +81,10 @@ targets:
       # The sounds Dub comes with (`tools/samples`), as a folder: the library
       # copies all of it, whose they are included.
       - path: Dub/Resources/Samples
+        type: folder
+        buildPhase: resources
+      # The tune Dub comes with, out of the same tool.
+      - path: Dub/Resources/Tunes
         type: folder
         buildPhase: resources
       # Rounded-rect .icns with alpha corners. actool's catalog compile is
@@ -87,7 +97,7 @@ targets:
       # where a user reaches it.
       - path: Dub/Resources/Acknowledgments.html
         buildPhase: resources
-    # App icon + About splash live in the asset catalog; XcodeGen
+    # The app icon lives in the asset catalog; XcodeGen
     # compiles `.xcassets` from the sources tree automatically.
     info:
       path: Dub/Info.plist

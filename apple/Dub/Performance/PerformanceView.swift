@@ -356,6 +356,7 @@ struct PerformanceView: View {
     /// from what the header showed before it moved.
     func deckColumnState(side: DeckSide) -> DeckColumnState {
         let deck = (side == .a) ? model.deckA : model.deckB
+        let parked = model.quickScratchParkedDeck(side)
         return DeckColumnState(
             side: side,
             header: DeckColumnHeader(
@@ -370,9 +371,10 @@ struct PerformanceView: View {
                         playingOn: scratch.doubledTo.flatMap { other in
                             let theirs = (other == .a) ? model.deckA : model.deckB
                             return theirs.sourceURL != nil
-                                && theirs.sourceURL == quickScratchParkedURL(side)
+                                && theirs.sourceURL == parked?.sourceURL
                                 ? other : nil
-                        })
+                        },
+                        parkedLength: Int((parked?.durationSecs ?? 0).rounded(.down)))
                 }),
             cues: (0..<DeckState.hotCueCount).map {
                 CueSlotState(
@@ -402,11 +404,27 @@ struct PerformanceView: View {
                     name: slot.flatMap { model.sampleBank.label($0) },
                     engaged: deck.quickScratch?.pad == pad,
                     legend: DubKeymap.legend(for: .quickScratch(side, pad)),
-                    fault: slot.flatMap { model.sampleFaults[$0] })
+                    fault: slot.flatMap { model.sampleFaults[$0] },
+                    cover: slot.flatMap { model.scratchCovers[$0] },
+                    color: slot.flatMap { model.sampleBank.color($0) })
             },
             fxAvailable: model.dubFxAvailable && side == WaveformAppModel.dubFxSide,
             controllerPlays: model.isOnController ? deck.controllerPlays : nil,
-            echoLegend: DubKeymap.legend(for: .echoOut(side)))
+            echoLegend: DubKeymap.legend(for: .echoOut(side)),
+            record: scratchRecordState(deck))
+    }
+
+    /// EVERY TURN and TONE as the pad has them, so a press shows at once;
+    /// the rest as the engine pressed it.
+    private func scratchRecordState(_ deck: DeckState) -> ScratchRecordState? {
+        guard let scratch = deck.quickScratch, let record = scratch.record else { return nil }
+        let pad = model.sampleBank.pressing(scratch.slot)
+        return ScratchRecordState(
+            name: deck.trackTitle ?? "", pad: scratch.pad,
+            color: model.sampleBank.color(scratch.slot),
+            everyTurn: pad?.everyTurn ?? record.everyTurn, turns: Int(record.turns),
+            semitones: pad?.tone ?? Int(record.semitones), soundSecs: record.soundSecs,
+            line: model.scratchLineEnabled)
     }
 
     /// Where a THRU deck's record comes in, as the DJ patched it: the
@@ -417,12 +435,6 @@ struct PerformanceView: View {
             .replacingOccurrences(of: " ", with: "")
         let device = model.selectedInputDevice?.name ?? model.performanceDevices.first?.name
         return [device, pair.isEmpty ? nil : "IN \(pair)"].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// The file the deck parked for a quick scratch, so the header can
-    /// tell whether the other deck is still playing it.
-    private func quickScratchParkedURL(_ side: DeckSide) -> URL? {
-        model.quickScratchParkedSourceURL(side)
     }
 
     /// Pure forwarders into the model, as with `headerCallbacks`. The
@@ -462,6 +474,11 @@ struct PerformanceView: View {
             onScratch: { pad in model.toggleQuickScratch(side, pad: pad) },
             onRenameScratch: { pad in
                 if let index = model.sampleBank.quickScratchSlot(pad: pad) { renameSample(index) }
+            },
+            onColorScratch: { pad, color in
+                if let index = model.sampleBank.quickScratchSlot(pad: pad) {
+                    model.sampleBank.setColor(color, for: index)
+                }
             },
             // Select Internal *and* start playing, which is the
             // contract `SourceControlView` documents for the segment
@@ -954,8 +971,8 @@ struct PerformanceView: View {
                 columnWidth: columnWidth,
                 zoom: WaveformZoom.steps[waveZoomIndex])
             // Centre gutter: the phase meter (round 4, `PhaseMeter.swift`)
-            // — Traktor's one-beat meter standing between the strips, the
-            // incoming deck's beat against the master's, late below the
+            // — Traktor's one-beat meter standing between the strips, a
+            // mark for each deck on its own side, late above the
             // line. Tempo is matched by the header numbers and by the two
             // strips scrolling at one speed; this is for the last few
             // milliseconds. It replaced Stillpoint (round 3, kept in

@@ -1,5 +1,5 @@
 #!/bin/zsh
-# RIG-CHECKLIST 3.1 and 9.3 (`loop`): a long run on a timecode deck.
+# RIG-CHECKLIST 3.1 and 9.9 (`loop`): a long run on a timecode deck.
 #
 # Takes back to back into deck A for MINUTES: the pitch-step take (continuous
 # play, −8 … +8 %) and the deck B take (needle drop, ±8 %, scratching). In

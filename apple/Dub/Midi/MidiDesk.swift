@@ -56,6 +56,9 @@ final class MidiDesk: ObservableObject {
     private var before: DubKeymapStore.MidiMap?
     /// Each SHIFT that is held.
     private var shifts: Set<MidiControl> = []
+    /// The buttons that went down with one, on a controller that does not
+    /// say so itself.
+    private var downWithShift: Set<MidiControl> = []
 
     private let show: (KontrolDigits) -> Void
     private var digits = KontrolDigits.dark
@@ -65,9 +68,6 @@ final class MidiDesk: ObservableObject {
     private static let knobShownSecs: TimeInterval = 1.2
 
     private var store: DubKeymapStore { .shared }
-
-    /// Every SHIFT there is, which is the keyboard's ⇧ until it is mapped.
-    private static let shiftKeys = KontrolLayout.shifts + Flx2.shifts
 
     /// `send` and `show` are for a test to listen in; without them the
     /// lights go out through CoreMIDI and USB.
@@ -121,6 +121,7 @@ final class MidiDesk: ObservableObject {
         if devices != now { devices = now }
         store.controllers = now
         shifts = shifts.filter { !gone.contains($0.device) }
+        downWithShift = downWithShift.filter { !gone.contains($0.device) }
         // One that comes back has forgotten them.
         digits = .dark
         if new.contains(Flx2.device) { rigLights.forget() }
@@ -129,21 +130,28 @@ final class MidiDesk: ObservableObject {
         showLights()
     }
 
-    func hear(_ events: [MidiEvent], at now: TimeInterval) {
+    func hear(_ said: [MidiEvent], at now: TimeInterval) {
         guard let hands else { return }
-        for event in events where Self.shiftKeys.contains(event.control) {
-            if event.isOn { shifts.insert(event.control) } else { shifts.remove(event.control) }
+        let isMapping = hands.mapMode || hands.mapArmed != nil || learner.isUnsure(at: now)
+        var events: [MidiEvent] = []
+        for event in said {
+            if event.control.isShift {
+                if event.isOn { shifts.insert(event.control) } else { shifts.remove(event.control) }
+            } else {
+                events.append(withShift(event, isMapping: isMapping))
+            }
         }
-        if hands.mapMode || hands.mapArmed != nil || learner.isUnsure(at: now) {
+        if isMapping {
             // Only while mapping: it redraws the surface.
-            if let last = events.last(where: { $0.control.printed != nil }) { store.inHand = last.control.device }
+            if let last = said.last(where: { $0.control.printed != nil }) { store.inHand = last.control.device }
             for event in events {
                 learn(event, at: now)
                 player.overhear(event, at: now)
             }
         } else {
             let moves = player.play(events, at: now, map: store.midiMap)
-            carryOut(moves)
+            let spent = Set(events.map(\.control).filter(takesShift).map(\.device))
+            carryOut(moves, shift: shifts.contains { !spent.contains($0.device) })
             for move in moves {
                 switch move {
                 case .stand(_, let knob, _), .step(let knob, _): turning = (knob, now + Self.knobShownSecs)
@@ -156,6 +164,32 @@ final class MidiDesk: ObservableObject {
             if let style = map[event.control]?.style { lights.heard(event, style: style) }
         }
         showLights(at: now)
+    }
+
+    // MARK: SHIFT
+
+    private func isShiftHeld(on device: String) -> Bool { shifts.contains { $0.device == device } }
+
+    /// An X1 or an F1 says the same with its SHIFT held; here that is another
+    /// control. While playing only where it has something to do: otherwise it
+    /// is the plain one, and SHIFT a ⇧.
+    private func withShift(_ event: MidiEvent, isMapping: Bool) -> MidiEvent {
+        let plain = event.control
+        guard plain.isKontrol else { return event }
+        var other = event
+        other.control = plain.on(.shift)
+        // It comes up as what it went down as, whichever finger was first.
+        if event.style == .gate, !event.isOn { return downWithShift.remove(plain) == nil ? event : other }
+        guard isShiftHeld(on: plain.device), isMapping || store.midiMap[other.control] != nil else { return event }
+        if event.style == .gate { downWithShift.insert(plain) }
+        return other
+    }
+
+    /// SHIFT is how the DJ gets at this one, and no ⇧ as well: a cue mapped
+    /// here is played, not cleared. In the map the FLX2 comes with it is
+    /// meant to clear.
+    private func takesShift(_ control: MidiControl) -> Bool {
+        control.needsShift && store.midiMap[control] != KontrolMap.given[control]
     }
 
     // MARK: Mapping
@@ -223,11 +257,12 @@ final class MidiDesk: ObservableObject {
 
     // MARK: Playing
 
-    private func carryOut(_ moves: [MidiMove]) {
+    /// `shift` is a SHIFT held on a controller that is nobody's yet.
+    private func carryOut(_ moves: [MidiMove], shift: Bool = false) {
         guard let hands else { return }
         for move in moves {
             switch move {
-            case .press(let action, let times): hands.press(action, times: times, shift: isShifted)
+            case .press(let action, let times): hands.press(action, times: times, shift: shift)
             case .hold(let action): hands.hold(action, down: true)
             case .letGo(let action): hands.hold(action, down: false)
             case .stand(_, let knob, let at):
@@ -243,9 +278,6 @@ final class MidiDesk: ObservableObject {
         }
     }
 
-    /// A SHIFT with a job of its own is no SHIFT.
-    private var isShifted: Bool { shifts.contains { store.midiMap[$0] == nil } }
-
     // MARK: Lights
 
     /// Everything mapped shows what it is doing: a button whether it is on,
@@ -255,24 +287,30 @@ final class MidiDesk: ObservableObject {
         showDigits(at: now)
         guard let hands, !store.midiMap.isEmpty || !lights.isDark else { return }
         var wanted: [MidiControl: MidiGlow] = [:]
-        for (control, target) in store.midiMap where devices.contains(control.device) {
+        for (control, target) in store.midiMap where control.layer == nil && devices.contains(control.device) {
             if case .knob(let knob) = target.action {
                 if let at = hands.position(of: knob) { wanted[control] = MidiGlow(value: UInt8((at * 127).rounded())) }
             } else if target.style.isButton {
-                let isOn = hands.mapMode || hands.isLit(target.action) == true
-                // One Dub reads itself can glow a little: here is something.
-                let isOurs = control.isKontrol
-                wanted[control] = MidiGlow(
-                    value: isOn ? 127 : isOurs && hands.isThere(target.action) ? 1 : 0,
-                    tint: isOurs ? hands.tint(of: target.action) : nil)
+                wanted[control] = glow(target.action, isOurs: control.isKontrol, hands)
             }
         }
-        if !hands.mapMode {
-            for shift in Self.shiftKeys where devices.contains(shift.device) && store.midiMap[shift] == nil {
-                wanted[shift] = MidiGlow(value: shifts.contains(shift) ? 127 : shift.isKontrol ? 1 : 0)
-            }
+        // One light for both: it shows what the finger would get.
+        for (control, target) in store.midiMap where control.layer == .shift && devices.contains(control.device) {
+            guard target.style.isButton, isShiftHeld(on: control.device) || hands.mapMode && wanted[control.plain] == nil
+            else { continue }
+            wanted[control.plain] = glow(target.action, isOurs: true, hands)
+        }
+        for shift in MidiControl.shifts where devices.contains(shift.device) {
+            wanted[shift] = MidiGlow(value: shifts.contains(shift) ? 127 : shift.isKontrol ? 1 : 0)
         }
         send(lights.show(wanted))
+    }
+
+    /// One Dub reads itself can glow a little: here is something.
+    private func glow(_ action: DubAction, isOurs: Bool, _ hands: MidiHands) -> MidiGlow {
+        let isOn = hands.mapMode || hands.isLit(action) == true
+        return MidiGlow(
+            value: isOn ? 127 : isOurs && hands.isThere(action) ? 1 : 0, tint: isOurs ? hands.tint(of: action) : nil)
     }
 
     /// PLAY, CUE and the headphone buttons of a controller that stands in

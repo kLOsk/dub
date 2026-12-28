@@ -39,6 +39,9 @@ struct SecondaryMenuItem {
     let title: String
     /// Draws the check mark — the current choice in a set of options.
     var checked: Bool = false
+    var icon: NSImage?
+    /// Opens these instead of doing something.
+    var submenu: [SecondaryMenuItem] = []
     let action: () -> Void
     /// A separator line; `title` and `action` are ignored.
     var isSeparator: Bool = false
@@ -53,6 +56,30 @@ struct SecondaryMenuItem {
         var item = SecondaryMenuItem("") {}
         item.isSeparator = true
         return item
+    }
+
+    /// "Colour", with the palette the tracks are labelled with.
+    static func color(_ current: String?, pick: @escaping (String?) -> Void) -> SecondaryMenuItem {
+        var item = SecondaryMenuItem("Colour") {}
+        item.submenu = DubColor.trackLabelPalette.map { entry in
+            var swatch = SecondaryMenuItem(entry.token.capitalized, checked: entry.token == current) {
+                pick(entry.token)
+            }
+            swatch.icon = .menuIcon(symbol: "square.fill", tint: NSColor(entry.color))
+            return swatch
+        }
+        var none = SecondaryMenuItem("None", checked: current == nil) { pick(nil) }
+        none.icon = .menuIcon(symbol: "slash.circle")
+        item.submenu += [.separator, none]
+        return item
+    }
+}
+
+extension NSImage {
+    static func menuIcon(symbol: String, tint: NSColor? = nil) -> NSImage? {
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        guard let tint else { return image }
+        return image?.withSymbolConfiguration(SymbolConfiguration(paletteColors: [tint]))
     }
 }
 
@@ -119,25 +146,34 @@ final class SecondaryClickView: NSView {
     private func handle(_ event: NSEvent) {
         switch respond?() {
         case .menu(let items):
-            let menu = NSMenu()
-            menuActions = items.compactMap { item in
-                if item.isSeparator {
-                    menu.addItem(.separator())
-                    return nil
-                }
-                let holder = MenuAction(item.action)
-                let entry = NSMenuItem(
-                    title: item.title, action: #selector(MenuAction.fire), keyEquivalent: "")
-                entry.target = holder
-                entry.state = item.checked ? .on : .off
-                menu.addItem(entry)
-                return holder
-            }
-            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            NSMenu.popUpContextMenu(menu(items), with: event, for: self)
             menuActions = []
         case .handled, nil:
             break
         }
+    }
+
+    func menu(_ items: [SecondaryMenuItem]) -> NSMenu {
+        let menu = NSMenu()
+        for item in items {
+            if item.isSeparator {
+                menu.addItem(.separator())
+                continue
+            }
+            let entry = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
+            entry.image = item.icon
+            entry.state = item.checked ? .on : .off
+            if item.submenu.isEmpty {
+                let holder = MenuAction(item.action)
+                menuActions.append(holder)
+                entry.action = #selector(MenuAction.fire)
+                entry.target = holder
+            } else {
+                entry.submenu = self.menu(item.submenu)
+            }
+            menu.addItem(entry)
+        }
+        return menu
     }
 }
 

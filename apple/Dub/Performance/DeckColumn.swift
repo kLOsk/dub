@@ -105,6 +105,10 @@ struct DeckColumnState: Equatable {
     var controllerPlays: Bool?
     /// The key on ECHO OUT, from the map; `nil` until bound.
     var echoLegend: String?
+    /// The record a Quick Scratch has on the deck, which then *is* the
+    /// column's upper part (`ScratchDeck`). `nil` on a tune, and with it off
+    /// in Preferences.
+    var record: ScratchRecordState?
 }
 
 /// One Quick Scratch pad as the column draws it.
@@ -119,6 +123,10 @@ struct ScratchPadState: Equatable, Identifiable {
     /// The tagged sample's file is gone or unreadable: the pad says so
     /// rather than showing a name that looks ready.
     var fault: SampleFault?
+    /// Its record, as much as sticks out of the sleeve (`ScratchCover`).
+    var cover: CGImage?
+    /// The sleeve's colour, a token of `DubColor.trackLabelPalette`.
+    var color: String?
 
     var id: Int { pad }
 }
@@ -166,6 +174,8 @@ struct ScratchBadge: Equatable {
     /// The deck the tune is playing on meanwhile, when it was doubled
     /// across; `nil` when it is parked silently underneath.
     var playingOn: DeckSide? = nil
+    /// How long the parked tune is, whole seconds.
+    var parkedLength: Int = 0
 }
 
 /// Every write the column makes, as closures — the same shape as
@@ -203,6 +213,8 @@ struct DeckColumnCallbacks {
     var onScratch: (_ pad: Int) -> Void = { _ in }
     /// Rename… on a Quick Scratch pad: renames the SAMPLES slot behind it.
     var onRenameScratch: (_ pad: Int) -> Void = { _ in }
+    /// A colour picked for a Quick Scratch pad's sleeve; `nil` takes it off.
+    var onColorScratch: (_ pad: Int, _ color: String?) -> Void = { _, _ in }
     var onSetInternal: () -> Void = {}
     var onPause: () -> Void = {}
     var onSetTimecode: () -> Void = {}
@@ -249,6 +261,8 @@ struct DeckColumn<Overview: View>: View {
     /// snapshots leave these nil and get a placeholder.
     var liveEngine: DubEngine?
     var liveDeckIdx: UInt64?
+    /// The record and the scratch line, drawn off the engine.
+    var scratchParts = ScratchParts()
     @ViewBuilder var overview: () -> Overview
 
     var body: some View {
@@ -296,8 +310,22 @@ struct DeckColumn<Overview: View>: View {
 
     private var blocks: some View {
         VStack(alignment: .leading, spacing: DubSpacing.sm) {
-            header
-            mapAndPads
+            if let record = state.record {
+                VStack(alignment: .leading, spacing: DubLayout.deckColumnGroupGap) {
+                    ScratchDeck(record: record, side: state.side, parts: scratchParts) {
+                        header
+                    } times: {
+                        times
+                    } map: {
+                        overview()
+                    }
+                    scratchBlock
+                    triggerRow
+                }
+            } else {
+                header
+                mapAndPads
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -377,10 +405,33 @@ struct DeckColumn<Overview: View>: View {
     private func time(
         _ slot: LiveDeckTimeText.Slot, size: CGFloat, weight: NSFont.Weight, colour: Color
     ) -> some View {
-        if let liveEngine, let liveDeckIdx, state.hasTrack {
+        if state.record != nil, state.header.scratch?.playingOn == nil {
+            parkedTime(slot, size: size, colour: colour)
+        } else if let liveEngine, let liveDeckIdx = timedDeck, state.hasTrack {
             LiveDeckTimeText(
                 engine: liveEngine, deckIdx: liveDeckIdx, slot: slot, size: size,
                 weight: weight, color: colour)
+        } else {
+            clockPlaceholder(slot == .remaining ? "-00:00" : "00:00", size: size)
+        }
+    }
+
+    /// Under a scratch the times are the tune's, on the deck it plays on.
+    private var timedDeck: UInt64? {
+        guard state.record != nil else { return liveDeckIdx }
+        return state.header.scratch?.playingOn?.ffiDeckIdx
+    }
+
+    /// The tune waits under the scratch, or goes on there unheard.
+    @ViewBuilder
+    private func parkedTime(_ slot: LiveDeckTimeText.Slot, size: CGFloat, colour: Color) -> some View {
+        if let scratch = state.header.scratch, scratch.parkedTitle != nil, scratch.parkedLength > 0 {
+            let at = min(max(scratch.parkedSecs, 0), scratch.parkedLength)
+            let shown = slot == .remaining ? scratch.parkedLength - at : at
+            Text((slot == .remaining ? "-" : "") + String(format: "%02d:%02d", shown / 60, shown % 60))
+                .font(.system(size: size, weight: .medium, design: .monospaced))
+                .foregroundStyle(colour)
+                .fixedSize()
         } else {
             clockPlaceholder(slot == .remaining ? "-00:00" : "00:00", size: size)
         }
@@ -507,7 +558,11 @@ struct DeckColumn<Overview: View>: View {
         HStack(spacing: 6) {
             deckTile
             sourceSwitch
-            masterChip
+            if state.record != nil {
+                scratchPill
+            } else {
+                masterChip
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
     }
@@ -629,7 +684,8 @@ struct DeckColumn<Overview: View>: View {
             // A quick scratch in progress is a latched state on stage, so
             // the title says so in the deck's own colour rather than
             // quietly showing a sample's name.
-            if state.header.scratch != nil { scratchBadge }
+            // On the record's deck it stands beside the switch.
+            if state.header.scratch != nil, state.record == nil { scratchBadge }
             Text(state.header.trackTitle ?? emptyTitle)
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(
@@ -645,6 +701,19 @@ struct DeckColumn<Overview: View>: View {
     private var emptyTitle: String {
         guard state.isThru else { return "Drop a track here" }
         return state.thruHasRecord ? "Live record" : "Waiting for the needle"
+    }
+
+    /// Where MASTER is on a tune.
+    private var scratchPill: some View {
+        Text("SCRATCH")
+            .font(DubFont.caps)
+            .tracking(DubFont.capsTracking)
+            .foregroundStyle(DubColor.surface0)
+            .fixedSize()
+            .padding(.horizontal, DubSpacing.sm)
+            .frame(height: 20)
+            .background(Capsule(style: .continuous).fill(DubColor.deckTint(state.side)))
+            .allowsHitTesting(false)
     }
 
     private var scratchBadge: some View {
@@ -669,12 +738,12 @@ struct DeckColumn<Overview: View>: View {
             return state.header.trackArtist ?? ""
         }
         guard let parked = scratch.parkedTitle else { return "The deck was empty" }
+        let place = scratch.playingOn.map { "\(parked) plays on \($0 == .a ? "A" : "B")" }
+        // On the record's deck the times underneath are the tune's own.
+        guard state.record == nil else { return place ?? "\(parked) waits" }
         let secs = scratch.parkedSecs
         let time = "\(secs / 60):\(String(format: "%02d", secs % 60))"
-        if let on = scratch.playingOn {
-            return "\(parked) plays on \(on == .a ? "A" : "B") · \(time)"
-        }
-        return "\(parked) waits at \(time)"
+        return place.map { "\($0) · \(time)" } ?? "\(parked) waits at \(time)"
     }
 
     // MARK: - Hot cues
@@ -705,8 +774,8 @@ struct DeckColumn<Overview: View>: View {
     /// again and the tune comes back; press another while engaged and the
     /// sample swaps, the park untouched.
     ///
-    /// A row of their own since 2026-12-25: they shared one with the loop
-    /// and the echo, 42 pt wide with the names at 9 pt.
+    /// Records in their sleeves since 2026-12-28 (`ScratchPad`): as tiles
+    /// like the hot cues they read as four more of them.
     private var scratchBlock: some View {
         VStack(alignment: .leading, spacing: DubLayout.deckColumnLabelGap) {
             SectionHeading(
@@ -714,104 +783,20 @@ struct DeckColumn<Overview: View>: View {
                 height: DubLayout.deckColumnLabelHeight)
             HStack(spacing: DubSpacing.sm) {
                 ForEach(state.scratch) { pad in
-                    scratchPad(pad)
+                    ScratchPad(
+                        pad: pad, side: state.side, mapping: mapping != nil,
+                        onPress: { callbacks.onScratch(pad.pad) },
+                        onRename: { callbacks.onRenameScratch(pad.pad) },
+                        onColor: { callbacks.onColorScratch(pad.pad, $0) })
                 }
             }
         }
-    }
-
-    /// The key and the sample's name: what to press and what it does. The
-    /// one on the deck is lit in the deck's tint.
-    ///
-    /// The pads drew their sample's shape too, with the needle across it,
-    /// until 2026-12-27. While one plays the big waveform *is* that sample,
-    /// so the small one said nothing more, and following the needle in it
-    /// cost the window a layout pass a frame. Lower than the hot cues, so
-    /// the two rows do not read as one bank.
-    private func scratchPad(_ pad: ScratchPadState) -> some View {
-        let tint = DubColor.deckTint(state.side)
-        let bound = pad.name != nil
-        return scratchFace(pad, tint: tint)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .frame(height: DubLayout.deckColumnScratchPadHeight)
-            .background(
-                pad.engaged ? tint.opacity(0.26) : bound ? DubColor.surface0 : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DubRadius.panel, style: .continuous)
-                    .strokeBorder(
-                        pad.engaged ? tint
-                            : pad.fault != nil ? DubColor.stateError.opacity(0.6) : DubColor.plateEdge,
-                        style: StrokeStyle(lineWidth: pad.engaged ? 2 : 1, dash: bound ? [] : [3, 3])))
-            .contentShape(Rectangle())
-            .onPressDown(enabled: bound) { callbacks.onScratch(pad.pad) }
-            // Only while it is off the deck: a right-click mid-scratch is a
-            // hand that slipped, not a request for a dialog.
-            .onSecondaryClick {
-                guard bound, !pad.engaged else { return .handled }
-                return .menu([
-                    SecondaryMenuItem("Rename…") { callbacks.onRenameScratch(pad.pad) }
-                ])
-            }
-            .help(scratchHelp(pad))
-            .mappable(.quickScratch(state.side, pad.pad))
-    }
-
-    private func scratchFace(_ pad: ScratchPadState, tint: Color) -> some View {
-        HStack(spacing: 7) {
-            scratchCap(pad, tint: tint)
-            if let name = pad.name {
-                if let fault = pad.fault {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(name)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(DubColor.textTertiary)
-                            .lineLimit(1)
-                        SampleFaultBadge(fault: fault)
-                    }
-                } else {
-                    PadName(text: name, oneLine: 13, twoLines: 11)
-                }
-            }
-        }
-        .padding(.horizontal, 7)
-    }
-
-    @ViewBuilder
-    private func scratchCap(_ pad: ScratchPadState, tint: Color) -> some View {
-        if let legend = pad.legend {
-            DubKeycap(
-                key: legend, size: .lead,
-                fill: pad.engaged ? tint : pad.name == nil ? .clear : nil,
-                ink: pad.engaged ? DubColor.surface0
-                    : pad.name == nil ? DubColor.textSecondary : DubColor.textPrimary)
-                .opacity(mapping == nil ? 1 : 0)
-        } else if pad.name == nil {
-            // No key and no sample: the pad's place is all there is to say.
-            Text("\(pad.pad + 1)")
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(DubColor.textPlaceholder)
-                .frame(width: DubKeycap.leadSide)
-        }
-    }
-
-    private func scratchHelp(_ pad: ScratchPadState) -> String {
-        guard let name = pad.name else {
-            return "Quick Scratch \(pad.pad + 1) — tag a sample with it: right-click a "
-                + "SAMPLES tile"
-        }
-        if let fault = pad.fault {
-            return "\(name) — \(fault.sentence)"
-        }
-        return pad.engaged
-            ? "\(name) is on the deck — press to bring the tune back"
-            : "Put \(name) on the deck under the needle; the tune parks and comes back "
-                + "when you press again"
     }
 
     // MARK: - Loop and echo
 
-    /// The loop across the first three pads' columns, ECHO OUT in the
+    /// The loop across the first three pads' columns, or on a scratch what
+    /// there is to set on its record, ECHO OUT in the
     /// fourth. The echo is the one-turntable throw, so a THRU deck has it
     /// in the same place and the loop's stays empty.
     private var triggerRow: some View {
@@ -820,7 +805,12 @@ struct DeckColumn<Overview: View>: View {
             let echo = state.echoEnabled ? pad : 0
             HStack(spacing: DubSpacing.sm) {
                 Group {
-                    if state.isThru {
+                    if let record = state.record {
+                        ScratchRecordControls(
+                            record: record, side: state.side, legends: state.loopLegends,
+                            compact: geo.size.width < 560,
+                            onEveryTurn: callbacks.onToggleLoop, onTone: callbacks.onScaleLoop)
+                    } else if state.isThru {
                         Color.clear
                     } else {
                         loop(compact: geo.size.width < 480)

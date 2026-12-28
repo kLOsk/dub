@@ -1,5 +1,5 @@
 #!/bin/zsh
-# RIG-CHECKLIST 0.10 and 5.1 (`loop`): Echo Out on the next beat, 50 in a row.
+# RIG-CHECKLIST 5.1 and 5.2 (`loop`): Echo Out on the next beat, 50 in a row.
 #
 # Two passes of the same 195 s of the pitch-step take into deck A from the
 # track's start: untouched, then with ECHO OUT pressed (on/off 150 ms apart,

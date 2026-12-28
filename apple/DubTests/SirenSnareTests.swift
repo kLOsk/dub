@@ -44,7 +44,7 @@ final class SirenSnareTests: XCTestCase {
         host.frame = CGRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded()
         assertSnapshot(
-            of: host, as: .image(perceptualPrecision: 0.98), named: name,
+            of: host, as: PixelDiff.view(), named: name,
             file: file, testName: testName, line: line)
     }
 

@@ -56,6 +56,9 @@ struct DeckTempoState: Equatable {
     /// A controller's fader says the tempo (PRD §5.6), so nothing is held
     /// back against a tremor, and a deck that stands shows it too.
     var fromFader = false
+    /// A Quick Scratch record is on: a word has no tempo and no key, so there
+    /// is only the pitch.
+    var onScratchRecord = false
 
     /// A live record has no key to hold and no band to steady.
     var isThru: Bool { thruTempo != nil }
@@ -126,10 +129,20 @@ struct DeckTempoHeader: View {
                     .fill(DubColor.deckTint(state.side))
                     .frame(height: 3)
                 VStack(spacing: 0) {
-                    tempoRow(narrow: narrow)
+                    if state.onScratchRecord {
+                        HStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            pitch(size: narrow ? 17 : Self.narrowBpmSize, narrow: narrow)
+                        }
                         .frame(height: 26)
-                    secondRow(narrow: narrow)
-                        .frame(height: KeyLockChip.height)
+                        Color.clear.frame(height: KeyLockChip.height)
+                            .allowsHitTesting(false)
+                    } else {
+                        tempoRow(narrow: narrow)
+                            .frame(height: 26)
+                        secondRow(narrow: narrow)
+                            .frame(height: KeyLockChip.height)
+                    }
                 }
                 .padding(.horizontal, narrow ? Self.narrowEdge : Self.edge)
             }
@@ -309,25 +322,29 @@ struct DeckTempoHeader: View {
                     action: callbacks.onToggleKeyLock)
                     .mappable(.keyLock(state.side))
                 Spacer(minLength: 0)
-                // Six places: the sign, three digits, the point and a tenth.
-                // A scratch drives the smoothed rate well past ±100 %; on a
-                // narrow strip that is the one reading that may lean over.
-                slot(
-                    state.pitchTenths.map { PitchText.signed($0) },
-                    widest: narrow ? "-88.8" : "-888.8", size: size,
-                    tint: nil, alignment: .trailing,
-                    live: live.map { l in
-                        { [known = state.fromFader, digits = pitchDigits] in
-                            guard let pitch = l.pitch(fromFader: known) else {
-                                digits.forget()
-                                return nil
-                            }
-                            return PitchText.signed(known ? SteadyTenths.nearest(pitch) : digits.tenths(pitch))
-                        }
-                    })
-                    .allowsHitTesting(false)
+                pitch(size: size, narrow: narrow)
             }
         }
+    }
+
+    /// Six places: the sign, three digits, the point and a tenth. A scratch
+    /// drives the smoothed rate well past ±100 %; on a narrow strip that is
+    /// the one reading that may lean over.
+    private func pitch(size: CGFloat, narrow: Bool) -> some View {
+        slot(
+            state.pitchTenths.map { PitchText.signed($0) },
+            widest: narrow ? "-88.8" : "-888.8", size: size,
+            tint: nil, alignment: .trailing,
+            live: live.map { l in
+                { [known = state.fromFader, digits = pitchDigits] in
+                    guard let pitch = l.pitch(fromFader: known) else {
+                        digits.forget()
+                        return nil
+                    }
+                    return PitchText.signed(known ? SteadyTenths.nearest(pitch) : digits.tenths(pitch))
+                }
+            })
+            .allowsHitTesting(false)
     }
 
     /// One number. `widest` is drawn hidden underneath and sets the slot's

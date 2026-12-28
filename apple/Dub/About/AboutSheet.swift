@@ -3,7 +3,7 @@
 //  Dub
 //
 //  Project info panel opened from the status-strip wordmark or
-//  Dub → About Dub. Uses the splash artwork as a hero banner.
+//  Dub → About Dub, under the launch screen's record at rest.
 //  Dismiss with Esc or a click outside the panel.
 //
 
@@ -50,20 +50,20 @@ struct AboutSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            splashHero
+            record
             content
         }
         .frame(width: 520, height: 600)
         .background(DubColor.surface0)
     }
 
-    private var splashHero: some View {
-        Image("AboutSplash")
-            .resizable()
-            .scaledToFit()
+    private var record: some View {
+        LaunchRecord()
+            .frame(height: 305)
             .clipShape(RoundedRectangle(cornerRadius: DubRadius.lg))
             .padding(.horizontal, DubSpacing.lg)
             .padding(.top, DubSpacing.lg)
+            .accessibilityElement()
             .accessibilityLabel("Dub")
     }
 

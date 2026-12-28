@@ -257,7 +257,7 @@ final class ReleaseScreenTests: XCTestCase {
             host.frame = CGRect(origin: .zero, size: size)
             host.layoutSubtreeIfNeeded()
             assertSnapshot(
-                of: host, as: .image(perceptualPrecision: 0.98), named: screen.name)
+                of: host, as: PixelDiff.view(), named: screen.name)
         }
     }
 }

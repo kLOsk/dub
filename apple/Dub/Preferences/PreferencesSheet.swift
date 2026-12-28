@@ -271,6 +271,17 @@ struct PreferencesSheet: View {
     private var decksTab: some View {
         VStack(alignment: .leading, spacing: DubSpacing.xl) {
             group("Over the waveform") { StripControlsLegend() }
+            group("Quick Scratch") {
+                toggleRow(
+                    "Show the record",
+                    "Press a Quick Scratch pad and the deck becomes the record you scratch, with an orange marker where the sound starts. The sound comes back every turn. EVERY TURN and TONE take the loop's place and its keys. Off, the deck stays as it is and the sample plays once, like a track.",
+                    isOn: $model.scratchRecordEnabled)
+                toggleRow(
+                    "Draw your scratch",
+                    "Beside the record, over one bar of the tune. A push goes up, a pull comes down, and thick is loud. Dub can't see the fader on your mixer, so it draws only your hand.",
+                    isOn: model.scratchRecordEnabled ? $model.scratchLineEnabled : .constant(false),
+                    enabled: model.scratchRecordEnabled, last: true)
+            }
             group("Browsing") {
                 toggleRow(
                     "Browse mode",
@@ -336,8 +347,8 @@ struct PreferencesSheet: View {
                     options: model.sirenSnareLabels, selected: model.sirenSnare,
                     enabled: model.sirenEnabled, onChoose: { model.chooseSirenSnare($0) })
                 toggleRow(
-                    "Keep the siren's echo on the beat",
-                    "The DUB knob sets how long the echo is; this moves it to the nearest length on the deck's beat, so the repeats fall in time with the tune. With no tempo on the deck it is the knob's own time.",
+                    "Keep the siren on the beat",
+                    "The tones sweep, the laser fires and the echo repeats at the nearest pace that fits the deck's beat, counted from when you press the key. The DUB knob still makes them slower. With no tempo on the deck, or with this off, they run at their own pace.",
                     isOn: $model.sirenDelaySync, enabled: model.sirenEnabled, last: true)
             }
         }

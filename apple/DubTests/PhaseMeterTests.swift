@@ -2,9 +2,9 @@
 //  PhaseMeterTests.swift
 //  DubTests
 //
-//  The phase meter's maths (round 4): the incoming deck's beat against
-//  the master's, wrapped to half a beat either side, in beats and in
-//  the room's milliseconds; and the canvas in its states.
+//  The phase meter's maths (round 4): deck B's beat against deck A's,
+//  wrapped to half a beat either side, in beats and in the room's
+//  milliseconds; the mark each deck gets; and the canvas in its states.
 //
 
 import SnapshotTesting
@@ -43,7 +43,7 @@ final class PhaseMeterTests: XCTestCase {
         // Against a steady master on its beat: in phase on the band's
         // beat, half a beat out between two.
         band.playheadSecs = 2.44
-        let on = PhaseMeter.frame(a: deck(at: 10.0), b: band, masterIsA: true)
+        let on = PhaseMeter.frame(a: deck(at: 10.0), b: band)
         XCTAssertEqual(on.phaseBeats ?? 1, 0, accuracy: 1e-9)
         XCTAssertTrue(on.locked)
     }
@@ -83,7 +83,7 @@ final class PhaseMeterTests: XCTestCase {
         XCTAssertEqual(moved.beatPhase ?? 0, 0.2, accuracy: 1e-9, "by the stale anchor")
         moved.gridBeats = (0..<200).map { 0.1 + Double($0) * 0.5 }
         XCTAssertEqual(moved.beatPhase ?? 1, 0, accuracy: 1e-9, "on the grid's own beat")
-        let frame = PhaseMeter.frame(a: deck(at: 20.0), b: moved, masterIsA: true)
+        let frame = PhaseMeter.frame(a: deck(at: 20.0), b: moved)
         XCTAssertEqual(frame.phaseBeats ?? 1, 0, accuracy: 1e-9)
 
         // And a grid whose anchor the model never took still has a phase.
@@ -95,25 +95,16 @@ final class PhaseMeterTests: XCTestCase {
         XCTAssertEqual(unanchored.beatPhase ?? 0, 0.5, accuracy: 1e-9)
     }
 
-    /// The old tune echoed out under the new one keeps the new one's time.
-    func testEchoOutKeepsTheMastersTime() {
-        XCTAssertEqual(WaveformAppModel.echoOutTempo(own: 92, master: 96, tapped: nil), 96)
-        XCTAssertEqual(WaveformAppModel.echoOutTempo(own: 92, master: nil, tapped: 100), 92)
-        XCTAssertEqual(WaveformAppModel.echoOutTempo(own: nil, master: nil, tapped: 100), 100)
-        XCTAssertEqual(WaveformAppModel.echoOutTempo(own: nil, master: 0, tapped: nil), 120)
-    }
-
     func testInPhaseReadsZeroAndLocks() {
-        let f = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 4.5), masterIsA: true)
+        let f = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 4.5))
         XCTAssertEqual(f.phaseBeats ?? 1, 0, accuracy: 1e-9)
         XCTAssertEqual(f.phaseMs ?? 1, 0, accuracy: 1e-6)
         XCTAssertTrue(f.locked)
-        XCTAssertFalse(f.incomingIsA, "A is the master, so the marker is B's")
     }
 
     /// B a tenth of a beat behind A: late, negative, 50 ms at 120 BPM.
     func testLateIsNegativeInBeatsAndMilliseconds() {
-        let f = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.95), masterIsA: true)
+        let f = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.95))
         XCTAssertEqual(f.phaseBeats ?? 0, -0.1, accuracy: 1e-9)
         XCTAssertEqual(f.phaseMs ?? 0, -50, accuracy: 1e-6)
         XCTAssertFalse(f.locked)
@@ -122,32 +113,62 @@ final class PhaseMeterTests: XCTestCase {
     /// Past half a beat the nearer beat is the other one: 0.7 ahead reads
     /// as 0.3 behind, and exactly half a beat is +0.5, never −0.5.
     func testWrapsToTheNearerBeat() {
-        let ahead = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 10.35), masterIsA: true)
+        let ahead = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 10.35))
         XCTAssertEqual(ahead.phaseBeats ?? 0, -0.3, accuracy: 1e-9)
-        let half = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 10.25), masterIsA: true)
+        let half = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 10.25))
         XCTAssertEqual(half.phaseBeats ?? 0, 0.5, accuracy: 1e-9)
-        let behindHalf = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.75), masterIsA: true)
+        let behindHalf = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.75))
         XCTAssertEqual(behindHalf.phaseBeats ?? 0, 0.5, accuracy: 1e-9)
     }
 
     /// The beat phase comes from the grid in track time; the platter's
     /// pitch changes only the milliseconds a beat is worth in the room.
     func testPitchScalesMillisecondsNotBeats() {
-        let flat = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.9), masterIsA: true)
-        let fast = PhaseMeter.frame(a: deck(at: 10.0, pitch: 10), b: deck(at: 9.9), masterIsA: true)
+        let flat = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.9))
+        let fast = PhaseMeter.frame(a: deck(at: 10.0, pitch: 10), b: deck(at: 9.9, pitch: 10))
         XCTAssertEqual(flat.phaseBeats ?? 0, fast.phaseBeats ?? 1, accuracy: 1e-9)
         XCTAssertEqual(flat.phaseMs ?? 0, -100, accuracy: 1e-6)
         XCTAssertEqual(fast.phaseMs ?? 0, -100 / 1.1, accuracy: 1e-6)
     }
 
-    /// The master is the reference: swap it and the sign flips, and the
-    /// marker changes hands.
-    func testMasterIsTheReference() {
-        let aMaster = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.95), masterIsA: true)
-        let bMaster = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.95), masterIsA: false)
-        XCTAssertEqual(aMaster.phaseBeats ?? 0, -(bMaster.phaseBeats ?? 0), accuracy: 1e-9)
-        XCTAssertFalse(aMaster.incomingIsA)
-        XCTAssertTrue(bMaster.incomingIsA)
+    /// Two tempos, two beat lengths: the milliseconds are the longer
+    /// beat's, so green never claims more than is there.
+    func testUnequalTemposAreReadByTheLongerBeat() {
+        let f = PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.95, pitch: -10))
+        XCTAssertEqual(f.phaseMs ?? 0, -0.1 * 500 / 0.9, accuracy: 1e-6)
+    }
+
+    /// Each deck reads its own mark: the late record's is above the line,
+    /// the other's as far below it, and swapping the records swaps the
+    /// marks. Which deck was started last, the master, changes nothing —
+    /// it did, and the mark read the wrong way round for the record just
+    /// brought in (Daniel, 2026-12-28).
+    func testEachDeckHasItsOwnMarkAndTheyStandLikeASeesaw() throws {
+        let g = PhaseMeterCanvas.geometry(CGSize(width: DubLayout.phaseMeterGutterWidth, height: 560))
+        for lateSide in [DeckSide.a, .b] {
+            let f = lateSide == .a
+                ? PhaseMeter.frame(a: deck(at: 9.95), b: deck(at: 10.0))
+                : PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.95))
+            let earlySide: DeckSide = lateSide == .a ? .b : .a
+            XCTAssertEqual(try XCTUnwrap(f.ownPhase(lateSide)), -0.1, accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(f.ownPhase(earlySide)), 0.1, accuracy: 1e-9)
+            let phi = try XCTUnwrap(f.phaseBeats)
+            let late = g.markRect(lateSide, phi: phi).midY - g.lineY
+            XCTAssertLessThan(late, 0, "the late record's mark is above the line")
+            XCTAssertEqual(g.markRect(earlySide, phi: phi).midY - g.lineY, -late, accuracy: 1e-9)
+        }
+    }
+
+    /// Pushing a late record brings its own mark down onto the line, on
+    /// whichever deck the hand is.
+    func testPushingARecordBringsItsOwnMarkDown() throws {
+        let g = PhaseMeterCanvas.geometry(CGSize(width: DubLayout.phaseMeterGutterWidth, height: 560))
+        let before = try XCTUnwrap(PhaseMeter.frame(a: deck(at: 9.90), b: deck(at: 10.0)).phaseBeats)
+        let after = try XCTUnwrap(PhaseMeter.frame(a: deck(at: 9.95), b: deck(at: 10.0)).phaseBeats)
+        XCTAssertGreaterThan(g.markRect(.a, phi: after).midY, g.markRect(.a, phi: before).midY)
+        let beforeB = try XCTUnwrap(PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.90)).phaseBeats)
+        let afterB = try XCTUnwrap(PhaseMeter.frame(a: deck(at: 10.0), b: deck(at: 9.95)).phaseBeats)
+        XCTAssertGreaterThan(g.markRect(.b, phi: afterB).midY, g.markRect(.b, phi: beforeB).midY)
     }
 
     /// No grid on either side, no phase — and a paused deck cannot lock,
@@ -155,39 +176,65 @@ final class PhaseMeterTests: XCTestCase {
     func testNoGridNoPhaseAndPausedNeverLocks() {
         var ungridded = deck(at: 3)
         ungridded.gridAnchorSecs = nil
-        XCTAssertNil(PhaseMeter.frame(a: ungridded, b: deck(at: 3), masterIsA: true).phaseBeats)
+        XCTAssertNil(PhaseMeter.frame(a: ungridded, b: deck(at: 3)).phaseBeats)
         var empty = PhaseMeterInputs()
         empty.hasTrack = false
-        XCTAssertNil(PhaseMeter.frame(a: deck(at: 3), b: empty, masterIsA: true).phaseBeats)
-        let paused = PhaseMeter.frame(a: deck(at: 10), b: deck(at: 10, playing: false), masterIsA: true)
+        XCTAssertNil(PhaseMeter.frame(a: deck(at: 3), b: empty).phaseBeats)
+        let paused = PhaseMeter.frame(a: deck(at: 10), b: deck(at: 10, playing: false))
         XCTAssertEqual(paused.phaseBeats ?? 1, 0, accuracy: 1e-9)
         XCTAssertFalse(paused.locked)
+        XCTAssertFalse(paused.bothPlaying, "and its marks are faint")
+        XCTAssertTrue(PhaseMeter.frame(a: deck(at: 10), b: deck(at: 10)).bothPlaying)
     }
 
-    /// The live marker is a layer over a canvas drawn once, so the two
-    /// must agree on where the track is: in phase sits on the line, half
-    /// a beat either way at an end of the track.
-    func test_markerGeometry_sitsOnTheDrawnTrack() {
-        let g = PhaseMeterCanvas.geometry(CGSize(width: DubLayout.phaseMeterGutterWidth, height: 560))
-        XCTAssertEqual(g.markerRect(phi: 0).midY, g.lineY, accuracy: 1e-9)
-        XCTAssertEqual(g.markerRect(phi: -0.5).midY, g.track.maxY, accuracy: 1e-9)
-        XCTAssertEqual(g.markerRect(phi: 0.5).midY, g.track.minY, accuracy: 1e-9)
-        XCTAssertEqual(g.markerRect(phi: 0).midX, g.track.midX, accuracy: 1e-9)
+    /// The live marks are layers over a canvas drawn once, so the two
+    /// must agree on where the track is: in phase both sit on the line,
+    /// half a beat apart they are at its two ends, and each keeps to its
+    /// own deck's side of the middle, inside the gutter.
+    func test_markGeometry_sitsOnTheDrawnTrack() {
+        let width = DubLayout.phaseMeterGutterWidth
+        let g = PhaseMeterCanvas.geometry(CGSize(width: width, height: 560))
+        for side in [DeckSide.a, .b] {
+            XCTAssertEqual(g.markRect(side, phi: 0).midY, g.lineY, accuracy: 1e-9)
+        }
+        XCTAssertEqual(g.markRect(.b, phi: -0.5).midY, g.track.minY, accuracy: 1e-9)
+        XCTAssertEqual(g.markRect(.a, phi: -0.5).midY, g.track.maxY, accuracy: 1e-9)
+        XCTAssertLessThan(g.markRect(.a, phi: 0).maxX, g.track.midX)
+        XCTAssertGreaterThan(g.markRect(.b, phi: 0).minX, g.track.midX)
+        XCTAssertGreaterThanOrEqual(g.markRect(.a, phi: 0).minX, 4)
+        XCTAssertLessThanOrEqual(g.markRect(.b, phi: 0).maxX, width - 4)
     }
 
-    /// The marker stands where the other deck's beat line does. The strips
-    /// scroll up, so a late deck's line is still below the playhead when the
-    /// master's is on it (Daniel, 2026-12-23: the meter ran against them).
-    func test_theMarkerIsOnTheSideOfTheLateDecksBeatLine() throws {
-        let master = deck(at: 10.0)
-        let late = deck(at: 9.9)
-        let frame = PhaseMeter.frame(a: master, b: late, masterIsA: true)
-        let phi = try XCTUnwrap(frame.phaseBeats)
-        XCTAssertLessThan(phi, 0)
-        let nextLateBeat = 10.0
-        XCTAssertGreaterThan(nextLateBeat, late.playheadSecs, "its beat is still to come: below the playhead")
-        let g = PhaseMeterCanvas.geometry(CGSize(width: DubLayout.phaseMeterGutterWidth, height: 560))
-        XCTAssertGreaterThan(g.markerRect(phi: phi).midY, g.lineY)
+    /// The layers do what the canvas draws: placed, coloured, faint while
+    /// one record stands, gone without a grid.
+    @MainActor
+    func test_theLiveMarksFollowTheFrame() throws {
+        let view = PhaseMeterMarksView(
+            frame: NSRect(x: 0, y: 0, width: DubLayout.phaseMeterGutterWidth, height: 560))
+        var frame = PhaseMeterFrame()
+        view.read = { frame }
+        view.refresh()
+        let layers = try XCTUnwrap(view.layer?.sublayers)
+        XCTAssertEqual(layers.count, 2)
+        XCTAssertTrue(layers.allSatisfy { $0.isHidden })
+
+        frame = PhaseMeterFrame(phaseBeats: -0.2, phaseMs: -100, bothPlaying: true)
+        view.refresh()
+        let g = PhaseMeterCanvas.geometry(view.bounds.size)
+        for (layer, side) in zip(layers, [DeckSide.a, .b]) {
+            XCTAssertFalse(layer.isHidden)
+            XCTAssertEqual(layer.opacity, 1)
+            XCTAssertEqual(layer.frame.midY, g.markRect(side, phi: -0.2).midY, accuracy: 1e-6)
+        }
+        XCTAssertNotEqual(layers[0].backgroundColor, layers[1].backgroundColor)
+
+        frame = PhaseMeterFrame(phaseBeats: 0, phaseMs: 0, bothPlaying: true, locked: true)
+        view.refresh()
+        XCTAssertEqual(layers[0].backgroundColor, layers[1].backgroundColor, "both green")
+
+        frame = PhaseMeterFrame(phaseBeats: 0.1, phaseMs: 50)
+        view.refresh()
+        XCTAssertLessThan(layers[0].opacity, 0.5)
     }
 
     // MARK: - Canvas
@@ -200,7 +247,7 @@ final class PhaseMeterTests: XCTestCase {
         let host = NSHostingView(rootView: view)
         host.frame = CGRect(x: 0, y: 0, width: DubLayout.phaseMeterGutterWidth, height: 560)
         host.layoutSubtreeIfNeeded()
-        assertSnapshot(of: host, as: .image(perceptualPrecision: 0.98), named: name,
+        assertSnapshot(of: host, as: PixelDiff.view(), named: name,
                        file: file, testName: testName, line: line)
     }
 
@@ -209,19 +256,25 @@ final class PhaseMeterTests: XCTestCase {
         snap(PhaseMeterFrame(), named: "empty")
     }
 
-    /// B late by a fifth of a beat: the marker below the line in B's tint.
+    /// B late by a fifth of a beat: its mark above the line on the right,
+    /// A's as far below it on the left.
     func test_canvas_lateB() {
-        snap(PhaseMeterFrame(phaseBeats: -0.2, phaseMs: -100, incomingIsA: false), named: "late-b")
+        snap(PhaseMeterFrame(phaseBeats: -0.2, phaseMs: -100, bothPlaying: true), named: "late-b")
     }
 
-    /// Locked: on the line, green.
+    /// Locked: both on the line, green, one bar across.
     func test_canvas_locked() {
-        snap(PhaseMeterFrame(phaseBeats: 0.01, phaseMs: 5, incomingIsA: false, locked: true), named: "locked")
+        snap(PhaseMeterFrame(phaseBeats: 0.01, phaseMs: 5, bothPlaying: true, locked: true), named: "locked")
     }
 
-    /// A early by nearly half a beat: the marker at the top end of the
-    /// track in A's tint, one frame from wrapping to the bottom.
-    func test_canvas_nearWrapA() {
-        snap(PhaseMeterFrame(phaseBeats: 0.45, phaseMs: 225, incomingIsA: true), named: "near-wrap-a")
+    /// A late by nearly half a beat: at the top end of the track, one
+    /// frame from wrapping to the bottom.
+    func test_canvas_nearWrap() {
+        snap(PhaseMeterFrame(phaseBeats: 0.45, phaseMs: 225, bothPlaying: true), named: "near-wrap")
+    }
+
+    /// One record standing: the marks are there and faint.
+    func test_canvas_oneStopped() {
+        snap(PhaseMeterFrame(phaseBeats: -0.2, phaseMs: -100), named: "one-stopped")
     }
 }

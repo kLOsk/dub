@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renders the sounds Dub comes with into apple/Dub/Resources/Samples.
+"""Renders the sounds and the tune Dub comes with into apple/Dub/Resources.
 
     python3 tools/samples/make.py [<the folder with the voice's takes>]
 
@@ -15,6 +15,7 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "apple/Dub/Resources/Samples"
+TUNE = ROOT / "apple/Dub/Resources/Tunes/Speaker Box.flac"
 TARGET = ROOT / "target/samples"
 
 # The second behind the first is what the scores of `shout` count in.
@@ -45,6 +46,13 @@ def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, args)], check=True)
 
 
+def flac(wav, out, **tags):
+    written = [x for name, value in tags.items() for x in ("-metadata", f"{name}={value}")]
+    ffmpeg("-i", wav, "-map_metadata", "-1",
+           "-af", "aresample=osf=s16:dither_method=triangular", "-sample_fmt", "s16", *written,
+           "-fflags", "+bitexact", "-flags:a", "+bitexact", "-compression_level", "12", out)
+
+
 def main():
     takes = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
     env = dict(os.environ, CARGO_TARGET_DIR=str(TARGET))
@@ -68,17 +76,18 @@ def main():
                 tool, take, before, after = voice
                 subprocess.run([str(TARGET / "debug" / tool), str(tmp / take), *map(str, before), str(wav), *after], check=True)
             wavs.append(wav)
-        subprocess.run([str(TARGET / "debug/clicks"), *map(str, wavs)], check=True)
+        tune = tmp / "Speaker Box.wav"
+        subprocess.run([str(TARGET / "debug/speaker_box"), str(tune)], check=True)
+        subprocess.run([str(TARGET / "debug/clicks"), *map(str, wavs), "--every", str(60 / 70 / 8), str(tune)], check=True)
+        TUNE.parent.mkdir(parents=True, exist_ok=True)
+        flac(tune, TUNE, title="Speaker Box", artist="Dub", genre="Dub", date="2026",
+             BPM="70", INITIALKEY="8A")
         for number, (title, _) in enumerate(SOUNDS, 1):
             wav = tmp / f"{title}.wav"
             if wav not in wavs:
                 continue
-            ffmpeg("-i", wav, "-map_metadata", "-1",
-                   "-af", "aresample=osf=s16:dither_method=triangular", "-sample_fmt", "s16",
-                   "-metadata", f"title={title}", "-metadata", "artist=Dub",
-                   "-metadata", "album=Dub Samples", "-metadata", f"track={number}",
-                   "-metadata", "genre=Sample", "-fflags", "+bitexact", "-flags:a", "+bitexact",
-                   "-compression_level", "12", OUT / f"{title}.flac")
+            flac(wav, OUT / f"{title}.flac", title=title, artist="Dub", album="Dub Samples",
+                 track=number, genre="Sample")
 
 
 main()

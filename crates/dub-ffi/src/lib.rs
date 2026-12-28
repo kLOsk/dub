@@ -699,7 +699,16 @@ pub use rip::{
 ///  110. **Sound that repairs itself.** [`AudioHeartbeat`] says how much
 ///       sound the interface went through without Dub, and a reconnect
 ///       waits until its driver has stopped.
-pub const FFI_VERSION: u32 = 110;
+///  111. **A scratch sample is a record.** [`DubEngine::sampler_press`]
+///       presses a slot's sample for Quick Scratch — back with every turn
+///       of the platter or once, up to an octave higher or deeper — and
+///       [`DubEngine::quick_scratch_engage`] takes `pressed`.
+///       [`DubEngine::quick_scratch_record`] says which record is on a deck,
+///       [`DubEngine::peaks_repeat_secs`] when its picture comes round;
+///       [`DubEngine::quick_scratch_print`] and [`DubEngine::sampler_print`]
+///       hand the picture over whole. And [`DubLibrary::give_tunes`] takes
+///       the music Dub comes with into the collection.
+pub const FFI_VERSION: u32 = 111;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -1028,6 +1037,9 @@ struct FilePeaks {
     /// (`tracks.grid_follow`, FFI 94): `None` leaves it to the tracker.
     /// Set at load, changed by [`DubEngine::set_deck_grid_follow`].
     grid_follow: Option<bool>,
+    /// After how many seconds the record comes round again, on one pressed
+    /// for a Quick Scratch. A track never does.
+    repeat_secs: Option<f64>,
 }
 
 impl PeakSource {
@@ -1216,6 +1228,11 @@ struct RunningState {
     /// draw — no decode, no compute, at the press.
     sampler_tracks: [Option<Arc<Track>>; dub_engine::sampler::SAMPLER_SLOTS],
     sampler_peaks: [Option<FilePeaks>; dub_engine::sampler::SAMPLER_SLOTS],
+    /// Per sampler slot, its sample as pressed for Quick Scratch.
+    sampler_records: [Option<PressedSample>; dub_engine::sampler::SAMPLER_SLOTS],
+    /// Per deck, the slot and the pressed record a Quick Scratch has on it.
+    /// `None` without one, and with the slot's plain sample.
+    quick_scratch_record: [Option<(usize, ScratchRecord)>; 2],
     /// Per deck, what the UI-side state was before Quick Scratch took
     /// the deck: the track `track_info` describes and the peaks the
     /// waveform draws. Put back on release, exactly as they were.
@@ -1436,6 +1453,19 @@ impl DubEngine {
             self.tempo_range_low_bits.load(Ordering::Relaxed),
         ))
         .unwrap_or_default()
+    }
+
+    /// How long one turn of deck `idx`'s control record is, in track time:
+    /// the record is cut at 33⅓, and at 45 it goes round in less.
+    fn turn_secs(&self, idx: usize) -> f64 {
+        let said = self
+            .deck_shared
+            .get(idx)
+            .map(|s| s.load_timecode_telemetry());
+        match said {
+            Some(tc) if tc.control_mode == 1 && tc.platter_rpm == 45 => TURN_SECS_33 / 1.35,
+            _ => TURN_SECS_33,
+        }
     }
 
     fn bump_beat_grid_generation(&self, deck_idx: usize) {
@@ -2382,6 +2412,7 @@ impl DubEngine {
             // engine does the same on its side — so the deck is never
             // stranded behind a sample. Same for a deck hosting a double.
             running.quick_scratch_parked[idx] = None;
+            running.quick_scratch_record[idx] = None;
             running.double_host_view[idx] = None;
             running.file_tracks[idx] = Some(track.clone());
             // A new record plays as it is: the switch off, and nothing to
@@ -2935,7 +2966,9 @@ impl DubEngine {
     /// What `deck_idx`'s echo-out follows once its beat is in: the master
     /// deck `master_idx`'s beat, placed on its grid where it has one, and
     /// `room_bpm` (the master's tempo as the room hears it) where it has
-    /// not. `None` and a non-positive tempo leave the delay where it is.
+    /// not. `None` with a tempo follows that tempo alone, which is all the
+    /// app asks for since 2026-12-28; `None` and a non-positive tempo leave
+    /// the delay where it is.
     /// The echo glides onto it like a tape echo: the repeats bend in pitch
     /// while they speed up, slow down or move onto the master's beat
     /// (`dub_dsp::EchoOut::follow`). Called a few times a second while an
@@ -3035,11 +3068,10 @@ impl DubEngine {
     /// ignored. The siren is a generator summed onto the deck's output bus,
     /// so it sounds with or without a track and survives echo-out's dry-mute.
     ///
-    /// When the user has beat-matched the siren echo, pass `sync_beats > 0` and
-    /// the deck's effective `bpm`: the slap-back time is overridden to
-    /// `sync_beats × 60/bpm` (resolved here, off-RT), replacing the preset's own
-    /// echo time. Pass `sync_beats == 0` (or a non-positive `bpm`) to keep the
-    /// preset's slap-back.
+    /// To keep the siren on the beat, pass `sync_beats = 1` and the deck's
+    /// effective `bpm`: the echo, the laser and the held tones' sweep each take
+    /// their nearest length on it (resolved here, off-RT). Pass
+    /// `sync_beats == 0` (or a non-positive `bpm`) for their own pace.
     ///
     /// # Errors
     /// [`EngineError::NotRunning`] if the engine isn't running;
@@ -3483,6 +3515,7 @@ impl DubEngine {
             .map_err(map_command_error)?;
         running.sampler_tracks[slot] = Some(converted);
         running.sampler_peaks[slot] = peaks;
+        running.sampler_records[slot] = None;
         Ok(gain)
     }
 
@@ -3497,6 +3530,7 @@ impl DubEngine {
                 .map_err(map_command_error)?;
             running.sampler_tracks[slot] = None;
             running.sampler_peaks[slot] = None;
+            running.sampler_records[slot] = None;
             Ok(())
         })
     }
@@ -3554,10 +3588,16 @@ impl DubEngine {
     /// refcount bump on the audio thread, not a load. The deck's
     /// waveform is the sample's, decimated when the slot was loaded; a
     /// doubled tune takes its waveform and grid along, cloned.
+    ///
+    /// With `pressed` the slot's record goes on ([`Self::sampler_press`]),
+    /// the word back with every turn; without it the sample as it is, once.
+    /// A slot nobody pressed yet is pressed here, as it comes, and so is one
+    /// for a deck whose control record turns at 45.
     pub fn quick_scratch_engage(
         &self,
         deck_idx: u64,
         slot: u64,
+        pressed: bool,
     ) -> Result<Option<u8>, EngineError> {
         let idx = deck_idx_to_usize(deck_idx)?;
         let slot = sampler_slot_to_usize(slot)?;
@@ -3568,6 +3608,9 @@ impl DubEngine {
         let Some(sample) = running.sampler_tracks[slot].clone() else {
             return Ok(None);
         };
+        let record = pressed
+            .then(|| running.record_for(slot, self.turn_secs(idx)))
+            .flatten();
         let other = 1 - idx;
         let fresh = running.quick_scratch_parked[idx].is_none();
         let this_playing = running.handle.deck_state(idx).is_some_and(|d| d.is_playing);
@@ -3579,7 +3622,12 @@ impl DubEngine {
 
         running
             .handle
-            .quick_scratch_engage(idx, slot, double_to)
+            .quick_scratch_engage(
+                idx,
+                slot,
+                double_to,
+                record.as_ref().map(|r| Arc::clone(&r.track)),
+            )
             .map_err(map_command_error)?;
 
         if let Some(other) = double_to {
@@ -3588,6 +3636,7 @@ impl DubEngine {
             // exactly as `instant_double` does: same track, same
             // waveform and grid, cloned rather than recomputed.
             running.quick_scratch_parked[other] = None;
+            running.quick_scratch_record[other] = None;
             running.double_host_view[other] = Some(ParkedDeckView {
                 file_track: running.file_tracks[other].take(),
                 peaks: running.peaks[other].take(),
@@ -3604,8 +3653,7 @@ impl DubEngine {
                 peaks: running.peaks[idx].take(),
             });
         }
-        running.file_tracks[idx] = Some(sample);
-        running.peaks[idx] = running.sampler_peaks[slot].clone().map(PeakSource::File);
+        running.show_scratch(idx, slot, sample, record);
         drop(state);
         self.bump_peak_generation(idx);
         self.bump_beat_grid_generation(idx);
@@ -3633,6 +3681,7 @@ impl DubEngine {
         let Some(parked) = running.quick_scratch_parked[idx].take() else {
             return Ok(None);
         };
+        running.quick_scratch_record[idx] = None;
         running
             .handle
             .quick_scratch_release(idx)
@@ -3674,6 +3723,111 @@ impl DubEngine {
         }
         #[allow(clippy::cast_possible_truncation)]
         Ok(doubled_back.then_some(other as u8))
+    }
+
+    /// Press slot `slot`'s sample onto a record of its own for Quick
+    /// Scratch: `semitones` higher or deeper (an octave at most, the start
+    /// where it was), and back with `every_turn` of the platter, or once.
+    /// Without a word on it a sample of up to two turns comes back and a
+    /// longer one plays once. Returns the record, `None` for an empty slot.
+    ///
+    /// A deck scratching the slot's record gets the new one at once, at the
+    /// place on the platter where the old one was.
+    ///
+    /// Reads the whole sample: call it off the main thread.
+    pub fn sampler_press(
+        &self,
+        slot: u64,
+        every_turn: Option<bool>,
+        semitones: i32,
+    ) -> Result<Option<ScratchRecord>, EngineError> {
+        let slot = sampler_slot_to_usize(slot)?;
+        let sample = {
+            let mut state = lock_state(&self.state);
+            let EngineState::Running(running) = &mut *state else {
+                return Err(EngineError::NotRunning);
+            };
+            running.sampler_tracks[slot].clone()
+        };
+        let Some(sample) = sample else {
+            return Ok(None);
+        };
+        // The pad's own, and one for a deck whose record turns at 45.
+        let turns: [f64; 2] = std::array::from_fn(|idx| self.turn_secs(idx));
+        let Some(own) = press_slot(&sample, TURN_SECS_33, every_turn, semitones) else {
+            return Ok(None);
+        };
+        let others = turns.map(|turn| {
+            (!same_turn(turn, TURN_SECS_33))
+                .then(|| press_slot(&sample, turn, every_turn, semitones))
+                .flatten()
+        });
+
+        let mut state = lock_state(&self.state);
+        let EngineState::Running(running) = &mut *state else {
+            return Err(EngineError::NotRunning);
+        };
+        // Another sample went into the slot meanwhile: it gets its own.
+        if !running.sampler_tracks[slot]
+            .as_ref()
+            .is_some_and(|now| Arc::ptr_eq(now, &sample))
+        {
+            return Ok(None);
+        }
+        let said = own.said;
+        let mut changed = [false; 2];
+        for (idx, other) in others.into_iter().enumerate() {
+            if running.quick_scratch_record[idx].is_none_or(|(on, _)| on != slot) {
+                continue;
+            }
+            let record = other.unwrap_or_else(|| own.clone());
+            running
+                .handle
+                .quick_scratch_record(idx, Arc::clone(&record.track))
+                .map_err(map_command_error)?;
+            running.show_scratch(idx, slot, Arc::clone(&sample), Some(record));
+            changed[idx] = true;
+        }
+        running.sampler_records[slot] = Some(own);
+        drop(state);
+        for (idx, _) in changed.iter().enumerate().filter(|(_, c)| **c) {
+            self.bump_peak_generation(idx);
+        }
+        Ok(Some(said))
+    }
+
+    /// The picture of slot `slot`'s pressed record, for its pad. `None` until
+    /// it has been pressed ([`Self::sampler_press`]).
+    #[must_use]
+    pub fn sampler_print(&self, slot: u64) -> Option<RecordPrint> {
+        let slot = sampler_slot_to_usize(slot).ok()?;
+        let state = lock_state(&self.state);
+        let pressed = state.as_running()?.sampler_records[slot].clone()?;
+        drop(state);
+        Some(RecordPrint::of(pressed.said, pressed.peaks.as_ref()?))
+    }
+
+    /// The picture of the record a Quick Scratch has on `deck_idx`. `None`
+    /// without one, or with the plain sample on.
+    #[must_use]
+    pub fn quick_scratch_print(&self, deck_idx: u64) -> Option<RecordPrint> {
+        let idx = deck_idx_to_usize(deck_idx).ok()?;
+        let state = lock_state(&self.state);
+        let running = state.as_running()?;
+        let (_, said) = running.quick_scratch_record[idx]?;
+        match running.peaks[idx].as_ref()? {
+            PeakSource::File(peaks) => Some(RecordPrint::of(said, peaks)),
+            PeakSource::Live { .. } => None,
+        }
+    }
+
+    /// The pressed record a Quick Scratch has on `deck_idx`. `None` without
+    /// a scratch there, and with one that has the plain sample on.
+    #[must_use]
+    pub fn quick_scratch_record(&self, deck_idx: u64) -> Option<ScratchRecord> {
+        let idx = deck_idx_to_usize(deck_idx).ok()?;
+        let (_, said) = lock_state(&self.state).as_running()?.quick_scratch_record[idx]?;
+        Some(said)
     }
 
     /// Fire sampler slot `slot`'s one-shot (§7.1) onto `output`. The
@@ -3800,6 +3954,7 @@ impl DubEngine {
         // wait for, so the destination's waveform and grid are simply
         // the source's — cloned rather than recomputed.
         running.quick_scratch_parked[to] = None;
+        running.quick_scratch_record[to] = None;
         running.double_host_view[to] = None;
         running.file_tracks[to] = Some(track);
         running.peaks[to] = match running.peaks[from].as_ref() {
@@ -4251,6 +4406,7 @@ impl DubEngine {
             // unloaded file.
             if matches!(mode, ControlMode::Thru | ControlMode::Fx) {
                 running.quick_scratch_parked[idx] = None;
+                running.quick_scratch_record[idx] = None;
                 running.double_host_view[idx] = None;
                 running.file_tracks[idx] = None;
             }
@@ -5016,6 +5172,21 @@ impl DubEngine {
             return 0.0;
         }
         f64::from(source.samples_per_broadband_chunk()) / f64::from(sr)
+    }
+
+    /// After how many seconds the record on `deck_idx` comes round again,
+    /// for one a Quick Scratch had pressed: its peaks are one round of it.
+    /// `0.0` for everything else.
+    #[must_use]
+    pub fn peaks_repeat_secs(&self, deck_idx: u64) -> f64 {
+        let state = lock_state(&self.state);
+        match state
+            .as_running()
+            .and_then(|running| peak_source_for(running, deck_idx))
+        {
+            Some(PeakSource::File(f)) => f.repeat_secs.unwrap_or(0.0),
+            _ => 0.0,
+        }
     }
 
     /// How much to turn `deck_idx`'s music up before judging the colours
@@ -6274,6 +6445,13 @@ pub struct BeatGrid {
 }
 
 impl BeatGrid {
+    /// Whether it draws the same lines.
+    fn is_same(&self, other: &Self) -> bool {
+        (self.follows, self.bar_phase) == (other.follows, other.bar_phase)
+            && (self.bpm - other.bpm).abs() < 1e-9
+            && self.beats == other.beats
+    }
+
     fn empty() -> Self {
         Self {
             bpm: 0.0,
@@ -6698,6 +6876,11 @@ impl<'t> FullSamples<'t> {
         }
         self.copied.as_deref().unwrap_or(&[])
     }
+
+    fn peaks(&mut self) -> Result<OfflinePeaks, String> {
+        let (sample_rate, channels) = (self.track.sample_rate(), self.track.channels());
+        compute_offline_peaks(self.get(), sample_rate, channels).map_err(|e| e.to_string())
+    }
 }
 
 /// Does a cached waveform sidecar actually describe *this* track?
@@ -6723,15 +6906,63 @@ impl<'t> FullSamples<'t> {
 /// mismatch costs one recompute — the same work a cold load does —
 /// which is the cheap side of this trade.
 fn sidecar_matches_track(peaks: &OfflinePeaks, track: &Track) -> bool {
-    if peaks.sample_rate != track.sample_rate() {
-        return false;
+    Covers::of(peaks).all_of(track)
+}
+
+/// Whether it might, on a song still being decoded.
+///
+/// Until then its length is what the file says, and an MP3 without a Xing
+/// header says nothing: it is worked out from the bitrate it starts with.
+/// 206 of Daniel's 913 analysed songs are up to 20 s out, and each was
+/// drawn again at every load, one to two seconds late (2026-12-28). So one
+/// that is near enough goes up, and is looked at again when the song is all
+/// there.
+fn sidecar_may_match(peaks: &OfflinePeaks, track: &Track) -> bool {
+    let covers = Covers::of(peaks);
+    let said = track.duration_seconds();
+    !track.is_fully_decoded()
+        && covers.sample_rate == track.sample_rate()
+        && (covers.secs() - said).abs() <= 2.0 + said / 20.0
+}
+
+/// How much of a song a waveform shows.
+#[derive(Clone, Copy)]
+struct Covers {
+    chunks: usize,
+    per_chunk: usize,
+    sample_rate: u32,
+}
+
+impl Covers {
+    fn of(peaks: &OfflinePeaks) -> Self {
+        Self {
+            chunks: peaks.broadband.len(),
+            per_chunk: peaks.samples_per_broadband_chunk,
+            sample_rate: peaks.sample_rate,
+        }
     }
-    let per_chunk = peaks.samples_per_broadband_chunk;
-    if per_chunk == 0 {
-        return false;
+
+    fn secs(self) -> f64 {
+        (self.chunks * self.per_chunk) as f64 / f64::from(self.sample_rate.max(1))
     }
-    let expected = track.frames().div_ceil(per_chunk);
-    peaks.broadband.len().abs_diff(expected) <= 1
+
+    fn all_of(self, track: &Track) -> bool {
+        self.sample_rate == track.sample_rate()
+            && self.per_chunk > 0
+            && self
+                .chunks
+                .abs_diff(track.frames().div_ceil(self.per_chunk))
+                <= 1
+    }
+}
+
+/// Whether the waveform of a load is the one saved with the track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saved {
+    Yes,
+    /// By its length; the song is not all there yet ([`sidecar_may_match`]).
+    Perhaps,
+    No,
 }
 
 fn background_analyze_and_install(
@@ -6747,7 +6978,7 @@ fn background_analyze_and_install(
     // a streaming load, first use parks until the tail decode lands;
     // the cached paths never touch it.
     let mut full_samples = FullSamples::new(&track);
-    // Stage 1: offline peaks.
+    // Stage 1: offline peaks, and the grid the library knows with them.
     //
     // PRD-BEATS §4.5 / C1 round 4 — if the library hands us a
     // waveform sidecar path (recorded by `analyze_track`'s
@@ -6761,9 +6992,10 @@ fn background_analyze_and_install(
         .as_ref()
         .and_then(|g| g.waveform_sidecar_path.clone());
     let t_peaks = std::time::Instant::now();
-    let (peaks_result, peaks_from_cache) = match sidecar_path_for_thread.as_deref() {
+    let (peaks_result, saved) = match sidecar_path_for_thread.as_deref() {
         Some(path) => match dub_peaks::read_sidecar(std::path::Path::new(path)) {
-            Ok(Some(peaks)) if sidecar_matches_track(&peaks, &track) => (Ok(peaks), true),
+            Ok(Some(peaks)) if sidecar_matches_track(&peaks, &track) => (Ok(peaks), Saved::Yes),
+            Ok(Some(peaks)) if sidecar_may_match(&peaks, &track) => (Ok(peaks), Saved::Perhaps),
             // Deserialised fine but describes different audio — a
             // stale file at this fingerprint id. Treat it exactly
             // like a miss rather than drawing another track's shape.
@@ -6778,62 +7010,27 @@ fn background_analyze_and_install(
                     track.frames(),
                     track.sample_rate(),
                 );
-                (
-                    compute_offline_peaks(
-                        full_samples.get(),
-                        track.sample_rate(),
-                        track.channels(),
-                    ),
-                    false,
-                )
+                (full_samples.peaks(), Saved::No)
             }
             Ok(None) => {
                 eprintln!(
                     "dub-ffi: waveform sidecar miss for deck {idx} at {path}; \
                      recomputing offline peaks"
                 );
-                (
-                    compute_offline_peaks(
-                        full_samples.get(),
-                        track.sample_rate(),
-                        track.channels(),
-                    ),
-                    false,
-                )
+                (full_samples.peaks(), Saved::No)
             }
             Err(e) => {
                 eprintln!(
                     "dub-ffi: waveform sidecar read failed for deck {idx} at {path}: {e}; \
                      recomputing offline peaks"
                 );
-                (
-                    compute_offline_peaks(
-                        full_samples.get(),
-                        track.sample_rate(),
-                        track.channels(),
-                    ),
-                    false,
-                )
+                (full_samples.peaks(), Saved::No)
             }
         },
-        None => (
-            compute_offline_peaks(full_samples.get(), track.sample_rate(), track.channels()),
-            false,
-        ),
+        None => (full_samples.peaks(), Saved::No),
     };
     let peaks_ms = t_peaks.elapsed().as_millis();
-
-    let OfflinePeaks {
-        broadband,
-        bands,
-        onset,
-        filtered,
-        sample_rate,
-        samples_per_broadband_chunk,
-        samples_per_band_chunk,
-        samples_per_onset_chunk,
-        samples_per_filtered_chunk,
-    } = match peaks_result {
+    let peaks = match peaks_result {
         Ok(p) => p,
         Err(e) => {
             eprintln!("dub-ffi: offline peaks failed on deck {idx}: {e}");
@@ -6841,55 +7038,68 @@ fn background_analyze_and_install(
         }
     };
 
-    let colour_gain =
-        dub_peaks::colour_gain(&broadband, sample_rate, samples_per_broadband_chunk).unwrap_or(1.0);
+    let desk = LoadDesk {
+        idx,
+        track: &track,
+        state: &state,
+        peaks: &peak_generation_seq,
+        grid: &beat_grid_generation_seq,
+    };
+    // A waveform of the whole song says how long it is; the song itself does
+    // not yet.
+    let covers = Covers::of(&peaks);
+    let secs = match saved {
+        Saved::Perhaps => covers.secs(),
+        _ => track.duration_seconds(),
+    };
+    let mut known = library_grid.as_ref().map(|lg| KnownGrid::new(lg, secs));
+    // One that was drawn anew takes the place of the one that did not fit, or
+    // the song waits for it at every load.
+    let store = |peaks: &OfflinePeaks| {
+        let Some(path) = sidecar_path_for_thread.as_deref() else {
+            return;
+        };
+        if let Err(e) = dub_peaks::write_sidecar(std::path::Path::new(path), peaks) {
+            eprintln!("dub-ffi: waveform of deck {idx} not saved at {path}: {e}");
+        }
+    };
+    let drawn = (saved == Saved::No && sidecar_path_for_thread.is_some()).then(|| peaks.clone());
+    let mut fresh = file_peaks_without_grid(peaks);
+    if let (Some(lg), Some(known)) = (&library_grid, &known) {
+        fresh.beat_grid = known.shown.clone();
+        fresh.grid_locked = lg.grid_locked;
+        fresh.grid_follow = lg.grid_follow;
+    }
+    if !desk.put_up(fresh) {
+        return;
+    }
+    eprintln!("dub-ffi: peaks deck={idx} installed in {peaks_ms}ms (saved: {saved:?})");
+    if let Some(drawn) = drawn {
+        store(&drawn);
+    }
 
-    {
-        let mut guard = lock_state(&state);
-        let EngineState::Running(running) = &mut *guard else {
-            return;
-        };
-        let Some(target) = analysis_target(running, idx, &track) else {
-            return;
-        };
-        let peaks = PeakSource::File(FilePeaks {
-            colour_gain,
-            broadband,
-            bands,
-            onset,
-            filtered,
-            sample_rate,
-            samples_per_broadband_chunk: u32::try_from(samples_per_broadband_chunk)
-                .unwrap_or(u32::MAX),
-            samples_per_band_chunk: u32::try_from(samples_per_band_chunk).unwrap_or(u32::MAX),
-            samples_per_onset_chunk: u32::try_from(samples_per_onset_chunk).unwrap_or(u32::MAX),
-            samples_per_filtered_chunk: u32::try_from(samples_per_filtered_chunk)
-                .unwrap_or(u32::MAX),
-            beat_grid: BeatGrid::empty(),
-            grid_locked: library_grid
+    if saved == Saved::Perhaps {
+        wait_for_full_decode(&track);
+        if !covers.all_of(&track) {
+            eprintln!("dub-ffi: the saved waveform on deck {idx} is another song's");
+            let Ok(peaks) = full_samples.peaks() else {
+                return;
+            };
+            let right = library_grid
                 .as_ref()
-                .map(|g| g.grid_locked)
-                .unwrap_or(false),
-            grid_follow: library_grid.as_ref().and_then(|g| g.grid_follow),
-        });
-        match target {
-            AnalysisTarget::Live(slot) => {
-                *slot = Some(peaks);
-                if let Some(a) = peak_generation_seq.get(idx) {
-                    a.fetch_add(1, Ordering::Release);
-                }
+                .map(|lg| KnownGrid::new(lg, track.duration_seconds()));
+            let drawn = peaks.clone();
+            if !desk.put_right(
+                file_peaks_without_grid(peaks),
+                known.as_ref(),
+                right.as_ref(),
+            ) {
+                return;
             }
-            // The deck is showing a quick scratch; the waveform waits
-            // in the park and comes back with the track.
-            AnalysisTarget::Parked(slot) => *slot = Some(peaks),
+            store(&drawn);
+            known = right;
         }
     }
-    let peaks_source_label = if peaks_from_cache {
-        "sidecar cache"
-    } else {
-        "computed"
-    };
-    eprintln!("dub-ffi: peaks deck={idx} installed in {peaks_ms}ms ({peaks_source_label})");
 
     // Stage 2: beat grid.
     //
@@ -6903,7 +7113,7 @@ fn background_analyze_and_install(
     //       `auto`), a user tap (`user_tap`), or a Serato /
     //       Traktor / rekordbox / iTunes import. We emit the
     //       uniform 4/4 grid from those scalars verbatim — no
-    //       ODF, no analysis. Microseconds.
+    //       ODF, no analysis. Microseconds, and done above.
     //
     //       PRD-BEATS §3.4 "library is canonical": trusting the
     //       library row unconditionally is the only way to keep
@@ -6937,101 +7147,234 @@ fn background_analyze_and_install(
     // the grid doesn't affect waveform geometry, only the beat-
     // line overlay, and the renderer is already polling the grid
     // each frame.
-    let (grid, bpm_ms, source_label): (BeatGrid, u128, &'static str) = if let Some(supplied) =
-        library_grid.as_ref()
-    {
-        let duration_secs = track.duration_seconds();
-        let grid = synthesise_beat_grid(
-            supplied.bpm,
-            supplied.anchor_secs,
-            duration_secs,
-            u8::try_from(supplied.bar_phase).unwrap_or(0),
-        );
-        (grid, 0, "library")
-    } else {
-        let t_bpm = std::time::Instant::now();
-        let grid_result = analyze_beat_grid_in_octave(
-            full_samples.get(),
-            track.sample_rate(),
-            track.channels(),
-            octave,
-        );
-        let bpm_ms = t_bpm.elapsed().as_millis();
-        let grid = match grid_result {
-            Ok(g) => BeatGrid::from_core(g),
-            Err(e) => {
-                eprintln!("dub-ffi: beat-grid analysis bailed on deck {idx} after {bpm_ms}ms: {e}");
-                BeatGrid::empty()
-            }
-        };
-        (grid, bpm_ms, "analyzed")
-    };
-    // A saved tempo map (schema v11) stands in for following the band
-    // again on a locked track — a locked moving grid is an accepted one
-    // (Daniel, 2026-11-16). Only with the following grid switched on.
     //
-    // It used to stand in on an unlocked track too, while it was followed
-    // from this very grid, to save following the band at every load. The
-    // tracker changed on 2026-11-20 (the lines are on the band's pulse
-    // now) and a saved map does not say which tracker made it, so an
-    // unlocked track is followed afresh; that is a second or so on the
-    // load worker, after the record is already playing. Not one the DJ has
-    // tapped the 1 on ([`is_the_djs_own`]).
-    let saved = library_grid.as_ref().and_then(|lg| {
-        let map = lg.tempo_map.as_ref()?;
-        let usable = FOLLOWING_GRID.load(Ordering::Acquire)
-            && map.beats.len() >= 2
-            && (lg.grid_locked
-                || is_the_djs_own(
-                    (&lg.source, lg.bpm, lg.anchor_secs),
-                    (&map.base_source, map.base_bpm, map.base_anchor_secs),
-                ))
-            && lg.grid_follow != Some(false);
-        usable.then(|| BeatGrid {
-            beats: map.beats.clone(),
-            bar_phase: map.bar_phase,
-            follows: true,
-            even_anchor_secs: grid.beats.first().copied().unwrap_or(grid.even_anchor_secs),
-            even_bar_phase: grid.bar_phase,
-            ..grid.clone()
-        })
-    });
-    let (grid, source_label) = match saved {
-        Some(saved) => (saved, "followed (saved)"),
-        None => match followed_grid(
-            &grid,
-            &track,
-            full_samples.get(),
-            library_grid.as_ref().and_then(|lg| lg.grid_follow),
-        ) {
-            Some(followed) => (followed, "followed"),
-            None => (grid, source_label),
-        },
+    // 2a went in with the waveform. It used to be laid here, after
+    // stage 3's whole song: the lines came 1–2 s after a waveform that
+    // took 50 ms (Daniel, 2026-12-28).
+    let mut word = library_grid.as_ref().and_then(|lg| lg.grid_follow);
+    let (mut even, mut shown) = match known {
+        Some(KnownGrid { settled: true, .. }) => return,
+        Some(KnownGrid { even, shown, .. }) => (even, shown),
+        None => {
+            let t_bpm = std::time::Instant::now();
+            let analysed = analyze_beat_grid_in_octave(
+                full_samples.get(),
+                track.sample_rate(),
+                track.channels(),
+                octave,
+            );
+            let bpm_ms = t_bpm.elapsed().as_millis();
+            let grid = match analysed {
+                Ok(g) => BeatGrid::from_core(g),
+                Err(e) => {
+                    eprintln!(
+                        "dub-ffi: beat-grid analysis bailed on deck {idx} after {bpm_ms}ms: {e}"
+                    );
+                    return;
+                }
+            };
+            eprintln!("dub-ffi: beat-grid deck={idx} analyzed in {bpm_ms}ms");
+            match desk.lay(&BeatGrid::empty(), word, &grid) {
+                Laid::Yes => (grid.clone(), grid),
+                Laid::Gone => return,
+                Laid::Moved(grid, now) => {
+                    word = now;
+                    (grid.clone(), grid)
+                }
+            }
+        }
     };
 
-    {
-        let mut guard = lock_state(&state);
+    // Stage 3: does the band wander off it? That takes the whole song, a
+    // second or so, and the lines are on screen meanwhile. Whatever the DJ
+    // does to them in that time stands, and the band is followed from there.
+    //
+    // A track followed before is followed again all the same: the tracker
+    // changed on 2026-11-20 (the lines are on the band's pulse now) and a
+    // saved map does not say which tracker made it. With the same one the
+    // lines come out where they are and nothing moves.
+    while !(shown.follows && even.follows) {
+        let found = followed_grid(&even, &track, full_samples.get(), word);
+        match desk.lay(&shown, word, found.as_ref().unwrap_or(&even)) {
+            Laid::Yes | Laid::Gone => return,
+            Laid::Moved(grid, now) => {
+                word = now;
+                (even, shown) = (grid.clone(), grid);
+            }
+        }
+    }
+}
+
+/// What the library knows of a track's grid, which is all it takes to draw
+/// it.
+struct KnownGrid {
+    /// By the tempo and the first beat it keeps.
+    even: BeatGrid,
+    /// The same, or the band's beats as they were saved.
+    shown: BeatGrid,
+    /// There is nothing left to find out.
+    settled: bool,
+}
+
+impl KnownGrid {
+    fn new(lg: &LibraryBeatGrid, duration_secs: f64) -> Self {
+        let even = synthesise_beat_grid(
+            lg.bpm,
+            lg.anchor_secs,
+            duration_secs,
+            u8::try_from(lg.bar_phase).unwrap_or(0),
+        );
+        if !FOLLOWING_GRID.load(Ordering::Acquire) || lg.grid_follow == Some(false) {
+            return Self {
+                shown: even.clone(),
+                even,
+                settled: true,
+            };
+        }
+        // A saved tempo map (schema v11) is the band's lines as they were
+        // last time. It stands on a locked track — a locked moving grid is an
+        // accepted one (Daniel, 2026-11-16) — and on one the DJ has tapped
+        // the 1 on ([`is_the_djs_own`]). On any other it is shown while the
+        // band is followed again, as long as it was followed from this grid.
+        let active = (lg.source.as_str(), lg.bpm, lg.anchor_secs);
+        let saved = lg.tempo_map.as_ref().filter(|map| map.beats.len() >= 2);
+        let Some(map) = saved else {
+            return Self {
+                shown: even.clone(),
+                even,
+                settled: false,
+            };
+        };
+        let base = (map.base_source.as_str(), map.base_bpm, map.base_anchor_secs);
+        let settled = lg.grid_locked || is_the_djs_own(active, base);
+        let shown = if settled || is_the_same_grid(active, base) {
+            BeatGrid {
+                beats: map.beats.clone(),
+                bar_phase: map.bar_phase,
+                follows: true,
+                even_anchor_secs: even.beats.first().copied().unwrap_or(even.even_anchor_secs),
+                even_bar_phase: even.bar_phase,
+                ..even.clone()
+            }
+        } else {
+            even.clone()
+        };
+        Self {
+            even,
+            shown,
+            settled,
+        }
+    }
+}
+
+/// The deck a load worker puts its waveform and lines on, which others change
+/// meanwhile.
+struct LoadDesk<'a> {
+    idx: usize,
+    track: &'a Arc<Track>,
+    state: &'a Mutex<EngineState>,
+    /// How often the waveform changed, for whoever draws it.
+    peaks: &'a [AtomicU64; 2],
+    /// The same for the lines.
+    grid: &'a [AtomicU64; 2],
+}
+
+/// What became of a grid the load worker had for the deck.
+enum Laid {
+    /// It is the deck's now.
+    Yes,
+    /// The track has left the deck.
+    Gone,
+    /// The DJ was faster: their grid, and their word on following.
+    Moved(BeatGrid, Option<bool>),
+}
+
+impl LoadDesk<'_> {
+    fn bump(&self, seqs: &[&[AtomicU64; 2]]) {
+        for seq in seqs {
+            if let Some(a) = seq.get(self.idx) {
+                a.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
+
+    /// Hand the deck its waveform, lines and all. `false`: the track has left.
+    fn put_up(&self, peaks: FilePeaks) -> bool {
+        self.swap(|_| peaks)
+    }
+
+    /// The same once more, after the first turned out to be another song's.
+    /// Lines the DJ has moved since stay where they put them.
+    fn put_right(
+        &self,
+        mut peaks: FilePeaks,
+        before: Option<&KnownGrid>,
+        right: Option<&KnownGrid>,
+    ) -> bool {
+        self.swap(|old| {
+            if let Some(PeakSource::File(old)) = old {
+                let untouched = before.is_some_and(|k| old.beat_grid.is_same(&k.shown));
+                peaks.beat_grid = match right {
+                    Some(right) if untouched => right.shown.clone(),
+                    _ => old.beat_grid.clone(),
+                };
+                peaks.grid_locked = old.grid_locked;
+                peaks.grid_follow = old.grid_follow;
+            }
+            peaks
+        })
+    }
+
+    fn swap(&self, fresh: impl FnOnce(Option<&PeakSource>) -> FilePeaks) -> bool {
+        let mut guard = lock_state(self.state);
         let EngineState::Running(running) = &mut *guard else {
-            return;
+            return false;
         };
-        let Some(target) = analysis_target(running, idx, &track) else {
-            return;
-        };
-        let (slot, live) = match target {
-            AnalysisTarget::Live(slot) => (slot, true),
-            AnalysisTarget::Parked(slot) => (slot, false),
-        };
-        if let Some(PeakSource::File(fp)) = slot.as_mut() {
-            fp.beat_grid = grid;
+        match analysis_target(running, self.idx, self.track) {
+            Some(AnalysisTarget::Live(slot)) => {
+                *slot = Some(PeakSource::File(fresh(slot.as_ref())));
+                self.bump(&[self.peaks, self.grid]);
+            }
+            // The deck is showing a quick scratch; the waveform waits
+            // in the park and comes back with the track.
+            Some(AnalysisTarget::Parked(slot)) => {
+                *slot = Some(PeakSource::File(fresh(slot.as_ref())));
+            }
+            None => return false,
         }
-        if !live {
-            return;
+        true
+    }
+
+    /// Put `grid` where `shown` is, if that is what is still there.
+    fn lay(&self, shown: &BeatGrid, word: Option<bool>, grid: &BeatGrid) -> Laid {
+        let mut guard = lock_state(self.state);
+        let EngineState::Running(running) = &mut *guard else {
+            return Laid::Gone;
+        };
+        let (slot, live) = match analysis_target(running, self.idx, self.track) {
+            Some(AnalysisTarget::Live(slot)) => (slot, true),
+            Some(AnalysisTarget::Parked(slot)) => (slot, false),
+            None => return Laid::Gone,
+        };
+        let Some(PeakSource::File(fp)) = slot.as_mut() else {
+            return Laid::Gone;
+        };
+        if !fp.beat_grid.is_same(shown) || fp.grid_follow != word {
+            return Laid::Moved(fp.beat_grid.clone(), fp.grid_follow);
         }
+        if fp.beat_grid.is_same(grid) {
+            return Laid::Yes;
+        }
+        fp.beat_grid = grid.clone();
+        if live {
+            self.bump(&[self.grid]);
+        }
+        eprintln!(
+            "dub-ffi: beat-grid deck={} laid (follows: {})",
+            self.idx, grid.follows
+        );
+        Laid::Yes
     }
-    if let Some(a) = beat_grid_generation_seq.get(idx) {
-        a.fetch_add(1, Ordering::Release);
-    }
-    eprintln!("dub-ffi: beat-grid deck={idx} installed ({source_label}, {bpm_ms}ms DSP)");
 }
 
 /// `chunks` reduced to `bars` amplitudes in `0...1`: each bar the loudest
@@ -7242,10 +7585,12 @@ fn one_by_tap(band: &BeatGrid, track: &Track, tap_secs: f64, playing: bool) -> B
 /// again would put the 1 wherever the even grid has one at the start of the
 /// song, which on a band that wanders is not where it was tapped.
 fn is_the_djs_own(active: (&str, f64, f64), base: (&str, f64, f64)) -> bool {
-    active.0 == "user_tap"
-        && base.0 == active.0
-        && (base.1 - active.1).abs() <= 0.001
-        && (base.2 - active.2).abs() <= 0.002
+    active.0 == "user_tap" && is_the_same_grid(active, base)
+}
+
+/// Whether two even grids, by source, tempo and first beat, are one.
+fn is_the_same_grid(active: (&str, f64, f64), base: (&str, f64, f64)) -> bool {
+    base.0 == active.0 && (base.1 - active.1).abs() <= 0.001 && (base.2 - active.2).abs() <= 0.002
 }
 
 /// Materialise a [`BeatGrid`] from the scalar `(bpm, anchor_secs)`
@@ -7366,6 +7711,152 @@ fn analysis_target<'a>(
     }
 }
 
+/// One turn of a record at 33⅓.
+const TURN_SECS_33: f64 = 1.8;
+
+/// The longest a sample may be and still come back with every turn unasked:
+/// two turns of a record at 33⅓. Longer ones are phrases, not words.
+const EVERY_TURN_AT_MOST: u32 = 2;
+
+fn same_turn(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// A slot's sample as a record ([`dub_io::press_sample`]), with its picture.
+#[derive(Clone)]
+struct PressedSample {
+    track: Arc<Track>,
+    peaks: Option<FilePeaks>,
+    said: ScratchRecord,
+}
+
+/// The record a Quick Scratch has on a deck.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct ScratchRecord {
+    /// Whether the sound comes back with the platter.
+    pub every_turn: bool,
+    /// After how many turns: more than one for a sound longer than a turn.
+    /// 1 on a record that plays once.
+    pub turns: u32,
+    /// How long one turn of this deck's control record is, in track seconds.
+    pub turn_secs: f64,
+    /// How long the sound itself is, at this tone.
+    pub sound_secs: f64,
+    /// How much higher (deeper below 0) than the sample.
+    pub semitones: i32,
+}
+
+/// The sound on a pressed record as it is printed round it: the strip's own
+/// columns and colours, all of them.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RecordPrint {
+    /// How it was pressed.
+    pub record: ScratchRecord,
+    /// As [`DubEngine::peaks_extend`] packs them.
+    pub columns: Vec<u8>,
+    /// How long one column is.
+    pub column_secs: f64,
+    /// As [`DubEngine::band_peaks_extend`] packs them.
+    pub bands: Vec<u8>,
+    /// How long one colour slot is.
+    pub band_secs: f64,
+    /// See [`DubEngine::peaks_colour_gain`].
+    pub colour_gain: f32,
+}
+
+impl RecordPrint {
+    fn of(record: ScratchRecord, peaks: &FilePeaks) -> Self {
+        let rate = f64::from(peaks.sample_rate.max(1));
+        Self {
+            record,
+            columns: peak_chunks_to_bytes(&peaks.broadband),
+            column_secs: f64::from(peaks.samples_per_broadband_chunk) / rate,
+            bands: band_peak_chunks_to_bytes(&peaks.bands),
+            band_secs: f64::from(peaks.samples_per_band_chunk) / rate,
+            colour_gain: peaks.colour_gain,
+        }
+    }
+}
+
+fn press_slot(
+    sample: &Track,
+    turn_secs: f64,
+    every_turn: Option<bool>,
+    semitones: i32,
+) -> Option<PressedSample> {
+    let semitones = semitones.clamp(-dub_io::TONE_RANGE, dub_io::TONE_RANGE);
+    let every_turn = every_turn.unwrap_or_else(|| {
+        dub_io::turns_for(sample.duration_seconds(), turn_secs) <= EVERY_TURN_AT_MOST
+    });
+    let track = dub_io::press_sample(sample, turn_secs, every_turn, semitones)?;
+    track.keep_in_memory();
+    let sound_secs = sample.duration_seconds() / (f64::from(semitones) / 12.0).exp2();
+    let peaks = match compute_offline_peaks(track.samples(), track.sample_rate(), track.channels())
+    {
+        Ok(p) => Some(FilePeaks {
+            repeat_secs: every_turn.then(|| track.duration_seconds()),
+            ..file_peaks_without_grid(p)
+        }),
+        Err(e) => {
+            eprintln!("dub-ffi: a scratch record has no picture: {e}");
+            None
+        }
+    };
+    Some(PressedSample {
+        said: ScratchRecord {
+            every_turn,
+            turns: if every_turn {
+                dub_io::turns_for(sound_secs, turn_secs)
+            } else {
+                1
+            },
+            turn_secs,
+            sound_secs,
+            semitones,
+        },
+        track: Arc::new(track),
+        peaks,
+    })
+}
+
+impl RunningState {
+    /// Slot `slot`'s record for a deck whose turn is `turn_secs` long.
+    /// Pressed here where the slot's own is for another speed, or there is
+    /// none yet.
+    fn record_for(&mut self, slot: usize, turn_secs: f64) -> Option<PressedSample> {
+        let sample = self.sampler_tracks[slot].clone()?;
+        let had = self.sampler_records[slot].as_ref();
+        if let Some(had) = had.filter(|r| same_turn(r.said.turn_secs, turn_secs)) {
+            return Some(had.clone());
+        }
+        let (every_turn, semitones) =
+            had.map_or((None, 0), |r| (Some(r.said.every_turn), r.said.semitones));
+        let pressed = press_slot(&sample, turn_secs, every_turn, semitones)?;
+        if had.is_none() && same_turn(turn_secs, TURN_SECS_33) {
+            self.sampler_records[slot] = Some(pressed.clone());
+        }
+        Some(pressed)
+    }
+
+    /// What the shell reads off deck `idx` while slot `slot` is under the
+    /// needle: the record, or the plain sample.
+    fn show_scratch(
+        &mut self,
+        idx: usize,
+        slot: usize,
+        sample: Arc<Track>,
+        record: Option<PressedSample>,
+    ) {
+        self.quick_scratch_record[idx] = record.as_ref().map(|r| (slot, r.said));
+        let (track, peaks) = match record {
+            Some(r) => (r.track, r.peaks),
+            None => (sample, self.sampler_peaks[slot].clone()),
+        };
+        self.file_tracks[idx] = Some(track);
+        self.peaks[idx] = peaks.map(PeakSource::File);
+    }
+}
+
 /// A sample's waveform as a deck draws it: the decimated peaks with no
 /// beat grid — a stab has no tempo worth a grid, and the deck's grid
 /// lines belong to the parked tune.
@@ -7390,6 +7881,7 @@ fn file_peaks_without_grid(p: OfflinePeaks) -> FilePeaks {
         beat_grid: BeatGrid::empty(),
         grid_locked: false,
         grid_follow: None,
+        repeat_secs: None,
     }
 }
 
@@ -7773,6 +8265,8 @@ fn start_thru_inner(
         file_tracks: [None, None],
         sampler_tracks: std::array::from_fn(|_| None),
         sampler_peaks: std::array::from_fn(|_| None),
+        sampler_records: std::array::from_fn(|_| None),
+        quick_scratch_record: [None, None],
         quick_scratch_parked: [None, None],
         double_host_view: [None, None],
         handle,
@@ -7847,6 +8341,8 @@ fn start_engine_inner(
         file_tracks: [None, None],
         sampler_tracks: std::array::from_fn(|_| None),
         sampler_peaks: std::array::from_fn(|_| None),
+        sampler_records: std::array::from_fn(|_| None),
+        quick_scratch_record: [None, None],
         quick_scratch_parked: [None, None],
         double_host_view: [None, None],
         handle,
@@ -8497,7 +8993,9 @@ mod tests {
         // 106→107: `set_echo_hold` gone; a tap on a band's grid is final.
         // 107→108: `renew_next_key`.
         // 109→110: `AudioHeartbeat::lost_secs`, `openings`.
-        assert_eq!(FFI_VERSION, 110);
+        // 110→111: `sampler_press`, `ScratchRecord`, `quick_scratch_engage`
+        // takes `pressed`, `quick_scratch_record`, `peaks_repeat_secs`.
+        assert_eq!(FFI_VERSION, 111);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {
@@ -8656,7 +9154,7 @@ mod tests {
             engine
                 .sampler_load(0, "/nonexistent.wav".to_string())
                 .map(|_| ()),
-            engine.quick_scratch_engage(0, 0).map(|_| ()),
+            engine.quick_scratch_engage(0, 0, true).map(|_| ()),
             engine.quick_scratch_release(0).map(|_| ()),
         ] {
             assert!(matches!(f.unwrap_err(), EngineError::NotRunning));
@@ -8676,8 +9174,8 @@ mod tests {
             engine
                 .sampler_load(9, "/nonexistent.wav".to_string())
                 .map(|_| ()),
-            engine.quick_scratch_engage(0, 9).map(|_| ()),
-            engine.quick_scratch_engage(9, 0).map(|_| ()),
+            engine.quick_scratch_engage(0, 9, true).map(|_| ()),
+            engine.quick_scratch_engage(9, 0, false).map(|_| ()),
             engine.quick_scratch_release(9).map(|_| ()),
         ] {
             assert!(matches!(f.unwrap_err(), EngineError::InvalidDeckIndex(9)));
@@ -9221,6 +9719,7 @@ mod tests {
             beat_grid: BeatGrid::empty(),
             grid_locked: false,
             grid_follow: None,
+            repeat_secs: None,
         };
         let peaks: [Option<PeakSource>; 2] = [Some(PeakSource::File(synthetic_file_peaks)), None];
         engine.bump_peak_generation_for_occupied(&peaks);
@@ -9276,6 +9775,7 @@ mod tests {
             beat_grid: BeatGrid::empty(),
             grid_locked: false,
             grid_follow: None,
+            repeat_secs: None,
         };
         let source = PeakSource::File(file);
 
@@ -11485,6 +11985,28 @@ impl DubLibrary {
         dub_library::give_samples(lib, std::path::Path::new(&bundled), &folder)
             .map_err(|e| LibraryFfiError::ImportFailed(e.to_string()))?;
         Ok(folder.to_string_lossy().into_owned())
+    }
+
+    /// Take the music Dub comes with (`bundled`) into this library, each
+    /// tune once: copied beside the database like the samples, analysed, and
+    /// a track like any other from then on. `true` when one was added. Works
+    /// for seconds, so call it off the main thread.
+    pub fn give_tunes(&self, bundled: String) -> std::result::Result<bool, LibraryFfiError> {
+        let given = {
+            let mut guard = self.inner.lock().unwrap();
+            let lib = guard
+                .as_mut()
+                .ok_or_else(|| LibraryFfiError::QueryFailed("library not open".into()))?;
+            let folder = dub_library::default_tunes_dir()
+                .map_err(|e| LibraryFfiError::ImportFailed(e.to_string()))?;
+            dub_library::give_tunes(lib, std::path::Path::new(&bundled), &folder)
+                .map_err(|e| LibraryFfiError::ImportFailed(e.to_string()))?
+        };
+        for tune in &given {
+            // It is in the library either way, and analysed when it is loaded.
+            let _ = self.analyze_track(tune.clone());
+        }
+        Ok(!given.is_empty())
     }
 
     /// List a sample cut in Prep ([`DubEngine::cut_sample`]) in the DJ's

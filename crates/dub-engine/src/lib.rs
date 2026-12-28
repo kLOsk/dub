@@ -1255,14 +1255,15 @@ impl Engine {
                 continue;
             };
             let deck = &self.decks[idx];
-            let Some((secs, rate)) = deck
+            let Some((secs, rate, repeats)) = deck
                 .source()
-                .map(|t| (t.duration_seconds(), t.sample_rate()))
+                .map(|t| (t.duration_seconds(), t.sample_rate(), t.repeats()))
             else {
                 continue;
             };
             let rate = f64::from(rate);
-            let to = (deck.position_frames() / rate + by).clamp(0.0, secs);
+            let to = deck.position_frames() / rate + by;
+            let to = if repeats { to } else { to.clamp(0.0, secs) };
             self.jump(idx, to * rate, Deck::search_to_frames);
         }
     }
@@ -1286,9 +1287,16 @@ impl Engine {
         }
     }
 
-    /// Hold a deck that CUE has just put on its point.
+    /// Hold a deck that CUE has just put on its point, and run one that has
+    /// just become the copy of another.
     fn seat_decks(&mut self) {
         for idx in 0..DECK_COUNT {
+            if self.control_mode[idx] == ControlMode::Timecode {
+                if let Some(rate) = self.stand_in.as_mut().and_then(|s| s.runs_by_itself(idx)) {
+                    self.decks[idx].run_by_itself(rate);
+                    self.tc_drift[idx].note_remap();
+                }
+            }
             let Some(to) = self.stand_in.as_mut().and_then(|s| s.seat(idx)) else {
                 continue;
             };
@@ -2766,6 +2774,7 @@ impl Engine {
                     let speed = self.siren_speed[i];
                     match shot.voice {
                         SirenVoiceId::Box(tone) => {
+                            self.box_siren[i].set_beat(beat_ms);
                             self.box_siren[i].press(tone);
                             self.box_siren_key[i] = preset_id;
                         }
@@ -3060,8 +3069,12 @@ impl Engine {
                 deck,
                 slot,
                 double_to,
+                record,
             } => {
-                self.quick_scratch_engage(deck as usize, slot, double_to.map(usize::from));
+                self.quick_scratch_engage(deck as usize, slot, double_to.map(usize::from), record);
+            }
+            Command::DeckQuickScratchRecord { deck, record } => {
+                self.quick_scratch_record(deck as usize, record);
             }
             Command::DeckQuickScratchRelease { deck } => {
                 self.quick_scratch_release(deck as usize);
@@ -3107,6 +3120,16 @@ impl Engine {
                 dst.set_position_frames(position);
                 // Same track, so the same load-time normalization.
                 dst.set_gain(gain);
+
+                // Where a controller stands in for the rig, the record under
+                // the copy is Dub's own and has to turn as the first one's
+                // does, or the next block stops what was started above.
+                let on_platter = |idx: usize| self.control_mode[idx] == ControlMode::Timecode;
+                let source = (!on_platter(from_idx)).then_some((playing, rate));
+                let to_platter = on_platter(to_idx);
+                if let Some(s) = self.stand_in.as_mut() {
+                    s.double(from_idx, to_idx, source, to_platter, position);
+                }
 
                 if let Some(m) = self.tc_drift.get_mut(to_idx) {
                     m.note_remap();
@@ -3189,19 +3212,26 @@ impl Engine {
     /// track — or, if a scratch is already engaged there, swap the
     /// sample and keep the park. See [`quick_scratch`] for the return
     /// rule. Everything here is a refcount bump or a field write.
-    fn quick_scratch_engage(&mut self, idx: usize, slot: u8, double_to: Option<usize>) {
-        let Some(sample) = self
-            .samplers
-            .get(slot as usize)
-            .and_then(|v| v.source().map(std::sync::Arc::clone))
-        else {
-            // An empty slot is a mis-press, not a reason to empty a deck.
+    ///
+    /// `record` is the slot's sample pressed for scratching and goes on in
+    /// its place ([`dub_io::press_sample`]).
+    fn quick_scratch_engage(
+        &mut self,
+        idx: usize,
+        slot: u8,
+        double_to: Option<usize>,
+        record: Option<std::sync::Arc<dub_io::Track>>,
+    ) {
+        let own = self.samplers.get(slot as usize).and_then(|v| v.source());
+        // An empty slot is a mis-press, not a reason to empty a deck.
+        let (Some(own), true) = (own, idx < DECK_COUNT) else {
+            if let Some(record) = record {
+                self.send_to_trash(record);
+            }
             return;
         };
+        let sample = record.unwrap_or_else(|| std::sync::Arc::clone(own));
         let sample_gain = self.samplers[slot as usize].gain();
-        if idx >= DECK_COUNT {
-            return;
-        }
 
         if let Some(parked) = self.quick_scratch[idx].as_mut() {
             parked.slot = slot;
@@ -3306,6 +3336,34 @@ impl Engine {
             .as_ref()
             .map_or(0.0, crate::quick_scratch::ParkedTrack::position_secs);
         self.decks[idx].store_quick_scratch(slot, parked_secs);
+        self.sweep_deck_disposal(idx);
+    }
+
+    /// The record under the scratch on deck `idx`, pressed again: it goes on
+    /// at the position the last one was at, which is the same place on the
+    /// platter, and the sticker keeps its hold. A record that comes round
+    /// may be laps in; the one that plays once goes on in the lap.
+    fn quick_scratch_record(&mut self, idx: usize, record: std::sync::Arc<dub_io::Track>) {
+        if self.quick_scratch.get(idx).is_none_or(Option::is_none) {
+            self.send_to_trash(record);
+            return;
+        }
+        let deck = &mut self.decks[idx];
+        let here = deck.position_frames();
+        #[allow(clippy::cast_precision_loss)]
+        let lap = deck
+            .source()
+            .filter(|on| on.repeats() && !record.repeats())
+            .map(|on| on.frames() as f64)
+            .filter(|lap| *lap > 0.0);
+        let at = lap.map_or(here, |lap| here.rem_euclid(lap));
+        deck.swap_source(record);
+        deck.set_position_frames(at);
+        if lap.is_some() {
+            if let Some(m) = self.tc_drift.get_mut(idx) {
+                m.note_remap();
+            }
+        }
         self.sweep_deck_disposal(idx);
     }
 
@@ -4137,6 +4195,23 @@ mod tests {
         at(time(640.0, Some(20_571)), 642.9);
         // No beat: the knob's own time.
         at(time(640.0, Some(0)), 640.0);
+    }
+
+    /// The five tones sweep on the beat the press names, and at their own
+    /// pace without one.
+    #[test]
+    fn the_sirens_sweep_is_on_the_beat() {
+        let (mut engine, mut handle) = Engine::new_with_handle(48_000.0, 256);
+        let mut rt = RealtimeContext::new();
+        // 75 BPM: 800 ms.
+        for (id, on, own) in [(0, 200.0, 173.0), (1, 400.0, 346.0)] {
+            for (frames, want) in [(38_400, on), (0, own)] {
+                handle.deck(0).fire_siren_preset(id, frames).unwrap();
+                let _ = render_left(&mut engine, &mut rt, 2);
+                let got = engine.box_siren[0].sweep_ms();
+                assert!((got - want).abs() < 0.1, "{got} ms, not {want}");
+            }
+        }
     }
 
     /// The box is held: it sounds until its key comes up. A key pressed over
@@ -9119,6 +9194,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: None,
+            record: None,
         });
         assert!(
             Arc::ptr_eq(engine.deck(0).source().unwrap(), &horn),
@@ -9168,6 +9244,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: None,
+            record: None,
         });
         let mut rt = RealtimeContext::new();
         let mut buf = vec![0.0f32; 64 * 2];
@@ -9188,6 +9265,7 @@ mod tests {
             deck: 1,
             slot: 2,
             double_to: None,
+            record: None,
         });
         assert!(Arc::ptr_eq(engine.deck(1).source().unwrap(), &horn));
         // The platter runs the sample.
@@ -9221,6 +9299,7 @@ mod tests {
                 deck: 0,
                 slot: 2,
                 double_to: Some(1),
+                record: None,
             });
             assert!(
                 Arc::ptr_eq(engine.deck(1).source().unwrap(), &tune),
@@ -9259,6 +9338,7 @@ mod tests {
             deck: 0,
             slot: 5,
             double_to: None,
+            record: None,
         });
         assert!(
             Arc::ptr_eq(engine.deck(0).source().unwrap(), &tune),
@@ -9286,11 +9366,13 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: None,
+            record: None,
         });
         engine.apply_command(Command::DeckQuickScratchEngage {
             deck: 0,
             slot: 0,
             double_to: None,
+            record: None,
         });
         assert!(Arc::ptr_eq(engine.deck(0).source().unwrap(), &stab));
         assert_eq!(engine.deck(0).quick_scratch_slot(), Some(0));
@@ -9310,6 +9392,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: None,
+            record: None,
         });
         let next = Arc::new(Track::from_interleaved(vec![0.1; 48_000 * 2], 48_000, 2).unwrap());
         engine.apply_command(Command::DeckLoad {
@@ -9345,17 +9428,204 @@ mod tests {
                 deck: 0,
                 slot: 2,
                 double_to: None,
+                record: None,
             });
             engine.render(&mut rt, &mut buf);
             engine.apply_command(Command::DeckQuickScratchEngage {
                 deck: 0,
                 slot: 2,
                 double_to: None,
+                record: None,
             });
             engine.render(&mut rt, &mut buf);
             engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
             engine.render(&mut rt, &mut buf);
         });
+    }
+
+    /// A short word in slot 2, pressed: a whole turn long and coming round.
+    fn pressed(horn: &Track, every_turn: bool, semitones: i32) -> Arc<Track> {
+        Arc::new(dub_io::press_sample(horn, 1.8, every_turn, semitones).unwrap())
+    }
+
+    /// The pressed record goes on in the slot's place, and the word is back
+    /// at the same place of every turn, forwards and backwards.
+    #[test]
+    fn a_pressed_record_comes_back_every_turn_both_ways() {
+        let (mut engine, _handle, tune, horn) = quick_scratch_rig();
+        let record = pressed(&horn, true, 0);
+        engine.apply_command(Command::DeckQuickScratchEngage {
+            deck: 0,
+            slot: 2,
+            double_to: None,
+            record: Some(Arc::clone(&record)),
+        });
+        assert!(Arc::ptr_eq(engine.deck(0).source().unwrap(), &record));
+        assert!((engine.deck(0).gain() - 0.8).abs() < 1e-6);
+        let mut rt = RealtimeContext::new();
+        let mut buf = vec![0.0f32; 128];
+        for rate in [1.0, -1.0] {
+            engine.deck_mut(0).set_position_frames(0.0);
+            engine.deck_mut(0).set_rate(rate);
+            engine.deck_mut(0).set_playing(true);
+            engine.deck_mut(0).quiesce_declick_for_test();
+            // Four and a half turns, the word a tenth of a second of each.
+            let mut sounding = [0usize; 5];
+            for block in 0..(86_400 * 9 / 2) / 64 {
+                buf.fill(0.0);
+                engine.render(&mut rt, &mut buf);
+                if buf.iter().any(|s| s.abs() > 0.3) {
+                    sounding[block * 64 / 86_400] += 1;
+                }
+            }
+            // Backwards the word is at the end of every turn, so the half
+            // turn left over has none of it.
+            let last = if rate > 0.0 { 74..=77 } else { 0..=1 };
+            for (turn, blocks) in sounding.iter().enumerate() {
+                let want = if turn == 4 { last.clone() } else { 74..=77 };
+                assert!(
+                    want.contains(blocks),
+                    "rate {rate}, turn {turn}: {blocks} blocks"
+                );
+            }
+            let at = engine.deck(0).position_frames();
+            assert!(
+                (at - rate * 4.5 * 86_400.0).abs() < 64.0,
+                "rate {rate}: at {at}"
+            );
+            assert!(!engine.deck(0).shared().load_at_end());
+        }
+        engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+        assert!(Arc::ptr_eq(engine.deck(0).source().unwrap(), &tune));
+    }
+
+    /// Pressed again mid-scratch: the same place on the platter, however
+    /// many turns in. The one that plays once goes on in its own lap, where
+    /// the word still is.
+    #[test]
+    fn pressing_it_again_keeps_the_place_on_the_platter() {
+        let (mut engine, mut handle, _tune, horn) = quick_scratch_rig();
+        engine.apply_command(Command::DeckQuickScratchEngage {
+            deck: 0,
+            slot: 2,
+            double_to: None,
+            record: Some(pressed(&horn, true, 0)),
+        });
+        let far = 5.0 * 86_400.0 + 1_234.0;
+        engine.deck_mut(0).set_position_frames(far);
+
+        let deep = pressed(&horn, true, -5);
+        engine.apply_command(Command::DeckQuickScratchRecord {
+            deck: 0,
+            record: Arc::clone(&deep),
+        });
+        assert!(Arc::ptr_eq(engine.deck(0).source().unwrap(), &deep));
+        assert!((engine.deck(0).position_frames() - far).abs() < 1e-9);
+        assert_eq!(engine.deck(0).quick_scratch_slot(), Some(2));
+
+        engine.apply_command(Command::DeckQuickScratchRecord {
+            deck: 0,
+            record: pressed(&horn, false, -5),
+        });
+        assert!((engine.deck(0).position_frames() - 1_234.0).abs() < 1e-6);
+
+        let back = pressed(&horn, true, 0);
+        engine.apply_command(Command::DeckQuickScratchRecord {
+            deck: 0,
+            record: Arc::clone(&back),
+        });
+        assert!((engine.deck(0).position_frames() - 1_234.0).abs() < 1e-6);
+
+        // Every record that came off is back with the main thread.
+        let mut rt = RealtimeContext::new();
+        let mut buf = vec![0.0f32; 4_096 * 2];
+        engine.render(&mut rt, &mut buf);
+        engine.render(&mut rt, &mut buf);
+        assert!(handle.reclaim() >= 2);
+        assert_eq!(Arc::strong_count(&deep), 1);
+    }
+
+    /// Without a scratch there is no record to press again: the tune stays,
+    /// and what came goes back.
+    #[test]
+    fn a_record_for_no_scratch_goes_to_the_trash() {
+        let (mut engine, mut handle, tune, horn) = quick_scratch_rig();
+        let stray = pressed(&horn, true, 0);
+        for command in [
+            Command::DeckQuickScratchRecord {
+                deck: 0,
+                record: Arc::clone(&stray),
+            },
+            Command::DeckQuickScratchEngage {
+                deck: 0,
+                slot: 5,
+                double_to: None,
+                record: Some(Arc::clone(&stray)),
+            },
+        ] {
+            engine.apply_command(command);
+        }
+        assert!(Arc::ptr_eq(engine.deck(0).source().unwrap(), &tune));
+        assert_eq!(engine.deck(0).quick_scratch_slot(), None);
+        assert_eq!(handle.reclaim(), 2);
+        assert_eq!(Arc::strong_count(&stray), 1);
+    }
+
+    /// With key lock and without: put on, pressed again twice, taken off,
+    /// and nothing allocated, freed or clicking on the way.
+    #[test]
+    fn a_pressed_record_goes_on_and_changes_without_a_click_or_an_allocation() {
+        for key_lock in [false, true] {
+            let (mut engine, _handle, _tune, horn) = quick_scratch_rig();
+            engine.deck_mut(0).set_key_lock(key_lock);
+            engine.deck_mut(0).set_rate(1.04);
+            engine.deck_mut(0).set_playing(true);
+            engine.deck_mut(0).quiesce_declick_for_test();
+            // Constant levels: any step in the sound is a click.
+            let whole = |every| {
+                let turn = Track::from_interleaved(vec![0.6; 96_000 * 2], 48_000, 2).unwrap();
+                Arc::new(dub_io::press_sample(&turn, 2.0, every, 0).unwrap())
+            };
+            let mut records = [Some(whole(true)), Some(whole(true)), Some(whole(false))];
+            let mut rt = RealtimeContext::new();
+            let mut buf = vec![0.0f32; 128];
+            let mut out: Vec<f32> = Vec::with_capacity(64 * 200);
+            engine.render(&mut rt, &mut buf);
+            for block in 0..200 {
+                buf.fill(0.0);
+                let record = (block % 50 == 40)
+                    .then(|| records.get_mut(block / 50).and_then(Option::take))
+                    .flatten();
+                assert_no_alloc::assert_no_alloc(|| {
+                    match record {
+                        Some(record) if block < 50 => {
+                            engine.apply_command(Command::DeckQuickScratchEngage {
+                                deck: 0,
+                                slot: 2,
+                                double_to: None,
+                                record: Some(record),
+                            });
+                        }
+                        Some(record) => {
+                            engine
+                                .apply_command(Command::DeckQuickScratchRecord { deck: 0, record });
+                        }
+                        None if block == 190 => {
+                            engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+                        }
+                        None => {}
+                    }
+                    engine.render(&mut rt, &mut buf);
+                });
+                out.extend(buf.iter().step_by(2));
+            }
+            let step = out
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0, f32::max);
+            assert!(step < 0.012, "key lock {key_lock}: a step of {step}");
+            drop(horn);
+        }
     }
 
     /// The on-air case, other deck idle: the tune is doubled onto the
@@ -9372,6 +9642,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: Some(1),
+            record: None,
         });
         assert!(
             Arc::ptr_eq(engine.deck(0).source().unwrap(), &horn),
@@ -9444,6 +9715,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: Some(1),
+            record: None,
         });
         assert!(Arc::ptr_eq(engine.deck(1).source().unwrap(), &tune));
         assert_eq!(engine.control_mode[1], ControlMode::Internal);
@@ -9498,6 +9770,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: Some(1),
+            record: None,
         });
         assert_eq!(
             engine.control_mode[1],
@@ -9543,6 +9816,7 @@ mod tests {
                 deck: 0,
                 slot: 2,
                 double_to: Some(1),
+                record: None,
             });
             assert_eq!(engine.control_mode[1], mode, "still the live record");
             assert!(engine.deck(1).source().is_none());
@@ -9568,6 +9842,7 @@ mod tests {
                         deck: 0,
                         slot: 2,
                         double_to,
+                        record: None,
                     });
                 }
                 if block == 25 {
@@ -9606,6 +9881,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: Some(1),
+            record: None,
         });
         assert_eq!(engine.control_mode[1], ControlMode::Internal);
         let next = Arc::new(Track::from_interleaved(vec![0.1; 48_000 * 2], 48_000, 2).unwrap());
@@ -9672,6 +9948,7 @@ mod tests {
             deck: 0,
             slot: 0,
             double_to: Some(1),
+            record: None,
         });
         for _ in 0..8 {
             engine.render(&mut rt, &mut buf);
@@ -9711,6 +9988,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: Some(1),
+            record: None,
         });
         engine.set_deck_control_mode(1, ControlMode::Internal);
         assert!(engine.double_host_prior_mode[1].is_none());
@@ -9739,6 +10017,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: Some(1),
+            record: None,
         });
         let next = Arc::new(Track::from_interleaved(vec![0.1; 48_000 * 2], 48_000, 2).unwrap());
         engine.apply_command(Command::DeckLoad {
@@ -9780,6 +10059,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: None,
+            record: None,
         });
         assert!(Arc::ptr_eq(engine.deck(1).source().unwrap(), &other));
     }
@@ -9799,6 +10079,7 @@ mod tests {
             deck: 1,
             slot: 2,
             double_to: None,
+            record: None,
         });
         assert_eq!(engine.deck(1).quick_scratch_slot(), Some(2));
 
@@ -9807,6 +10088,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: Some(1),
+            record: None,
         });
         assert_eq!(
             engine.deck(1).quick_scratch_slot(),
@@ -9835,6 +10117,7 @@ mod tests {
                 deck: 0,
                 slot: 2,
                 double_to: Some(1),
+                record: None,
             });
             engine.render(&mut rt, &mut buf);
             engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
@@ -9853,6 +10136,7 @@ mod tests {
             deck: 0,
             slot: 2,
             double_to: None,
+            record: None,
         });
         let shared = handle.deck_shared(0).unwrap();
         assert_eq!(shared.load_quick_scratch_slot(), Some(2));

@@ -34,7 +34,7 @@ final class MapModeSnapshotTests: XCTestCase {
         host.frame = CGRect(x: 0, y: 0, width: width, height: height)
         host.layoutSubtreeIfNeeded()
         assertSnapshot(
-            of: host, as: .image(perceptualPrecision: 0.98), named: name,
+            of: host, as: PixelDiff.view(), named: name,
             file: file, testName: testName, line: line)
     }
 
@@ -77,7 +77,7 @@ final class MapModeSnapshotTests: XCTestCase {
                 state: .loadedFixture(side: .a)
             ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                 .environment(\.dubMapping, mapping),
-            width: 641, height: 414, named: "deck-column-map-armed")
+            width: 641, height: 424, named: "deck-column-map-armed")
     }
 
     /// Map mode with a MIDI controller plugged in: a pad on LOOP, its cap
@@ -92,7 +92,7 @@ final class MapModeSnapshotTests: XCTestCase {
                     state: .loadedFixture(side: .a)
                 ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                     .environment(\.dubMapping, mapping),
-                width: 641, height: 414, named: "deck-column-map-midi")
+                width: 641, height: 424, named: "deck-column-map-midi")
         }
     }
 
@@ -156,7 +156,7 @@ final class MapModeSnapshotTests: XCTestCase {
                     state: .loadedFixture(side: .a)
                 ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                     .environment(\.dubMapping, mapping),
-                width: 641, height: 414, named: "deck-column-map-x1")
+                width: 641, height: 424, named: "deck-column-map-x1")
         }
     }
 
@@ -170,7 +170,7 @@ final class MapModeSnapshotTests: XCTestCase {
                     state: .loadedFixture(side: .b)
                 ) { DubColor.surface0.frame(height: DubLayout.deckColumnOverviewHeight) }
                     .environment(\.dubMapping, mapping),
-                width: 641, height: 414, named: "deck-column-map-x1-given")
+                width: 641, height: 424, named: "deck-column-map-x1-given")
             DubKeymapStore.shared.controllers = [KontrolLayout.f1.device]
             snap(
                 GlobalRackBar(state: .fixture(focus: .a))

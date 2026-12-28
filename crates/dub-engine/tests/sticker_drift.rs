@@ -291,7 +291,22 @@ struct Skip {
 /// track behind). A skip moves the record under the needle without the
 /// hand moving it, so it is not in the record's travel the sticker sees.
 fn juggle(format: Format, play: f64, spin: f64, passes: usize, skips: &[Skip]) -> Vec<f64> {
+    juggle_on(None, format, play, spin, passes, skips)
+}
+
+/// [`juggle`] with `record` on the deck, from its first frame.
+fn juggle_on(
+    record: Option<Track>,
+    format: Format,
+    play: f64,
+    spin: f64,
+    passes: usize,
+    skips: &[Skip],
+) -> Vec<f64> {
     let (mut engine, mut tx) = engine_for(format, 48_000);
+    if let Some(record) = record {
+        engine.deck_mut(0).set_source(Arc::new(record));
+    }
     let mut gen = Generator::new(format, SR);
     assert!(
         gen.enable_absolute(format, 0.25),
@@ -606,5 +621,34 @@ fn phase_counted_holds_the_sticker() {
             &added,
         );
         assert_holds(&format!("Phase counted, play {play} spin {spin}"), &counted);
+    }
+}
+
+/// A Quick Scratch record with the word on it every turn: one turn long,
+/// and the hand takes it round and round. It holds the sticker exactly as
+/// well as a track that goes on for ever, through a skip too. (A loop over
+/// the same turn would not do: a looping deck lets go of the groove.)
+#[test]
+fn a_word_pressed_on_every_turn_stays_at_the_sticker() {
+    println!("\n=== Juggle on a record that comes round every turn (ms) ===");
+    let word = Track::from_interleaved(vec![0.2_f32; 24_000 * 2], 48_000, 2).expect("word");
+    let skips = [Skip {
+        pass: 5,
+        seg: 1,
+        turns: -1,
+    }];
+    for format in [Format::SeratoCv02, Format::TraktorMk1] {
+        let record = dub_io::press_sample(&word, TURN_SECS, true, 0).expect("record");
+        assert_eq!(record.frames(), 86_400);
+        let round = juggle_on(Some(record), format, 1.5, 4.0, 10, &skips);
+        let straight = juggle(format, 1.5, 4.0, 10, &skips);
+        show(&format!("{format:?}, every turn"), &round);
+        assert_holds(&format!("{format:?}, every turn"), &round);
+        for (pass, (r, s)) in round.iter().zip(&straight).enumerate() {
+            assert!(
+                (r - s).abs() < 0.01,
+                "pass {pass}: {r} ms, a long track {s}"
+            );
+        }
     }
 }

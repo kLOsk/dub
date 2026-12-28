@@ -2,27 +2,36 @@
 //  PhaseMeter.swift
 //  Dub
 //
-//  The beatmatch aid, round 4 (2026-09-16): Traktor's phase meter, one
-//  beat long, standing in the gutter between the two running waveforms.
+//  The beatmatch aid, round 4 (2026-09-16): Traktor's phase meter, here
+//  one beat long, standing in the gutter between the two running waveforms.
 //
 //  It replaces Stillpoint — three rounds of a cleverer instrument (role
 //  inference, a workflow FSM, honesty gates, a pitch coach) that Daniel
 //  called, in the end, worse than the standard. The standard is one
-//  bar: half a beat ahead, half a beat behind, a marker for where the
-//  other deck's beat sits against the master's. It does not care about
+//  bar: half a beat ahead, half a beat behind. It does not care about
 //  tempo. Tempo is matched by the numbers in the deck headers and by
 //  the two strips scrolling at the same speed; the meter is for the
 //  last few milliseconds, and for seeing which way to push.
 //
+//  **One mark per deck, each on its own side** (Daniel, 2026-12-28: "I
+//  can never really judge if I need to speed up the record or slow it
+//  down"). There was one mark, the deck's that was not the master, and
+//  the master is the deck started last: bring a record in and the mark
+//  was the *old* record's, wrong way round for the hand on the new one.
+//  Now the left mark is the left record against the right one and the
+//  right mark the right record against the left, so they stand like a
+//  seesaw and no master comes into it. As in Traktor, where each deck
+//  has its own.
+//
 //  Vertical, because the strips are: the centre line is collinear with
 //  the strips' playheads (25 % from the top, PRD §9.1), and the meter
-//  spans one beat of the gutter's height centred on it. **Late = below
-//  the line, early = above**: the marker is where the other deck's beat
-//  *lines* stand against the master's on the strips, which scroll up, so
-//  meter and strips move the same way under the hand; push the record and
-//  the marker rises onto the line. It ran the other way from Stillpoint's
-//  round 6 until Daniel had played sets on it (2026-12-23). Past half a
-//  beat it wraps to the other end, as a phase does.
+//  spans one beat of the gutter's height centred on it. **Late = above
+//  the line, early = below**: push the record and its mark comes down
+//  onto the line, hold it back and it goes up. That is against the
+//  strips, which scroll up. It ran with them from 2026-12-23, when one
+//  mark stood for the other deck; with a mark per deck Daniel tried it
+//  and wanted it this way round (2026-12-28). Past half a beat both wrap
+//  to the other end, as a phase does.
 //
 //  The maths is a pure function of both decks' grids and playheads, so
 //  the whole thing is unit-testable; the canvas is a pure function of
@@ -116,46 +125,51 @@ struct PhaseMeterInputs: Equatable {
 
 /// Everything the canvas draws.
 struct PhaseMeterFrame: Equatable {
-    /// The incoming deck's beat against the master's, in beats,
-    /// −0.5 … 0.5. Negative = late (drawn below the line). `nil` when
-    /// either deck has no grid.
+    /// Deck B's beat against deck A's, in beats, −0.5 … 0.5. Negative =
+    /// B late, and A early by as much. `nil` when either deck has no grid.
     var phaseBeats: Double?
-    /// The same, in the room's milliseconds — the master's beat length.
+    /// The same, in the room's milliseconds.
     var phaseMs: Double?
-    /// The deck the marker belongs to — the one that is not the master.
-    var incomingIsA = false
+    /// Both records turning. A stopped deck's beat is nowhere in
+    /// particular, so the marks are faint until there are two to match.
+    var bothPlaying = false
     /// Both playing and inside the lock window.
     var locked = false
+
+    /// How early a deck is against the other one, in beats; late is
+    /// negative. The two decks' are always each other's opposite.
+    func ownPhase(_ side: DeckSide) -> Double? {
+        phaseBeats.map { side == .a ? -$0 : $0 }
+    }
 }
 
 enum PhaseMeter {
-    /// Inside this the marker goes green: a beat placed within the
+    /// Inside this the marks go green: a beat placed within the
     /// tolerance a room stops hearing as two.
     static let lockWindowMs = 15.0
 
-    /// Compare the incoming deck against the master. With no master
-    /// declared, deck A is the reference.
-    static func frame(a: PhaseMeterInputs, b: PhaseMeterInputs, masterIsA: Bool) -> PhaseMeterFrame {
-        let master = masterIsA ? a : b
-        let other = masterIsA ? b : a
-        var out = PhaseMeterFrame(incomingIsA: !masterIsA)
-        guard let pm = master.beatPhase, let po = other.beatPhase, let beatMs = master.beatMs
+    /// Compare the two decks' beats.
+    static func frame(a: PhaseMeterInputs, b: PhaseMeterInputs) -> PhaseMeterFrame {
+        var out = PhaseMeterFrame(bothPlaying: a.isPlaying && b.isPlaying)
+        guard let pa = a.beatPhase, let pb = b.beatPhase, let msA = a.beatMs, let msB = b.beatMs
         else { return out }
         // Wrap the difference into (−0.5, 0.5]: past half a beat, the
         // nearer beat is the other one.
-        var phi = po - pm
+        var phi = pb - pa
         phi -= (phi + 0.5).rounded(.down)
         if phi <= -0.5 { phi += 1 }
         out.phaseBeats = phi
-        out.phaseMs = phi * beatMs
-        out.locked = master.isPlaying && other.isPlaying && abs(phi * beatMs) <= lockWindowMs
+        // The longer beat of the two, so green never claims more than
+        // is there while the tempos still differ.
+        out.phaseMs = phi * max(msA, msB)
+        out.locked = out.bothPlaying && abs(phi * max(msA, msB)) <= lockWindowMs
         return out
     }
 }
 
 // MARK: - Driver
 
-/// The gutter drawn once, the marker moved on a layer.
+/// The gutter drawn once, the two marks moved on layers.
 ///
 /// This was the whole canvas in a 60 Hz `TimelineView`: every frame
 /// SwiftUI re-rendered the full-height gutter (≈ 72 × 2 400 px on the
@@ -163,11 +177,11 @@ enum PhaseMeter {
 /// window's layout churn gone that became the main thread's biggest
 /// cost — 57 % of it asleep in `wait_for_allocations`, the strips
 /// short of drawables behind it. The track, ticks and line never move;
-/// only the marker and its letter do, and a layer's position is a
+/// only the marks do, and a layer's position is a
 /// property the compositor applies without drawing anything.
 ///
 /// `model` is not observed: nothing here is rebuilt by a publish. The
-/// marker reads both decks on its own clock.
+/// marks read both decks on their own clock.
 struct PhaseMeterView: View {
     let model: WaveformAppModel
     @State private var grids = PhaseMeterGrids()
@@ -176,7 +190,7 @@ struct PhaseMeterView: View {
         ZStack {
             PhaseMeterCanvas(frame: PhaseMeterFrame())
                 .accessibilityHidden(true)
-            PhaseMeterMarker(read: { [model, grids] in PhaseMeterView.frame(model, grids) })
+            PhaseMeterMarks(read: { [model, grids] in PhaseMeterView.frame(model, grids) })
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DubColor.surface0)
@@ -186,8 +200,7 @@ struct PhaseMeterView: View {
     static func frame(_ model: WaveformAppModel, _ grids: PhaseMeterGrids) -> PhaseMeterFrame {
         PhaseMeter.frame(
             a: inputs(model, model.deckA, idx: 0, grids),
-            b: inputs(model, model.deckB, idx: 1, grids),
-            masterIsA: model.masterDeck != .b)
+            b: inputs(model, model.deckB, idx: 1, grids))
     }
 
     @MainActor
@@ -245,8 +258,9 @@ final class PhaseMeterGrids {
 
 // MARK: - Canvas
 
-/// The meter: a narrow track one beat tall on the playhead line, the
-/// marker on it. Pure — a function of the frame and the size.
+/// The meter: a narrow track one beat tall on the playhead line, a mark
+/// for each deck on its own side of it. Pure — a function of the frame
+/// and the size.
 struct PhaseMeterCanvas: View {
     let frame: PhaseMeterFrame
 
@@ -256,28 +270,34 @@ struct PhaseMeterCanvas: View {
     /// the half-beat above the line stays on screen.
     static let beatHeight: CGFloat = 160
     static let trackWidth: CGFloat = 10
-    static let markerWidth: CGFloat = 24
-    static let markerHeight: CGFloat = 4
+    /// One deck's mark, and the slit between the two: together on the
+    /// line they read as one bar across the track.
+    static let markWidth: CGFloat = 13
+    static let markHeight: CGFloat = 5
+    static let markGap: CGFloat = 2
+    /// The marks while fewer than two records turn.
+    static let restingOpacity: CGFloat = 0.35
 
     /// Where everything sits in a gutter of `size` — shared with the
-    /// live marker layer, so the marker lands on the track drawn here.
+    /// live marks' layers, so they land on the track drawn here.
     struct Geometry {
         let lineY: CGFloat
         let beat: CGFloat
         let cx: CGFloat
         let track: CGRect
 
-        /// The marker for a phase of `phi` beats: early rises, as the
-        /// strip of a record that is ahead has.
-        func markerRect(phi: Double) -> CGRect {
-            let y = lineY - CGFloat(phi) * beat
+        /// A deck's mark, for the phase of B against A: late is above the
+        /// line, and a push brings it down.
+        func markRect(_ side: DeckSide, phi: Double) -> CGRect {
+            let own = side == .a ? -phi : phi
+            let y = lineY + CGFloat(own) * beat
+            let x = side == .a
+                ? cx - PhaseMeterCanvas.markGap / 2 - PhaseMeterCanvas.markWidth
+                : cx + PhaseMeterCanvas.markGap / 2
             return CGRect(
-                x: cx - PhaseMeterCanvas.markerWidth / 2, y: y - PhaseMeterCanvas.markerHeight / 2,
-                width: PhaseMeterCanvas.markerWidth, height: PhaseMeterCanvas.markerHeight)
+                x: x, y: y - PhaseMeterCanvas.markHeight / 2,
+                width: PhaseMeterCanvas.markWidth, height: PhaseMeterCanvas.markHeight)
         }
-
-        /// Centre of the A / B letter under the track.
-        var letterCentre: CGPoint { CGPoint(x: cx, y: track.maxY + 10) }
     }
 
     static func geometry(_ size: CGSize) -> Geometry {
@@ -289,10 +309,10 @@ struct PhaseMeterCanvas: View {
             track: CGRect(x: cx - trackWidth / 2, y: lineY - beat / 2, width: trackWidth, height: beat))
     }
 
-    static func tint(_ frame: PhaseMeterFrame) -> Color {
+    static func tint(_ frame: PhaseMeterFrame, _ side: DeckSide) -> Color {
         frame.locked
             ? DubColor.stateLocked
-            : (frame.incomingIsA ? DubColor.deckATint : DubColor.deckBTint)
+            : (side == .a ? DubColor.deckATint : DubColor.deckBTint)
     }
 
     var body: some View {
@@ -328,65 +348,53 @@ struct PhaseMeterCanvas: View {
             ctx.stroke(onTrack, with: .color(DubColor.playheadAccent), lineWidth: 1)
 
             guard let phi = frame.phaseBeats else { return }
-            let tint = Self.tint(frame)
-
-            // The marker. At half a beat it is at an end of the track and
-            // the next frame puts it at the other — the wrap a phase has.
-            drawMarker(ctx, rect: g.markerRect(phi: phi), tint: tint, alpha: 1)
-
-            // Whose beat the marker is.
-            let letter = Text(frame.incomingIsA ? "A" : "B")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundColor(tint.opacity(0.9))
-            ctx.draw(letter, at: g.letterCentre)
+            // At half a beat each mark is at an end of the track and the
+            // next frame puts it at the other — the wrap a phase has.
+            ctx.opacity = frame.bothPlaying ? 1 : Self.restingOpacity
+            for side in [DeckSide.a, .b] {
+                let mark = Path(
+                    roundedRect: g.markRect(side, phi: phi), cornerRadius: Self.markHeight / 2)
+                ctx.fill(mark, with: .color(Self.tint(frame, side)))
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement()
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel(Self.accessibilityText(frame))
     }
 
-    private func drawMarker(_ ctx: GraphicsContext, rect: CGRect, tint: Color, alpha: Double) {
-        let bar = Path(roundedRect: rect, cornerRadius: Self.markerHeight / 2)
-        ctx.fill(bar, with: .color(tint.opacity(alpha)))
-        if frame.locked {
-            ctx.stroke(bar, with: .color(tint.opacity(0.5)), lineWidth: 3)
-        }
-    }
-
-    private var accessibilityText: String {
+    /// Named after the record to push, as the marks are read.
+    static func accessibilityText(_ frame: PhaseMeterFrame) -> String {
         guard let ms = frame.phaseMs else { return "Phase meter, no grid" }
-        let deck = frame.incomingIsA ? "A" : "B"
-        if frame.locked { return "Deck \(deck) in phase" }
-        return String(format: "Deck %@ %@ by %.0f milliseconds", deck, ms < 0 ? "late" : "early", abs(ms))
+        if frame.locked { return "Decks in phase" }
+        return String(format: "Deck %@ late by %.0f milliseconds", ms < 0 ? "B" : "A", abs(ms))
     }
 }
 
-// MARK: - Live marker
+// MARK: - Live marks
 
-/// The marker and its letter on Core Animation layers, read at 60 Hz.
-/// A tick that changes nothing commits nothing; one that does moves a
-/// layer — no SwiftUI update, no RenderBox surface, no layout.
-struct PhaseMeterMarker: NSViewRepresentable {
+/// The two marks on Core Animation layers, read at 60 Hz. A tick that
+/// changes nothing commits nothing; one that does moves two layers — no
+/// SwiftUI update, no RenderBox surface, no layout.
+struct PhaseMeterMarks: NSViewRepresentable {
     let read: () -> PhaseMeterFrame
 
-    func makeNSView(context: Context) -> PhaseMeterMarkerView {
-        let v = PhaseMeterMarkerView()
+    func makeNSView(context: Context) -> PhaseMeterMarksView {
+        let v = PhaseMeterMarksView()
         v.read = read
         return v
     }
 
-    func updateNSView(_ v: PhaseMeterMarkerView, context: Context) {
+    func updateNSView(_ v: PhaseMeterMarksView, context: Context) {
         v.read = read
     }
 }
 
-final class PhaseMeterMarkerView: NSView {
+final class PhaseMeterMarksView: NSView {
     var read: () -> PhaseMeterFrame = { PhaseMeterFrame() }
 
     private static let interval: TimeInterval = 1.0 / 60.0
 
-    private let marker = CAShapeLayer()
-    private let letter = CATextLayer()
+    private let marks: [(side: DeckSide, layer: CALayer)] = [(.a, CALayer()), (.b, CALayer())]
     private var shown: PhaseMeterFrame?
     private var shownSize: CGSize = .zero
     private var timer: Timer?
@@ -396,23 +404,18 @@ final class PhaseMeterMarkerView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        let none: [String: CAAction] = [
-            "position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "path": NSNull(),
-            "fillColor": NSNull(), "strokeColor": NSNull(), "lineWidth": NSNull(),
-            "string": NSNull(), "foregroundColor": NSNull(), "contents": NSNull(), "frame": NSNull(),
-        ]
-        marker.actions = none
-        letter.actions = none
-        letter.font = NSFont.systemFont(ofSize: 9, weight: .bold)
-        letter.fontSize = 9
-        letter.alignmentMode = .center
-        marker.isHidden = true
-        letter.isHidden = true
-        layer?.addSublayer(marker)
-        layer?.addSublayer(letter)
+        for (_, mark) in marks {
+            mark.actions = [
+                "position": NSNull(), "bounds": NSNull(), "hidden": NSNull(),
+                "backgroundColor": NSNull(), "opacity": NSNull(),
+            ]
+            mark.cornerRadius = PhaseMeterCanvas.markHeight / 2
+            mark.isHidden = true
+            layer?.addSublayer(mark)
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        setAccessibilityLabel("Phase meter, no grid")
+        setAccessibilityLabel(PhaseMeterCanvas.accessibilityText(PhaseMeterFrame()))
     }
 
     @available(*, unavailable)
@@ -420,17 +423,11 @@ final class PhaseMeterMarkerView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        letter.contentsScale = window?.backingScaleFactor ?? 2
-    }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         timer?.invalidate()
         timer = nil
         guard window != nil else { return }
-        letter.contentsScale = window?.backingScaleFactor ?? 2
         let t = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -445,7 +442,7 @@ final class PhaseMeterMarkerView: NSView {
         refresh()
     }
 
-    private func refresh() {
+    func refresh() {
         let frame = read()
         let size = bounds.size
         guard frame != shown || size != shownSize else { return }
@@ -454,34 +451,17 @@ final class PhaseMeterMarkerView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        setAccessibilityLabel(PhaseMeterCanvas.accessibilityText(frame))
         guard let phi = frame.phaseBeats, size.width > 0, size.height > 0 else {
-            marker.isHidden = true
-            letter.isHidden = true
-            setAccessibilityLabel("Phase meter, no grid")
+            marks.forEach { $0.layer.isHidden = true }
             return
         }
         let g = PhaseMeterCanvas.geometry(size)
-        let tint = NSColor(PhaseMeterCanvas.tint(frame))
-        let rect = g.markerRect(phi: phi)
-        marker.frame = rect
-        marker.path = CGPath(
-            roundedRect: CGRect(origin: .zero, size: rect.size),
-            cornerWidth: rect.height / 2, cornerHeight: rect.height / 2, transform: nil)
-        marker.fillColor = tint.cgColor
-        marker.strokeColor = frame.locked ? tint.withAlphaComponent(0.5).cgColor : nil
-        marker.lineWidth = frame.locked ? 3 : 0
-        marker.isHidden = false
-        let h: CGFloat = 12
-        letter.frame = CGRect(x: g.letterCentre.x - 10, y: g.letterCentre.y - h / 2, width: 20, height: h)
-        letter.string = frame.incomingIsA ? "A" : "B"
-        letter.foregroundColor = tint.withAlphaComponent(0.9).cgColor
-        letter.isHidden = false
-        let deck = frame.incomingIsA ? "A" : "B"
-        if frame.locked {
-            setAccessibilityLabel("Deck \(deck) in phase")
-        } else if let ms = frame.phaseMs {
-            setAccessibilityLabel(String(
-                format: "Deck %@ %@ by %.0f milliseconds", deck, ms < 0 ? "late" : "early", abs(ms)))
+        for (side, mark) in marks {
+            mark.frame = g.markRect(side, phi: phi)
+            mark.backgroundColor = NSColor(PhaseMeterCanvas.tint(frame, side)).cgColor
+            mark.opacity = frame.bothPlaying ? 1 : Float(PhaseMeterCanvas.restingOpacity)
+            mark.isHidden = false
         }
     }
 }
