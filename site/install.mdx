@@ -1,6 +1,6 @@
 ---
 title: "Install Dub"
-description: "Download the alpha, open it past macOS's first-run check, and allow audio input."
+description: "Download Dub, open it, and allow audio input."
 icon: "download"
 ---
 
@@ -23,16 +23,9 @@ icon: "download"
   <Step title="Move it to Applications">
     Unzip it and drag **Dub** into **Applications**.
   </Step>
-  <Step title="Open it once past macOS's check">
-    The alpha is not notarized by Apple yet, so macOS stops it the first time
-    you open it. Open **System Settings → Privacy & Security**, scroll to
-    *"Dub" was blocked*, and click **Open Anyway**. You only do this once.
-
-    Or, in Terminal:
-
-    ```bash
-    xattr -dr com.apple.quarantine /Applications/Dub.app
-    ```
+  <Step title="Open it">
+    Dub is signed and checked by Apple. The first time, macOS asks whether you
+    want to open an app from the internet; click **Open**.
   </Step>
   <Step title="Allow microphone access">
     Allow it when macOS asks. That is how macOS names an audio interface's

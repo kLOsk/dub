@@ -93,10 +93,22 @@ final class LaunchScreenTests: XCTestCase {
 
     private func record(_ size: CGSize, turned: Double = 0) throws -> CALayer {
         let view = LaunchRecordView(frame: CGRect(origin: .zero, size: size))
-        view.show(LaunchPictures.get())
+        let pictures = LaunchPictures.get()
+        view.show(pictures)
         view.turned = turned
         view.layoutSubtreeIfNeeded()
-        return try XCTUnwrap(view.layer)
+        let layer = try XCTUnwrap(view.layer)
+        // The label carries this Dub's version, and a new version is not a
+        // new picture.
+        let own = try XCTUnwrap(pictures.label)
+        let worn = try XCTUnwrap(Self.layer(in: layer, showing: own))
+        worn.contents = try XCTUnwrap(LaunchLabel.image(version: "1.0.0-alpha.5"))
+        return layer
+    }
+
+    private static func layer(in layer: CALayer, showing picture: CGImage) -> CALayer? {
+        if let contents = layer.contents, CFEqual(contents as CFTypeRef, picture) { return layer }
+        return (layer.sublayers ?? []).lazy.compactMap { Self.layer(in: $0, showing: picture) }.first
     }
 
     func test_launchScreen() throws {

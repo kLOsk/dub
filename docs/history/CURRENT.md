@@ -5,19 +5,23 @@
 > that grows stops being read, and an unread status page is how
 > `docs/html/` drifted ten milestones before anyone noticed.
 >
-> Last updated: 2026-12-28 (alpha.5 + main). Everything shipped up to alpha.2, and
+> Last updated: 2026-12-28 (rc.1). Everything shipped up to alpha.2, and
 > the rig rounds before it, moved to `SHIPPED.md` on 2026-11-15.
 
 ## Where the branch is
 
-`main` — **1.0.0-alpha.5 released** (tag `v1.0.0-alpha.5`, a GitHub
-pre-release; notes in `docs/releases/v1.0.0-alpha.5.md`). alpha.4 was tagged
-but never released: replaced the same day to ship Serato's ⌘ keys. `make dist` builds
-a universal Release `Dub.app`, ad-hoc signed and **not notarized** (the
-next one will be), zipped with `ditto` plus a SHA-256. Version lives in two
+**1.0.0-rc.1** (tag `v1.0.0-rc.1`, 2026-12-28, on
+`feat/rig-coach-and-by-ear-fixes`; notes in `docs/releases/v1.0.0-rc.1.md`) is the
+first signed and notarized Dub. It is a GitHub *pre-release*, so `releases/latest`,
+the README's button and the updater still say alpha.5, and `main` with the manual
+stays where it was. Making it the release everybody gets is Daniel's word: take
+the pre-release mark off and bring `main` up to the tag, both together, because
+README and manual no longer explain how to open an unsigned Dub. `make dist` builds
+a universal Release `Dub.app`, signs it, has Apple check it and zips it with
+`ditto` plus a SHA-256 (`ADHOC=1` leaves Apple out). Version lives in two
 places, kept in step by hand: `[workspace.package] version` and
 `CFBundleShortVersionString` in `apple/project.yml`. The rig checklist is
-**not** signed off — both alphas went out with section 0 partly open.
+**not** signed off: 18 items passed on 2026-12-28, 36 were not reached.
 Pushing is a deliberate act: `.githooks/pre-push` runs fmt-check + clippy +
 docs-check + the Rust suite + the Swift snapshot suite first, and that last
 gate is local-only because GitHub CI has no macOS app job.
@@ -79,7 +83,7 @@ gate is local-only because GitHub CI has no macOS app job.
   `site/AGENTS.md`; UI words are copied from `apple/Dub/`, so a renamed
   label means a manual edit in the same change.
 
-**Since alpha.5, on `main`:**
+**In rc.1, since alpha.5:**
 
 - **Sound that repairs itself (FFI 110, 2026-12-27; built with no
   SL 3 plugged in, so nothing of it is heard yet).** The Mac was too busy for
@@ -1146,7 +1150,7 @@ places in one rename and the old one goes to the Trash. A Dub without our
 signature only leads to the download page, so **the first signed release still has
 to be fetched by hand**. The certificate and the `dub-notary` profile are there since
 2026-12-28: a full `make dist` was signed, notarized and stapled, and passed
-`AppSeal`'s requirement; nothing is released with it yet. A Debug build asks by itself only at the address in
+`AppSeal`'s requirement. rc.1 is the first release with it. A Debug build asks by itself only at the address in
 `DUB_UPDATES_FROM`, and there takes an app signed by nobody: that is how the whole
 way was tried without a release (click to new Dub 1.2 s, the old one in the
 Trash). The trial found what no test had: the new Dub was in place and the old

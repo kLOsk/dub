@@ -19,9 +19,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0-alpha.5</string>
+	<string>1.0.0-rc.1</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>DubCrashReportsTo</key>
 	<string>https://3d0687411dafefe6d4ca434e326aff6a@o4512672889896960.ingest.de.sentry.io/4512672901496912</string>
 	<key>LSMinimumSystemVersion</key>

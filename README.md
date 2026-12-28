@@ -19,9 +19,9 @@ Free and open source, for the Mac.
 <img src="docs/images/performance.png" alt="Dub with two dub tunes in time at 70 BPM: a four-beat loop on deck A, the dub siren firing, samples, and the library below" width="100%">
 
 > [!WARNING]
-> **Dub is in alpha.** It plays, scratches, loops and rips on real turntables
-> today, and it is still being proven one session at a time. Don't take it to a
-> paying gig yet, and please [say what breaks](https://github.com/kLOsk/dub/issues).
+> **Dub is a release candidate.** It plays, scratches, loops and rips on real
+> turntables today, and it is still being proven one session at a time. Try it at
+> home before you take it to a paying gig, and please [say what breaks](https://github.com/kLOsk/dub/issues).
 
 ## The part between your turntables and your mixer
 
@@ -129,9 +129,7 @@ default: **Preferences ▸ Alpha**, then
 one app for Apple Silicon and Intel, macOS 13 or later.
 
 1. Unzip it and drag **Dub** into **Applications**.
-2. Open it. The alpha isn't notarized by Apple yet, so macOS stops it the first
-   time. Go to **System Settings → Privacy & Security**, find *"Dub" was blocked*
-   and click **Open Anyway**. You do this once.
+2. Open it. Dub is signed and checked by Apple, so it opens like any other app.
 3. Allow the microphone when macOS asks. That is its name for your interface's
    inputs, where the timecode and your records come in.
 
@@ -151,8 +149,9 @@ vinyl on each turntable, and a mixer with line inputs.
 | **Traktor MK1** | Control vinyl | Tested on recordings, not yet played in the app |
 | **Traktor MK2** | Control vinyl, speed only | Not yet confirmed on a real pressing |
 | **MWM Phase Essential** | Wireless, through its RCA outputs | Beta, measured on the rig, not yet played in the app |
-| **MIDI controllers** | Buttons and knobs, mapped in map mode | Built, not yet tried with a real controller |
-| **HID controllers** | | Planned after 1.0 |
+| **Traktor Kontrol X1** (first model), **F1** | Buttons, knobs and lights, straight over USB | Tested |
+| **AlphaTheta DDJ-FLX2** | Stands in for turntables and mixer | Tested |
+| **Other MIDI controllers** | Buttons and knobs, mapped in map mode | Built, not yet tried with a real controller |
 
 Other class-compliant interfaces should work: pick each deck's channels in
 **Preferences ▸ Audio** ([how to set one up](https://dub-3ccc829c.mintlify.site/hardware#setting-up-your-interface)).
