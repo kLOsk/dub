@@ -3575,19 +3575,20 @@ impl DubEngine {
     /// sample and keeps the park. An empty slot does nothing.
     ///
     /// **Where the tune goes** is decided here, from the decks' live
-    /// state, and returned: a tune that was *playing* while the other
-    /// deck sat idle (a file deck, not on Thru) is **doubled onto the
-    /// other deck** and keeps playing there, out of the other mixer
-    /// channel, on that deck's internal clock at this deck's pitch — the
-    /// return value names that deck. Otherwise `None`: the tune ghosts
-    /// underneath (other deck busy) or freezes (this deck paused), see
-    /// `dub_engine::quick_scratch`.
+    /// state, and returned: with the other deck idle (a file deck, not on
+    /// Thru) the tune is **doubled onto the other deck**, out of the other
+    /// mixer channel — the return value names that deck. It plays on there
+    /// at this deck's pitch if it plays here, a record held for the scratch
+    /// included, and stands there if it stands. Otherwise `None`: with the
+    /// other deck busy the tune ghosts underneath, or freezes if this deck
+    /// was paused, see `dub_engine::quick_scratch`.
     ///
     /// The audio swap is the Instant Doubles trick — the sample is
     /// already decoded at the engine rate in the sampler, so this is a
     /// refcount bump on the audio thread, not a load. The deck's
     /// waveform is the sample's, decimated when the slot was loaded; a
-    /// doubled tune takes its waveform and grid along, cloned.
+    /// doubled tune takes its waveform and grid along, cloned, and its loop
+    /// and its key lock.
     ///
     /// With `pressed` the slot's record goes on ([`Self::sampler_press`]),
     /// the word back with every turn; without it the sample as it is, once.
@@ -3613,9 +3614,8 @@ impl DubEngine {
             .flatten();
         let other = 1 - idx;
         let fresh = running.quick_scratch_parked[idx].is_none();
-        let this_playing = running.handle.deck_state(idx).is_some_and(|d| d.is_playing);
         let double_to = (fresh
-            && this_playing
+            && running.handle.has_a_tune_to_lend(idx)
             && running.handle.free_to_host(other)
             && running.file_tracks[idx].is_some())
         .then_some(other);
@@ -3925,7 +3925,8 @@ impl DubEngine {
     /// rather than landing paused; under timecode the platter takes
     /// over on the next block. If the destination already had a track
     /// it is replaced without confirmation: this is a performance
-    /// control.
+    /// control. The copy is in the first deck's loop and has its key
+    /// lock; the destination's own lock is the caller's to give back.
     ///
     /// A `from_deck` with nothing loaded is a no-op rather than an
     /// error — a mis-keyed shortcut mid-set should do nothing, not

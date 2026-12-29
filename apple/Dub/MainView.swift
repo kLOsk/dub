@@ -201,6 +201,9 @@ struct DeckState: Equatable {
     var loopActive: Bool = false
     var loopInSecs: Double = 0
     var loopOutSecs: Double = 0
+    /// When a loop was last asked of the engine, which has it a block later:
+    /// a poll in between would say that there is none (`loopIsDue`).
+    var loopAskedAt: TimeInterval = 0
     /// Which LOOP length pad is lit, in bars (½, 1, 2, 4). Set when
     /// the user presses a length; cleared when the engine reports the
     /// loop gone (exit, or a track load dropped it). Drives the pad
@@ -1034,6 +1037,13 @@ final class WaveformAppModel: ObservableObject {
     /// The same for a deck *hosting* a doubled tune: what it showed
     /// before the tune landed, given back when the tune leaves.
     private var doubleHostParked: [DeckSide: DeckState] = [:]
+    /// And its own key lock, for as long as it plays with the tune's.
+    var lentKeyLocks: [DeckSide: LentKeyLock] = [:]
+    /// The own key lock of a deck that has an instant double on, for the next
+    /// track.
+    var keyLocksUnderCopies: [DeckSide: KeyLockSelection] = [:]
+    /// Where the DJ's key locks are kept. Tests have their own.
+    var keyLockStore = UserDefaults.standard
     /// When each deck's scratch went on. The poll treats the engine as
     /// the authority on whether a scratch is still engaged, but the
     /// engage command lands on the next audio block, and a poll tick in
@@ -2134,6 +2144,7 @@ final class WaveformAppModel: ObservableObject {
         midi.showRig([])
         isRunning = false
         twoDeckMode = false
+        for side in [DeckSide.a, .b] { giveBackKeyLock(side) }
         deckA = .empty
         deckB = .empty
         masterDeck = nil
@@ -3241,12 +3252,14 @@ final class WaveformAppModel: ObservableObject {
         // Loop state (reverse loop). The engine is authoritative — a
         // track load drops the loop — so clear the lit length pad
         // whenever the loop goes inactive.
-        next.loopActive = pos.loopActive
-        next.loopInSecs = pos.loopInSecs
-        next.loopOutSecs = pos.loopOutSecs
-        if !pos.loopActive {
-            next.activeLoopBars = nil
-            next.activeLoopBeats = nil
+        if pos.loopActive || !next.loopIsDue(at: ProcessInfo.processInfo.systemUptime) {
+            next.loopActive = pos.loopActive
+            next.loopInSecs = pos.loopInSecs
+            next.loopOutSecs = pos.loopOutSecs
+            if !pos.loopActive {
+                next.activeLoopBars = nil
+                next.activeLoopBeats = nil
+            }
         }
         // M-perf-ui — pitch + timecode lock state for the deck header
         // (tracking dot + PITCH readout). Lock-free, same hot path as
@@ -3702,6 +3715,7 @@ final class WaveformAppModel: ObservableObject {
                 next.bpmConfidence = 0
             }
             setState(next, for: side)
+            giveBackKeyLock(side)
             recomputeMaster()
             // M11d.2: record a play_history row when the source
             // URL came from the library (i.e. the user clicked a
@@ -5891,6 +5905,7 @@ final class WaveformAppModel: ObservableObject {
     func setDeckThru(side: DeckSide) {
         try? engine.setDeckControlMode(deckIdx: side.ffiDeckIdx, mode: .thru)
         disengageEchoIfEngaged(side)
+        giveBackKeyLock(side)
         var s = state(for: side)
         let hadLibraryTrack = s.loadedLibraryTrackId != nil
         s.clearLoadedTrack()
@@ -5919,6 +5934,7 @@ final class WaveformAppModel: ObservableObject {
         let side = Self.dubFxSide
         try? engine.setDeckControlMode(deckIdx: side.ffiDeckIdx, mode: .fx)
         disengageEchoIfEngaged(side)
+        giveBackKeyLock(side)
         var s = state(for: side)
         let hadLibraryTrack = s.loadedLibraryTrackId != nil
         s.clearLoadedTrack()
@@ -5981,9 +5997,12 @@ final class WaveformAppModel: ObservableObject {
             keyLockSelectionB = selection
         }
         // Kept when the DJ chooses, not when a fresh engine is told what
-        // was chosen: a launch must not write a setting nobody touched.
-        if keep {
-            UserDefaults.standard.set(selection != .resampler, forKey: Self.keyLockKey(side))
+        // was chosen: a launch must not write a setting nobody touched. Nor
+        // is one kept that is switched for a tune that is going back to the
+        // other deck. A copy stays, so switched under one it is this deck's.
+        if keep, lentKeyLocks[side] == nil {
+            keyLocksUnderCopies[side] = nil
+            keyLockStore.set(selection != .resampler, forKey: Self.keyLockKey(side))
         }
         var deck = state(for: side)
         deck.keyLockOn = selection != .resampler
@@ -6321,9 +6340,12 @@ final class WaveformAppModel: ObservableObject {
 
         var destination = state(for: to)
         destination.adoptLoadedTrack(from: source)
+        destination.adoptLoop(from: source)
         // The playhead jumped; paused decks redraw on demand.
         destination.seekGeneration &+= 1
         setState(destination, for: to)
+        // The next track on this deck has the deck's own again.
+        keyLockIsCopied(from: from, to: to)
     }
 
     /// On a controller a double is one press on either side, SHIFT and PLAY,
@@ -6455,12 +6477,11 @@ final class WaveformAppModel: ObservableObject {
 
     /// Quick Scratch pad `pad` pressed on `side`: one gesture, three
     /// outcomes. Nothing engaged → put the pad's sample on the deck and
-    /// park the tune — and if the tune was on air with the other deck
-    /// idle, double it onto the other deck first, where it keeps
-    /// playing out of the other mixer channel. This pad already on →
-    /// release, the tune comes back (doubled back in sync, in time from
-    /// the ghost, or to the frame if it was paused — the engine and the
-    /// FFI decide from the decks' own state). Another pad on → swap the
+    /// park the tune — and with the other deck idle, double it onto that
+    /// one first, out of the other mixer channel, playing there if it plays
+    /// here. This pad already on → release, the tune comes back
+    /// (doubled back in sync, in time from the ghost, or to the frame if it
+    /// was paused beside a deck that plays — the engine and the FFI decide from the decks' own state). Another pad on → swap the
     /// sample; the park stays.
     ///
     /// The audio side is one command; this side parks the deck's
@@ -6524,9 +6545,11 @@ final class WaveformAppModel: ObservableObject {
             var destination = state(for: other)
             doubleHostParked[other] = destination
             destination.adoptLoadedTrack(from: deck)
+            destination.adoptLoop(from: deck)
             destination.quickScratch = nil
             destination.seekGeneration &+= 1
             setState(destination, for: other)
+            keyLockGoesOver(from: side, to: other)
             quickScratchParked[other] = nil
         }
         if deck.quickScratch == nil {
@@ -6572,14 +6595,18 @@ final class WaveformAppModel: ObservableObject {
             // — its cues and grid may have moved on; take its copy. The
             // host then reverts to what it showed before.
             deck.adoptLoadedTrack(from: state(for: other))
+            deck.adoptLoop(from: state(for: other))
             var host = state(for: other)
-            host.adoptLoadedTrack(from: doubleHostParked.removeValue(forKey: other) ?? DeckState())
+            let shown = doubleHostParked.removeValue(forKey: other) ?? DeckState()
+            host.adoptLoadedTrack(from: shown)
+            host.adoptLoop(from: shown)
             host.seekGeneration &+= 1
             setState(host, for: other)
         } else {
             doubleHostParked[side == .a ? .b : .a] = nil
             if let parked {
                 deck.adoptLoadedTrack(from: parked)
+                deck.adoptLoop(from: parked)
             } else {
                 deck.adoptLoadedTrack(from: DeckState())
             }
@@ -6589,6 +6616,7 @@ final class WaveformAppModel: ObservableObject {
         deck.atEnd = false
         deck.seekGeneration &+= 1
         setState(deck, for: side)
+        if let doubledBackFrom { keyLockComesBack(from: doubledBackFrom, to: side) }
         masterRule.comesBack(side)
     }
 
@@ -6805,6 +6833,7 @@ final class WaveformAppModel: ObservableObject {
         next.activeLoopBeats = beats
         next.loopBeats = beats
         next.loopActive = true
+        next.loopAskedAt = ProcessInfo.processInfo.systemUptime
         next.seekGeneration &+= 1
         setState(next, for: side)
     }

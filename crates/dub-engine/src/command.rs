@@ -379,6 +379,8 @@ pub enum Command {
     /// re-decode the file and land the playhead wherever the deck had
     /// drifted to by the time it finished.
     ///
+    /// The copy is in `from`'s loop and holds its key as `from` does.
+    ///
     /// The displaced source on `to` leaves through the same de-click →
     /// trash path as [`Self::DeckLoad`]; the audio thread never drops
     /// an `Arc<Track>`.

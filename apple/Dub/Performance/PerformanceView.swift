@@ -363,17 +363,15 @@ struct PerformanceView: View {
                 headerState(side: side),
                 suggestion: model.matchSuggestion(for: side)?.label,
                 scratch: deck.quickScratch.map { scratch in
-                    ScratchBadge(
+                    let host = scratch.doubledTo.map { $0 == .a ? model.deckA : model.deckB }
+                    return ScratchBadge(
                         parkedTitle: scratch.parkedTitle,
                         parkedSecs: Int(deck.quickScratchParkedSecs.rounded(.down)),
                         // Only while the other deck still has the tune —
                         // a load over it there makes the ghost the truth.
-                        playingOn: scratch.doubledTo.flatMap { other in
-                            let theirs = (other == .a) ? model.deckA : model.deckB
-                            return theirs.sourceURL != nil
-                                && theirs.sourceURL == parked?.sourceURL
-                                ? other : nil
-                        },
+                        playingOn: host?.sourceURL != nil && host?.sourceURL == parked?.sourceURL
+                            ? scratch.doubledTo : nil,
+                        stands: host?.isPlaying == false,
                         parkedLength: Int((parked?.durationSecs ?? 0).rounded(.down)))
                 }),
             cues: (0..<DeckState.hotCueCount).map {

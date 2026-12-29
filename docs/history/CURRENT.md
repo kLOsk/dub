@@ -21,7 +21,8 @@ a universal Release `Dub.app`, signs it, has Apple check it and zips it with
 `ditto` plus a SHA-256 (`ADHOC=1` leaves Apple out). Version lives in two
 places, kept in step by hand: `[workspace.package] version` and
 `CFBundleShortVersionString` in `apple/project.yml`. The rig checklist is
-**not** signed off: 18 items passed on 2026-12-28, 36 were not reached.
+**not** signed off: of 58 `hands` items 23 are ticked and 35 open. `make rig-short`
+reads the 15 that a main release waits for; Traktor vinyl (2.3) comes on top.
 Pushing is a deliberate act: `.githooks/pre-push` runs fmt-check + clippy +
 docs-check + the Rust suite + the Swift snapshot suite first, and that last
 gate is local-only because GitHub CI has no macOS app job.
@@ -131,6 +132,21 @@ gate is local-only because GitHub CI has no macOS app job.
   Next at the rig: turn the marker to where the sticker on the vinyl is.
   Its shaders are compiled off the main thread: a first launch once stood still
   for 31 s in macOS's compiler, which only a real test copy shows, never a test.
+- **Quick Scratch takes the tune over as it is, and on a controller too**
+  (2026-12-28, Daniel; after rc.1, not in it). Its loop and its deck's key lock go
+  along to the other deck and come back (`ParkedTrack`, `HostPark`; the app's half
+  is `TuneCrossing.swift`). Daniel: "the song is not playing on deck b" on the
+  FLX2. Two reasons, both found by listening to deck B in `controller_tests.rs`,
+  which had it turned down: a hand resting on the wheel at the press stood the
+  deck still, so the tune was parked, and a deck whose track had run out with ▶
+  still lit counted as busy (turntables too). A loop just set no longer loses its
+  lit length to a poll that came before the engine had it.
+  Since 2026-12-29 the tune goes over whenever the other deck is not playing
+  (Daniel): playing if it plays, a record held for the scratch included (`Turning`),
+  and standing if it stands, with the other deck left on TC. On the FLX2 it is on
+  the other deck's own platter, so ▶, wheel and fader there have it.
+  An **instant double** lands in the first deck's loop with its key lock too
+  (2026-12-29); the deck has its own lock back with the next track.
 - **The siren's tones sweep on the beat** (2026-12-28, Daniel; the laser and the
   echo already did). Counted from the press, like the laser; PRD §6.3.
 - **Speaker Box comes with Dub** (2026-12-28): the launch page's tune, rendered
@@ -1358,8 +1374,15 @@ take back through the loop cable. Seen on the SL 3 through a
 pseudo-terminal: two takes, 6 channels, no overflow. This is what turns
 the one recorded hands session into `loop` items.
 
-**`make rig-walk`: the timecode items with no key to press (2026-12-28,
-uncommitted).** First run on the SL 3 the same day: all 23 steps in 12 minutes,
+**`make rig-short`: one evening in place of the whole list (2026-12-28).** A
+ticked item (`[x]`) is left out by the coach, a number behind the tag puts an item
+into the short run at that place, and `(`dub …`)` in an item is run by the G key
+(`stall-check --ladder`: four stumbles in about a minute). Driven through a
+pseudo-terminal and the four stumbles on the built-in output; G on an SL 3 not yet.
+Sections 7 and 9 are no longer recorded: a second program on the interface would
+decide how it comes back.
+
+**`make rig-walk`: the timecode items with no key to press (2026-12-28).** First run on the SL 3 the same day: all 23 steps in 12 minutes,
 nothing failed (`docs/rig-runs/2026-12-28-1435-1de96df-hands.md`). `dub rig-walk` speaks 23 steps and
 moves on when the records have done them: `rig_listen.rs` reads both decks'
 timecode beside Dub (names the vinyl, follows swapped plugs), `rig_walk.rs`

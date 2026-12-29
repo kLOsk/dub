@@ -379,19 +379,33 @@ impl EngineHandle {
     }
 
     /// Whether deck `idx` is free to play another deck's tune while Quick
-    /// Scratch is on (PRD §7.2): stopped, and not on THRU or DUB FX, where
-    /// a stopped transport says nothing about what is playing. The audio
-    /// thread turns the double down by the same rule.
+    /// Scratch is on (PRD §7.2): stopped, empty, or off the end of its track
+    /// with the record still turning, and not on THRU or DUB FX, where a
+    /// stopped transport says nothing about what is playing. The audio thread
+    /// turns the double down on those two as well.
     #[must_use]
     pub fn free_to_host(&self, idx: usize) -> bool {
-        let Some(shared) = self.deck_shared.get(idx) else {
-            return false;
-        };
-        let mode = shared.load_timecode_telemetry().control_mode;
-        !self.deck_state(idx).is_some_and(|d| d.is_playing)
-            && [crate::ControlMode::Internal, crate::ControlMode::Timecode]
+        self.is_on_its_track(idx)
+            && !self
+                .deck_state(idx)
+                .is_some_and(|d| d.has_track && d.is_playing && !d.has_run_out())
+    }
+
+    /// Whether the tune on deck `idx` can go on, or start, on the other deck
+    /// while Quick Scratch is on: one that is over cannot, and on THRU and
+    /// DUB FX the track is not what plays.
+    #[must_use]
+    pub fn has_a_tune_to_lend(&self, idx: usize) -> bool {
+        self.is_on_its_track(idx) && !self.deck_state(idx).is_some_and(|d| d.has_run_out())
+    }
+
+    fn is_on_its_track(&self, idx: usize) -> bool {
+        self.deck_shared.get(idx).is_some_and(|shared| {
+            let mode = shared.load_timecode_telemetry().control_mode;
+            [crate::ControlMode::Internal, crate::ControlMode::Timecode]
                 .iter()
                 .any(|m| m.code() == mode)
+        })
     }
 
     /// Read-only snapshot of the given deck. Cheap (atomic load).
@@ -1274,6 +1288,15 @@ pub struct DeckSnapshot {
     /// M11d.6 round 5. Mirrors `source.is_some()` from the audio
     /// thread. Pairs with `duration_secs`.
     pub has_track: bool,
+}
+
+impl DeckSnapshot {
+    /// Off the end of its track. Off the other one is the lead-in, and the
+    /// track about to begin.
+    #[must_use]
+    pub fn has_run_out(&self) -> bool {
+        self.at_end && self.position_frames > 0.0
+    }
 }
 
 /// Per-deck command builder. Returned by [`EngineHandle::deck`]; consumes

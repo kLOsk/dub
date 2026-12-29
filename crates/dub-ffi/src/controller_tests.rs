@@ -396,6 +396,39 @@ fn an_instant_double_is_the_same_tune_twice() {
     assert!(dub.place(0) > at + 0.4);
 }
 
+/// Taken from one to the other, neither the loop nor the key is heard to
+/// change.
+#[test]
+fn an_instant_double_is_in_the_loop_and_the_key_of_the_first() {
+    // As in `a_loop_is_its_beats_long`: 200 Hz has no seam in a loop.
+    let mut dub = Evening::with(&sine(200.0), &sine(330.0), 60.0);
+    dub.dub.set_deck_key_lock(0, true).unwrap();
+    dub.tempo(0, 0.9).crossfader(0.0).press(0, PLAY).go(6.0);
+    dub.dub.set_reverse_loop(0, 2.0).unwrap();
+    dub.go(0.5);
+    dub.dub.instant_double(0, 1).unwrap();
+    dub.crossfader(1.0).go(3.0);
+    let hz = pitch(dub.last(0.5), 200.0);
+    assert!(
+        (hz - 200.0).abs() < 0.5,
+        "the key moved to {hz} on the copy"
+    );
+    let (one, copy) = (dub.dub.position(0), dub.dub.position(1));
+    assert!(one.loop_active && copy.loop_active, "the copy has no loop");
+    assert_eq!(
+        (copy.loop_in_secs, copy.loop_out_secs),
+        (one.loop_in_secs, one.loop_out_secs)
+    );
+    let apart = dub.place(1) - dub.place(0);
+    let long = one.loop_out_secs - one.loop_in_secs;
+    let apart = (apart + long / 2.0).rem_euclid(long) - long / 2.0;
+    assert!(apart.abs() < 0.000_1, "{} ms apart", apart * 1e3);
+    // Let go on the copy, the first one stays in it.
+    dub.dub.clear_loop(1).unwrap();
+    dub.go(0.5);
+    assert!(dub.dub.position(0).loop_active && !dub.dub.position(1).loop_active);
+}
+
 #[test]
 fn a_loop_is_its_beats_long_and_has_no_seam() {
     // 200 Hz goes into a beat of 120 a whole number of times, so a loop that
@@ -678,6 +711,209 @@ fn quick_scratch_gives_the_tune_back_where_it_would_be() {
         assert!(off.abs() < 0.03, "deck {deck}: {off} s off");
         dub.press(deck, PLAY).go(0.3);
     }
+}
+
+/// Deck A's tune under a scratch on it, heard from deck B alone.
+fn tune_on_b(dub: &mut Evening) -> f64 {
+    let path = dub.record("ahh", &sine(1_200.0), 0.3);
+    dub.dub.sampler_load(0, path).unwrap();
+    let to = dub.dub.quick_scratch_engage(0, 0, true).unwrap();
+    dub.volume(0, 0.0).go(1.0);
+    assert_eq!(to, Some(1), "the tune stayed where nobody hears it");
+    rms(dub.last(0.5))
+}
+
+/// The hand is on the wheel already when the pad is pressed: PLAY is lit, so
+/// the tune is one that plays, and goes on from where the hand stopped it.
+#[test]
+fn a_hand_on_the_wheel_does_not_keep_the_tune_from_going_over() {
+    let mut dub = Evening::with(&babble, &sine(330.0), 60.0);
+    dub.tempo(0, 0.7).press(0, PLAY).go(3.0);
+    dub.says([0x90, TOUCH, 127]).go(0.4);
+    let (from, since) = (dub.place(0), dub.now());
+    assert!(tune_on_b(&mut dub) > 0.15, "deck B is silent");
+    let speed = (dub.place(1) - from) / (dub.now() - since);
+    let fader = 1.0 + dub.dub.deck_telemetry(0).pitch_percent / 100.0;
+    assert!((speed - fader).abs() < 0.01, "{speed} against {fader}");
+    // Off the wheel and back.
+    dub.says([0x90, TOUCH, 0]).go(0.4);
+    let at = dub.place(1);
+    dub.dub.quick_scratch_release(0).unwrap();
+    dub.volume(0, 1.0).go(0.5);
+    assert!((dub.place(0) - at - 0.5 * fader).abs() < 0.03);
+    assert!(rms(dub.last(0.2)) > 0.15);
+}
+
+/// A deck that stands gives a tune that stands, on the other deck's platter.
+/// PLAY there starts it, and it does not stop for coming back.
+#[test]
+fn a_tune_that_stands_is_put_on_the_other_deck_standing() {
+    let mut dub = Evening::with(&babble, &sine(330.0), 60.0);
+    let path = dub.record("ahh", &sine(1_200.0), 0.3);
+    dub.dub.sampler_load(0, path).unwrap();
+    dub.tempo(0, 0.7).tempo(1, 0.2);
+    dub.press(1, PLAY).go(1.0);
+    dub.press(1, PLAY).press(0, PLAY).go(1.5);
+    dub.press(0, PLAY).go(1.0);
+    let (at, own) = (dub.place(0), dub.place(1));
+    for round in 0..2 {
+        dub.says([0x90, TOUCH, 127]).go(0.2);
+        assert_eq!(dub.dub.quick_scratch_engage(0, 0, true).unwrap(), Some(1));
+        dub.volume(0, 0.0).go(1.0);
+        assert!(!dub.dub.controller_plays(1), "it started by itself");
+        assert!(rms(dub.last(0.5)) < 1e-4);
+        assert!((dub.place(1) - at).abs() < 0.001);
+        if round == 0 {
+            // Left alone it is where it was, and so is deck B's own.
+            dub.says([0x90, TOUCH, 0]).go(0.2);
+            dub.dub.quick_scratch_release(0).unwrap();
+            dub.go(0.5);
+            assert!((dub.place(0) - at).abs() < 0.001);
+            assert!((dub.place(1) - own).abs() < 0.001);
+            assert!(!dub.dub.controller_plays(0) && !dub.dub.controller_plays(1));
+        }
+    }
+    dub.press(1, PLAY).go(2.0);
+    assert!(rms(dub.last(0.5)) > 0.15, "deck B's PLAY does nothing");
+    dub.says([0x90, TOUCH, 0]).volume(0, 1.0).go(0.2);
+    let (from, since) = (dub.place(1), dub.now());
+    dub.dub.quick_scratch_release(0).unwrap();
+    dub.go(1.0);
+    assert!(dub.dub.controller_plays(0) && !dub.dub.controller_plays(1));
+    assert!((dub.place(1) - own).abs() < 0.001, "deck B's own is lost");
+    let fader = 1.0 + dub.dub.deck_telemetry(0).pitch_percent / 100.0;
+    let off = dub.place(0) - from - (dub.now() - since) * fader;
+    assert!(off.abs() < 0.003, "back {} ms off", off * 1e3);
+    let quiet = dub.last(1.0).chunks(4_800).map(rms).fold(1.0, f64::min);
+    assert!(quiet > 0.1, "a gap at the way back, {quiet}");
+}
+
+/// The tune is on deck B as a double is: its own fader, PLAY and CUE have it,
+/// and what deck B had before is as it was, cue point and tempo too.
+#[test]
+fn deck_b_has_the_tune_in_its_own_hands_and_its_own_back() {
+    let mut dub = Evening::with(&babble, &sine(330.0), 60.0);
+    // Deck B stands on a cue point two seconds in, slow.
+    dub.tempo(1, 0.2).press(1, PLAY).go(2.0);
+    dub.press(1, PLAY).go(1.0);
+    dub.press(1, CUE).go(0.2);
+    let own = dub.place(1);
+    let slow = dub.dub.deck_telemetry(1).pitch_percent;
+    dub.tempo(0, 0.7).press(0, PLAY).go(2.0);
+    assert!(tune_on_b(&mut dub) > 0.15);
+    let apart = |dub: &Evening| {
+        dub.dub.deck_telemetry(1).pitch_percent - dub.dub.deck_telemetry(0).pitch_percent
+    };
+    assert!(apart(&dub).abs() < 0.01, "not at deck A's tempo");
+    dub.press(1, PLAY).go(0.5);
+    assert!(rms(dub.last(0.2)) < 1e-3, "PLAY does not stop it");
+    dub.press(1, PLAY).go(0.5);
+    assert!(rms(dub.last(0.2)) > 0.1);
+
+    dub.dub.quick_scratch_release(0).unwrap();
+    dub.go(0.5);
+    assert!((dub.place(1) - own).abs() < 0.001);
+    assert!((dub.dub.deck_telemetry(1).pitch_percent - slow).abs() < 0.01);
+    // From a second further on, CUE goes back to its own point.
+    dub.press(1, PLAY).go(1.0);
+    dub.press(1, CUE).go(0.3);
+    assert!((dub.place(1) - own).abs() < 0.001, "the cue point is lost");
+
+    // A fader moved meanwhile is where the hand has left it.
+    assert!(tune_on_b(&mut dub) > 0.15);
+    dub.tempo(1, 0.5).go(0.3);
+    dub.dub.quick_scratch_release(0).unwrap();
+    dub.go(0.5);
+    assert!(dub.dub.deck_telemetry(1).pitch_percent.abs() < 0.1);
+}
+
+/// The next record, cued while the other one plays, is where it was cued.
+#[test]
+fn a_cued_tune_is_left_alone_while_the_other_deck_plays() {
+    let mut dub = Evening::with(&babble, &sine(330.0), 60.0);
+    let path = dub.record("ahh", &sine(1_200.0), 0.3);
+    dub.dub.sampler_load(0, path).unwrap();
+    dub.press(1, PLAY).press(0, PLAY).go(1.0);
+    dub.press(0, PLAY).go(1.0);
+    let at = dub.place(0);
+    assert_eq!(dub.dub.quick_scratch_engage(0, 0, true).unwrap(), None);
+    dub.go(0.5);
+    dub.dub.quick_scratch_release(0).unwrap();
+    dub.go(0.1);
+    assert!((dub.place(0) - at).abs() < 0.001);
+    assert!(!dub.dub.controller_plays(0) && dub.dub.controller_plays(1));
+}
+
+/// Nothing is on deck B, and its PLAY is lit.
+#[test]
+fn an_empty_deck_that_turns_takes_the_tune() {
+    let mut dub = Evening::begin();
+    dub.put_on(0, &babble, 60.0, 120.0);
+    dub.press(1, PLAY).press(0, PLAY).go(1.0);
+    assert!(tune_on_b(&mut dub) > 0.15, "deck B is silent");
+    dub.dub.quick_scratch_release(0).unwrap();
+    dub.volume(0, 1.0).go(0.5);
+    assert!(rms(dub.last(0.2)) > 0.15);
+}
+
+/// The last record has run out with its platter still turning. It makes no
+/// sound, so its deck is free.
+#[test]
+fn a_deck_whose_track_has_run_out_takes_the_tune() {
+    let mut dub = Evening::begin();
+    dub.put_on(0, &babble, 60.0, 120.0);
+    dub.put_on(1, &sine(330.0), 3.0, 120.0);
+    dub.press(1, PLAY).go(4.0);
+    dub.press(0, PLAY).go(1.0);
+    assert!(tune_on_b(&mut dub) > 0.15, "deck B is silent");
+}
+
+/// The tune goes over as it is: its key held, and in its loop.
+#[test]
+fn key_lock_and_the_loop_go_over_with_the_tune_and_come_back() {
+    // As in `a_loop_is_its_beats_long`: 200 Hz has no seam in a loop.
+    let mut dub = Evening::with(&sine(200.0), &sine(330.0), 60.0);
+    dub.dub.set_deck_key_lock(0, true).unwrap();
+    dub.tempo(0, 0.9).press(0, PLAY).go(6.0);
+    let hz = pitch(dub.last(0.5), 200.0);
+    assert!((hz - 200.0).abs() < 0.5, "not held to begin with: {hz}");
+    dub.dub.set_reverse_loop(0, 2.0).unwrap();
+    dub.go(0.5);
+    let on_a = dub.dub.position(0);
+    assert!(on_a.loop_active);
+
+    assert!(tune_on_b(&mut dub) > 0.2);
+    let hz = pitch(dub.last(0.5), 200.0);
+    assert!((hz - 200.0).abs() < 0.5, "the key moved to {hz} on deck B");
+    let on_b = dub.dub.position(1);
+    assert!(on_b.loop_active, "the loop is gone");
+    assert_eq!(
+        (on_b.loop_in_secs, on_b.loop_out_secs),
+        (on_a.loop_in_secs, on_a.loop_out_secs)
+    );
+    dub.go(3.0);
+    let at = dub.place(1);
+    assert!((on_a.loop_in_secs..on_a.loop_out_secs).contains(&at));
+
+    dub.dub.quick_scratch_release(0).unwrap();
+    dub.volume(0, 1.0).go(1.0);
+    let back = dub.dub.position(0);
+    assert!(back.loop_active && !dub.dub.position(1).loop_active);
+    assert_eq!(back.loop_out_secs, on_a.loop_out_secs);
+    let hz = pitch(dub.last(0.5), 200.0);
+    assert!((hz - 200.0).abs() < 0.5, "{hz} back on deck A");
+    // Deck B's own key lock is off, as it was.
+    dub.volume(0, 0.0).tempo(1, 0.9).press(1, PLAY).go(1.5);
+    let moved = 1.0 + dub.dub.deck_telemetry(1).pitch_percent / 100.0;
+    assert!(moved > 1.02);
+    let (held, free) = (
+        level(dub.last(0.5), 330.0),
+        level(dub.last(0.5), 330.0 * moved),
+    );
+    assert!(
+        free > 10.0 * held,
+        "deck B has kept the other one's key lock: {held} held, {free} free"
+    );
 }
 
 /// How many times a sound starts in `x` after a tenth of a second of rest.

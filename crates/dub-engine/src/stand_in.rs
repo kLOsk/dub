@@ -229,6 +229,8 @@ pub struct StandIn {
     /// A deck that has just become the copy of a running one: how fast it
     /// runs, and until when by itself.
     doubles: [Option<(f64, f64)>; DECK_COUNT],
+    /// What a deck had under it before it took in another one's tune.
+    lent: [Option<Lent>; DECK_COUNT],
     /// Turned with SHIFT and not gone yet, in seconds of track, and when
     /// each deck may go again.
     search: [f64; DECK_COUNT],
@@ -243,6 +245,16 @@ pub struct StandIn {
     /// The mixer's channels, for a sound card that has fewer
     /// (`Engine::render_the_room`).
     pub(crate) wide: Vec<f32>,
+}
+
+/// A platter and its cue point, from before another deck's tune came on.
+#[derive(Debug, Clone, Copy)]
+struct Lent {
+    runs: bool,
+    tempo: f64,
+    /// The tempo the tune brought along.
+    came_with: f64,
+    cue: f64,
 }
 
 /// What CUE and PLAY ask of the deck itself, which the engine has.
@@ -270,6 +282,7 @@ impl StandIn {
             seats: [None; DECK_COUNT],
             trying: [false; DECK_COUNT],
             doubles: [None; DECK_COUNT],
+            lent: [None; DECK_COUNT],
             search: [0.0; DECK_COUNT],
             search_at: [0.0; DECK_COUNT],
             shared: shared.clone(),
@@ -317,6 +330,12 @@ impl StandIn {
     /// The speed `deck`'s fader asks for.
     pub(crate) fn tempo(&self, deck: usize) -> f64 {
         self.platters[deck].tempo()
+    }
+
+    /// Whether `deck`'s platter runs, a hand on it or not. CUE held is a try,
+    /// not a tune that plays. What the PLAY light shows.
+    pub(crate) fn plays(&self, deck: usize) -> bool {
+        self.platters[deck].is_running() && !self.trying[deck]
     }
 
     /// The next move that is for the deck itself; everything before it has
@@ -447,6 +466,7 @@ impl StandIn {
             self.seats[deck] = None;
             self.search[deck] = 0.0;
             self.doubles[deck] = None;
+            self.lent[deck] = None;
         }
     }
 
@@ -467,17 +487,55 @@ impl StandIn {
         if !on_platter {
             return;
         }
-        let (on, tempo) = source.unwrap_or_else(|| {
-            let platter = &self.platters[from];
-            // CUE held is a try, not a tune that plays.
-            (platter.is_running() && !self.trying[from], platter.tempo())
-        });
+        let (on, tempo) = source.unwrap_or_else(|| (self.plays(from), self.tempo(from)));
         self.platters[to].go_like(on, tempo);
         if on {
             self.doubles[to] = Some((tempo, self.now + DOUBLE_SECS));
         } else {
             self.seats[to] = Some((at, self.now + SEAT_SECS));
         }
+    }
+
+    /// Deck `to` takes in deck `from`'s tune for the length of a Quick
+    /// Scratch, as [`Self::double`] would. `source` is whether it plays and
+    /// how fast.
+    pub(crate) fn host(&mut self, from: usize, to: usize, source: (bool, f64), at: f64) {
+        let lent = Lent {
+            runs: self.plays(to),
+            tempo: self.tempo(to),
+            came_with: source.1,
+            cue: self.cues[to],
+        };
+        self.double(from, to, Some(source), true, at);
+        self.lent[to] = Some(lent);
+    }
+
+    /// The tune has left deck `deck`, whose own track is at `at` again: what
+    /// it had before, but for a fader that was moved meanwhile.
+    pub(crate) fn give_back(&mut self, deck: usize, at: f64) {
+        let Some(lent) = self.lent[deck].take() else {
+            return;
+        };
+        let now = self.tempo(deck);
+        let moved = (now - lent.came_with).abs() > 0.0;
+        self.new_track(deck);
+        self.cues[deck] = lent.cue;
+        self.platters[deck].go_like(lent.runs, if moved { now } else { lent.tempo });
+        if !lent.runs {
+            self.seats[deck] = Some((at, self.now + SEAT_SECS));
+        }
+    }
+
+    /// Deck `deck` has got a tune that is playing: its platter runs, from now
+    /// on if it stood.
+    pub(crate) fn keep_playing(&mut self, deck: usize) {
+        if self.platters[deck].is_running() {
+            return;
+        }
+        let tempo = self.tempo(deck);
+        self.seats[deck] = None;
+        self.platters[deck].go_like(true, tempo);
+        self.doubles[deck] = Some((tempo, self.now + DOUBLE_SECS));
     }
 
     /// How fast deck `deck` runs by itself this block, if it does.

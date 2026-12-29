@@ -1623,6 +1623,23 @@ impl Deck {
         self.shared.store_has_track(true);
     }
 
+    /// Go on with a tune another deck or a park has had, where it was, with
+    /// its gain and in the loop it was in.
+    pub(crate) fn take_over(
+        &mut self,
+        track: Arc<Track>,
+        position_frames: f64,
+        gain: f32,
+        loop_region: Option<(f64, f64)>,
+    ) {
+        self.swap_source(track);
+        self.set_position_frames(position_frames);
+        self.set_gain(gain);
+        if let Some((start, stop)) = loop_region {
+            self.set_loop(start, stop);
+        }
+    }
+
     /// Clear the loaded track. The deck fades to silence over the
     /// declick window then renders silence afterward.
     pub fn clear_source(&mut self) {
@@ -1833,6 +1850,17 @@ impl Deck {
     /// state machine reacts on the next block (engaged DSP lands in M14.3b).
     pub fn set_key_lock(&mut self, on: bool) {
         self.key_lock_enabled = on;
+    }
+
+    /// Whether this deck holds its key, and with what.
+    pub(crate) fn key_lock(&self) -> (bool, dub_stretch::StretchBackend) {
+        (self.key_lock_enabled, self.stretch_backend)
+    }
+
+    /// Hold the key as another deck does ([`Self::key_lock`]).
+    pub(crate) fn set_key_lock_as(&mut self, (on, with): (bool, dub_stretch::StretchBackend)) {
+        self.set_key_lock(on);
+        self.set_stretch_backend(with);
     }
 
     /// Select the time-stretch engine used when key lock engages (M14 live

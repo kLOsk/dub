@@ -1035,8 +1035,8 @@ second was two steps per use, on stage.
 
 **Where the tune goes — decided by deck state, not by a setting.**
 
-- Deck **playing, other deck idle** → the tune is **doubled onto the other
-  deck** (Instant Doubles, §7.3) and keeps playing there, out of the other
+- **Other deck idle** → the tune is **doubled onto the other
+  deck** (Instant Doubles, §7.3), out of the other
   mixer channel, while the sample is scratched and cut against it on this
   one — the M-Audio Torq move done the way an external mixer needs it. This
   is the case a scratch DJ actually wants: the crowd keeps hearing the tune,
@@ -1052,12 +1052,34 @@ second was two steps per use, on stage.
   back. If the DJ flips the host's switch during the scratch, that choice
   stands. A deck on THRU / FX is a real record or a live send on air and
   never hosts. The other channel's fader is best up *before* the press.
-- Deck **playing, other deck also playing** → doubling would kill the other
+  A track that has run out leaves its deck idle, its record turning or not, and
+  so does no track at all.
+- **It plays there if it plays here, and stands there if it stands** (Daniel,
+  2026-12-29). Beside a turntable a tune that plays goes on INT, as above; one
+  that stands leaves the other deck on TC, and that deck's own record starts it.
+  Coming back, this deck's record is in charge again.
+- **A record held for the scratch still plays.** It reads like a stopped one, and
+  the tune used to wait unheard for it. So a record that has run by itself for
+  half a second counts as playing until it has stood for two, which is when the
+  master is given up as well (§6.1.4); scratched, it does not stand. One wound to
+  its cue by hand never ran. (`Turning`; tested on a real scratch.)
+- **On a controller** ▶ says which it is, whatever the hand on the wheel does,
+  and the tune goes on to the other deck's own platter like an instant double:
+  ▶, the wheel, CUE and the tempo fader there have it, and one that stands
+  starts with that ▶. If it plays when it comes back, it plays on, ▶ lit. The
+  other deck has its cue point and its tempo back too.
+- A tune that is over is not lent.
+- **The tune crosses as it is**: in its loop, and with its deck's key lock
+  (Daniel, 2026-12-28). What is changed on the other deck meanwhile, a loop let
+  go or the lock switched, comes back with it; the host's own loop and lock come
+  back with its record, and the lent lock is never written to the preferences.
+- **Both decks playing** → doubling would kill the other
   tune mid-mix, so the tune runs on silently underneath at the rate it had
   and comes back **in time** (a ghost clock). The mix continues on the other
   deck anyway.
-- Deck **paused / cued** on engage → the tune comes back to the **exact
-  frame**. The idle deck holding the next record cued up gets its cue back.
+- Deck **paused / cued, other deck playing** → the tune comes back to the
+  **exact frame**: the next record keeps its cue. A hand on a controller's wheel
+  is not a pause; there ▶ counts.
 - The ghost clock runs under a doubled park too: if the other deck gets
   loaded over during the scratch, release falls back to it, so "back in
   time" holds regardless.
@@ -1118,7 +1140,7 @@ little spinning records went on Daniel's word (2026-11-14).
 parked tune underneath (`Armed & Dangerous · playing on B`). Loading any track normally onto
 an engaged deck, switching the deck to Thru / FX, or doubling onto it drops
 the park rather than the load, so a deck can never be stranded behind a
-sample. A loop set on the tune does not survive the park.
+sample. A loop set on the tune goes on under the park, wherever the tune is.
 
 **Keys: none, deliberately.** `Q W E R` used to fire four global slots with
 a target deck each; the pads are per deck now, which the old keys could
@@ -1135,6 +1157,9 @@ Press a hotkey → the track currently loaded on one deck is duplicated to the o
 - Position alignment: sample-accurate.
 - Both decks remain independently controlled afterward.
 - If the destination deck has a track loaded, it is replaced (no confirmation; this is a performance feature).
+- **The copy is the tune as it runs**: in the first deck's loop, and with its key
+  lock (Daniel, 2026-12-29). The next track on that deck has the deck's own lock
+  again; switched under the copy, it is the deck's from then on.
 
 **Status: shipped** (FFI 65, `DubEngine::instant_double`). The duplication
 happens *on the audio thread*, off the `Arc<Track>` the source deck already

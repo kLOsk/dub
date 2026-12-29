@@ -117,18 +117,28 @@ Don't want it? **Preferences ▸ Decks ▸ Quick Scratch** has a switch for the
 record and one for your scratch. With the record off, the deck stays as it is
 and the sample plays once, like a track.
 
-Where the tune waits depends on the decks:
+Where the tune goes depends on the other deck:
 
-- **This deck playing, the other idle**: the tune is doubled onto the other
-  deck and keeps playing there. Get that channel's fader up before you
-  press. On release this deck takes the tune back in sync, and the other deck
-  returns to what it had.
-- **Both decks playing**, or the other deck on THRU: the tune runs on
-  silently underneath and comes back in time.
-- **This deck paused**: the tune comes back to the exact frame.
+- **The other deck isn't playing**: the tune goes over to it, in its loop and
+  with this deck's key lock. Get that channel's fader up before you press. On
+  release this deck takes the tune back in sync, and the other deck returns to
+  what it had. An empty deck, or one whose track has run out, counts as not
+  playing.
+  - **This deck was playing**: the tune plays on over there, on **INT**. You can
+    hold the record while you press: it counts as playing until it has stood
+    still for two seconds.
+  - **This deck was stopped**: the tune goes over stopped. The other deck stays
+    on **TC**, and its record starts the tune.
+- **The other deck is playing**, or on THRU: the tune runs on silently
+  underneath and comes back in time. If it was paused, it comes back exactly
+  where it was.
+
+On a DDJ-FLX2 ▶ says whether a deck is playing, with your hand on the wheel or
+not. The tune is on the other deck like an instant double, so that deck's ▶,
+wheel and tempo fader work on it.
 
 Loading a track onto the deck, switching it to THRU, or doubling onto it
-drops the park. A loop on the tune doesn't survive the park.
+drops the park.
 
 Right-click a Quick Scratch pad while it's off the deck for **Rename…** and
 **Colour**. The name is the SAMPLES slot's too. The colour is for the record's

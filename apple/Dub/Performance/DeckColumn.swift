@@ -171,11 +171,19 @@ struct ScratchBadge: Equatable {
     /// and whole seconds is what the `m:ss` readout can show, so the
     /// column is not rebuilt for a change it cannot draw.
     var parkedSecs: Int
-    /// The deck the tune is playing on meanwhile, when it was doubled
-    /// across; `nil` when it is parked silently underneath.
+    /// The deck the tune is on meanwhile, when it was doubled across;
+    /// `nil` when it is parked silently underneath.
     var playingOn: DeckSide? = nil
+    /// It went over from a deck that stood, and has not been started there.
+    var stands = false
     /// How long the parked tune is, whole seconds.
     var parkedLength: Int = 0
+
+    /// The tune and the deck it is on, if it is on one.
+    var place: String? {
+        guard let parkedTitle, let playingOn else { return nil }
+        return "\(parkedTitle) \(stands ? "waits" : "plays") on \(playingOn == .a ? "A" : "B")"
+    }
 }
 
 /// Every write the column makes, as closures — the same shape as
@@ -738,7 +746,7 @@ struct DeckColumn<Overview: View>: View {
             return state.header.trackArtist ?? ""
         }
         guard let parked = scratch.parkedTitle else { return "The deck was empty" }
-        let place = scratch.playingOn.map { "\(parked) plays on \($0 == .a ? "A" : "B")" }
+        let place = scratch.place
         // On the record's deck the times underneath are the tune's own.
         guard state.record == nil else { return place ?? "\(parked) waits" }
         let secs = scratch.parkedSecs

@@ -560,9 +560,8 @@ pub struct Engine {
     /// its next load — not on release, when the crossfader is still on
     /// it. A switch the DJ flips themselves clears it: their choice wins.
     double_host_prior_mode: [Option<ControlMode>; DECK_COUNT],
-    /// Staging for a host's park while the engage arm holds a borrow of
-    /// the tune it is doubling; moved into the `ParkedTrack` right after.
-    pending_host_park: Option<crate::quick_scratch::HostPark>,
+    /// Whether each turntable counts as playing, for Quick Scratch.
+    turning: [crate::quick_scratch::Turning; DECK_COUNT],
 }
 
 /// Per-deck Panic-Play state machine (M10.6b, PRD §6.1.2). Owned
@@ -793,7 +792,7 @@ impl Engine {
             sampler_shared: std::sync::Arc::default(),
             quick_scratch: std::array::from_fn(|_| None),
             double_host_prior_mode: [None; DECK_COUNT],
-            pending_host_park: None,
+            turning: Default::default(),
             benidub_patches: std::array::from_fn(|i| dub_dsp::benidub_preset_patch(i, sample_rate)),
             ds01e_pitch: [1.0; DECK_COUNT],
             ds01e_rate: [0.0; DECK_COUNT],
@@ -896,7 +895,7 @@ impl Engine {
             sampler_shared: side.sampler_shared,
             quick_scratch: std::array::from_fn(|_| None),
             double_host_prior_mode: [None; DECK_COUNT],
-            pending_host_park: None,
+            turning: Default::default(),
             benidub_patches: std::array::from_fn(|i| dub_dsp::benidub_preset_patch(i, sample_rate)),
             ds01e_pitch: [1.0; DECK_COUNT],
             ds01e_rate: [0.0; DECK_COUNT],
@@ -1495,6 +1494,7 @@ impl Engine {
         self.seat_decks();
 
         self.advance_quick_scratch(out.len() / num_channels);
+        self.watch_turntables(out.len() / num_channels);
         for voice in &mut self.samplers {
             voice.begin_block();
         }
@@ -2999,6 +2999,9 @@ impl Engine {
                 if let Some(stand_in) = self.stand_in.as_mut() {
                     stand_in.new_track(idx as usize);
                 }
+                if let Some(turning) = self.turning.get_mut(idx as usize) {
+                    turning.set(false);
+                }
                 let lead_frames = LOAD_LEAD_SECS * f64::from(source.sample_rate());
                 d.swap_source(source);
                 if turning {
@@ -3100,6 +3103,7 @@ impl Engine {
                 };
                 let position = src.position_frames();
                 let (gain, playing, rate) = (src.gain(), src.is_playing(), src.rate());
+                let (loop_region, key_lock) = (src.loop_region(), src.key_lock());
 
                 let Some(dst) = self.decks.get_mut(to_idx) else {
                     return;
@@ -3116,10 +3120,9 @@ impl Engine {
                 // instead of the outgoing one.
                 dst.set_rate(rate);
                 dst.set_playing(playing);
-                dst.swap_source(source);
-                dst.set_position_frames(position);
+                dst.set_key_lock_as(key_lock);
                 // Same track, so the same load-time normalization.
-                dst.set_gain(gain);
+                dst.take_over(source, position, gain, loop_region);
 
                 // Where a controller stands in for the rig, the record under
                 // the copy is Dub's own and has to turn as the first one's
@@ -3131,6 +3134,7 @@ impl Engine {
                     s.double(from_idx, to_idx, source, to_platter, position);
                 }
 
+                self.turning[to_idx] = self.turning[from_idx].clone();
                 if let Some(m) = self.tc_drift.get_mut(to_idx) {
                     m.note_remap();
                 }
@@ -3238,80 +3242,18 @@ impl Engine {
         } else {
             let deck = &self.decks[idx];
             let track = deck.source().map(std::sync::Arc::clone);
-            let (position, playing, rate, gain) = (
-                deck.position_frames(),
-                deck.is_playing(),
-                deck.rate(),
-                deck.gain(),
-            );
-            // The pitch the tune crosses at: under timecode the smoothed
-            // value the PITCH readout shows, not the instantaneous platter
-            // rate — the press itself can be a jitter. Internal decks
-            // already run at a steady rate.
-            let carry_rate = if self.control_mode[idx] == ControlMode::Timecode {
-                self.tc_display_value[idx]
-            } else {
-                rate
-            };
-            // The tune keeps playing on the other deck, out of the other
-            // mixer channel, while the sample is cut against it here.
-            // Only with a tune to double and a different deck to take it,
-            // and never one on THRU or DUB FX: that deck's transport says
-            // stopped while a real record is playing through it.
-            let doubled = match (double_to, track.as_ref()) {
-                (Some(other), Some(tune))
-                    if other != idx
-                        && self
-                            .control_mode
-                            .get(other)
-                            .is_some_and(|mode| mode.hosts_a_double()) =>
-                {
-                    self.abandon_quick_scratch(other);
-                    // Park what the host has, to give back at release.
-                    let host = {
-                        let h = &self.decks[other];
-                        crate::quick_scratch::HostPark {
-                            track: h.source().map(std::sync::Arc::clone),
-                            position_frames: h.position_frames(),
-                            playing: h.is_playing(),
-                            rate: h.rate(),
-                            gain: h.gain(),
-                        }
-                    };
-                    self.pending_host_park = Some(host);
-                    // The host plays the tune on its internal clock at the
-                    // originating platter's pitch: no record has to be
-                    // spinning there, and the beat does not move when the
-                    // tune crosses and comes back. Its own mode comes back
-                    // at release, or with its next load.
-                    if self.control_mode[other] != ControlMode::Internal {
-                        if self.double_host_prior_mode[other].is_none() {
-                            self.double_host_prior_mode[other] = Some(self.control_mode[other]);
-                        }
-                        self.cancel_panic_play(other);
-                        self.control_mode[other] = ControlMode::Internal;
-                    }
-                    let dst = &mut self.decks[other];
-                    dst.set_rate(if carry_rate.is_finite() && carry_rate > 0.0 {
-                        carry_rate
-                    } else {
-                        1.0
-                    });
-                    dst.set_playing(playing);
-                    dst.swap_source(std::sync::Arc::clone(tune));
-                    dst.set_position_frames(position);
-                    dst.set_gain(gain);
-                    if let Some(m) = self.tc_drift.get_mut(other) {
-                        m.note_remap();
-                    }
-                    self.sweep_deck_disposal(other);
-                    #[allow(clippy::cast_possible_truncation)]
-                    Some(other as u8)
-                }
-                _ => None,
-            };
-            let host = self.pending_host_park.take();
-            self.quick_scratch[idx] = Some(crate::quick_scratch::ParkedTrack {
+            let (position, gain) = (deck.position_frames(), deck.gain());
+            let (loop_region, key_lock) = (deck.loop_region(), deck.key_lock());
+            // On a controller it is known whether the platter runs, and how
+            // fast, whatever the hand on it does.
+            let (playing, rate) = self
+                .stand_in
+                .as_ref()
+                .filter(|_| self.control_mode[idx] == ControlMode::Timecode)
+                .map_or((deck.is_playing(), deck.rate()), |s| {
+                    (s.plays(idx), s.tempo(idx))
+                });
+            let mut parked = crate::quick_scratch::ParkedTrack {
                 track,
                 position_frames: position,
                 // Slip only makes sense forward: a deck being pulled
@@ -3319,10 +3261,16 @@ impl Engine {
                 ghost_rate: (playing && rate > 0.0).then_some(rate),
                 was_playing: playing,
                 gain,
+                loop_region,
+                key_lock,
                 slot,
-                doubled_to: doubled,
-                host,
-            });
+                doubled_to: None,
+                host: None,
+            };
+            if let Some(other) = double_to {
+                self.lend_tune(idx, other, &mut parked);
+            }
+            self.quick_scratch[idx] = Some(parked);
         }
 
         let deck = &mut self.decks[idx];
@@ -3337,6 +3285,122 @@ impl Engine {
             .map_or(0.0, crate::quick_scratch::ParkedTrack::position_secs);
         self.decks[idx].store_quick_scratch(slot, parked_secs);
         self.sweep_deck_disposal(idx);
+    }
+
+    /// The tune parked under a scratch on deck `idx` goes over to deck
+    /// `other`, out of the other mixer channel, while the sample is cut
+    /// against it here: playing if it plays, standing if it stands (Daniel,
+    /// 2026-12-29).
+    ///
+    /// Only with a tune to double and a different deck to take it, and never
+    /// one on THRU or DUB FX: that deck's transport says stopped while a real
+    /// record is playing through it.
+    fn lend_tune(
+        &mut self,
+        idx: usize,
+        other: usize,
+        parked: &mut crate::quick_scratch::ParkedTrack,
+    ) {
+        let mode = self.control_mode.get(other);
+        let (Some(tune), true) = (
+            parked.track.as_ref().map(std::sync::Arc::clone),
+            other != idx && mode.is_some_and(|mode| mode.hosts_a_double()),
+        ) else {
+            return;
+        };
+        let plays = self.tune_plays(idx);
+        // The pitch the tune crosses at: under timecode the smoothed
+        // value the PITCH readout shows, not the instantaneous platter
+        // rate — the press itself can be a jitter. Internal decks
+        // already run at a steady rate.
+        let rate = if self.control_mode[idx] == ControlMode::Timecode {
+            self.tc_display_value[idx]
+        } else {
+            self.decks[idx].rate()
+        };
+        let rate = if rate.is_finite() && rate > 0.0 {
+            rate
+        } else {
+            1.0
+        };
+        self.abandon_quick_scratch(other);
+        // Park what the host has, to give back at release.
+        parked.host = Some(crate::quick_scratch::HostPark::of(&self.decks[other]));
+        let on_timecode = self.control_mode[other] == ControlMode::Timecode;
+        if let Some(s) = self.stand_in.as_mut().filter(|_| on_timecode) {
+            // A controller's deck has a platter of Dub's own, which can turn
+            // at once.
+            s.host(idx, other, (plays, rate), parked.position_frames);
+        } else if plays && on_timecode {
+            // Beside a turntable the tune plays on the deck's internal clock
+            // at the originating platter's pitch: no record has to be
+            // spinning there, and the beat does not move when the tune
+            // crosses and comes back. The deck's own mode comes back at
+            // release, or with its next load. A tune that stands needs no
+            // clock, and waits for that deck's record.
+            if self.double_host_prior_mode[other].is_none() {
+                self.double_host_prior_mode[other] = Some(ControlMode::Timecode);
+            }
+            self.cancel_panic_play(other);
+            self.control_mode[other] = ControlMode::Internal;
+        }
+        let dst = &mut self.decks[other];
+        dst.set_rate(rate);
+        dst.set_playing(plays);
+        dst.set_key_lock_as(parked.key_lock);
+        dst.take_over(
+            tune,
+            parked.position_frames,
+            parked.gain,
+            parked.loop_region,
+        );
+        if let Some(m) = self.tc_drift.get_mut(other) {
+            m.note_remap();
+        }
+        self.sweep_deck_disposal(other);
+        // Should the other deck lose it, it comes back from here.
+        parked.ghost_rate = plays.then_some(rate);
+        parked.was_playing = plays;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            parked.doubled_to = Some(other as u8);
+        }
+    }
+
+    /// Whether the tune on deck `idx` is one that plays, under a hand or not.
+    /// A controller's PLAY says so, and INT; a turntable has to be watched
+    /// ([`quick_scratch::Turning`]).
+    fn tune_plays(&self, idx: usize) -> bool {
+        let deck = &self.decks[idx];
+        if self.control_mode[idx] != ControlMode::Timecode {
+            return deck.is_playing();
+        }
+        self.stand_in.as_ref().map_or_else(
+            || {
+                let now = deck.is_playing() && DISPLAY_PITCH_RATES.contains(&deck.rate());
+                now || self.turning[idx].plays()
+            },
+            |s| s.plays(idx),
+        )
+    }
+
+    /// Watch the turntables for [`Self::tune_plays`]. Under a scratch the
+    /// deck has the sample, and the record says nothing about the tune.
+    fn watch_turntables(&mut self, block_frames: usize) {
+        #[allow(clippy::cast_precision_loss)]
+        let secs = block_frames as f64 / f64::from(self.sample_rate);
+        for idx in 0..DECK_COUNT {
+            let deck = &self.decks[idx];
+            if self.quick_scratch[idx].is_some() {
+                continue;
+            }
+            if self.control_mode[idx] == ControlMode::Timecode {
+                let rate = if deck.is_playing() { deck.rate() } else { 0.0 };
+                self.turning[idx].update(rate, secs);
+            } else {
+                self.turning[idx].set(deck.is_playing());
+            }
+        }
     }
 
     /// The record under the scratch on deck `idx`, pressed again: it goes on
@@ -3388,6 +3452,14 @@ impl Engine {
                 (other, d.position_frames(), d.is_playing(), d.rate())
             })
         });
+        if let Some((other, ..)) = live {
+            let host = &self.decks[other];
+            parked.loop_region = host.loop_region();
+            let key_lock = host.key_lock();
+            if key_lock != parked.key_lock {
+                self.decks[idx].set_key_lock_as(key_lock);
+            }
+        }
         let host = parked.host.take();
         match (live, host) {
             (Some((other, ..)), Some(host)) => self.revert_double_host(other, host),
@@ -3401,6 +3473,14 @@ impl Engine {
             _ => {}
         }
         let live = live.map(|(_, position, playing, rate)| (position, playing, rate));
+        // The room has been hearing it: it does not stop for coming back.
+        if live.is_some_and(|(_, playing, _)| playing)
+            && self.control_mode[idx] == ControlMode::Timecode
+        {
+            if let Some(s) = self.stand_in.as_mut() {
+                s.keep_playing(idx);
+            }
+        }
         let deck = &mut self.decks[idx];
         // Transport first, so the de-click fades the sample out rather
         // than the returning tune — same ordering as Instant Doubles.
@@ -3415,10 +3495,9 @@ impl Engine {
             None => (parked.position_frames, parked.was_playing),
         };
         deck.set_playing(playing);
+        self.turning[idx].set(playing);
         if let Some(track) = parked.track {
-            deck.swap_source(track);
-            deck.set_position_frames(position);
-            deck.set_gain(parked.gain);
+            deck.take_over(track, position, parked.gain, parked.loop_region);
         } else {
             deck.clear_source();
         }
@@ -3448,13 +3527,16 @@ impl Engine {
         // and refuses to double onto.
         deck.set_rate(host.rate);
         deck.set_playing(host.playing);
+        deck.set_key_lock_as(host.key_lock);
         match host.track {
             Some(track) => {
-                deck.swap_source(track);
-                deck.set_position_frames(host.position_frames);
-                deck.set_gain(host.gain);
+                deck.take_over(track, host.position_frames, host.gain, host.loop_region);
             }
             None => deck.clear_source(),
+        }
+        self.turning[other].set(host.playing);
+        if let Some(s) = self.stand_in.as_mut() {
+            s.give_back(other, host.position_frames);
         }
         if let Some(m) = self.tc_drift.get_mut(other) {
             m.note_remap();
@@ -8644,6 +8726,44 @@ mod tests {
         assert_eq!(engine.deck(1).rate(), 1.5);
     }
 
+    /// The copy is the tune as it runs: in its loop, and with its key held or
+    /// not. The first deck keeps both, and what the other one had is gone
+    /// with its track.
+    #[test]
+    fn an_instant_double_is_in_the_same_loop_and_key() {
+        use dub_stretch::StretchBackend::{DubOwn, ResamplerOnly};
+        for (loop_region, key_lock) in [
+            (Some((10_000.0, 10_400.0)), (true, DubOwn)),
+            (None, (false, ResamplerOnly)),
+        ] {
+            let mut engine = Engine::new(48_000.0, 64);
+            let track = Arc::new(Track::from_interleaved(vec![0.5; 200_000], 48_000, 2).unwrap());
+            for idx in 0..2 {
+                engine.apply_command(Command::DeckLoad {
+                    idx,
+                    source: Arc::clone(&track),
+                    gain: 1.0,
+                });
+            }
+            engine.deck_mut(1).set_loop(100.0, 900.0);
+            engine.deck_mut(1).set_key_lock_as((!key_lock.0, DubOwn));
+            engine.deck_mut(0).set_key_lock_as(key_lock);
+            engine.deck_mut(0).set_position_frames(10_200.0);
+            if let Some((start, stop)) = loop_region {
+                engine.deck_mut(0).set_loop(start, stop);
+            }
+
+            engine.apply_command(Command::DeckInstantDouble { from: 0, to: 1 });
+
+            for idx in 0..2 {
+                assert_eq!(engine.deck(idx).loop_region(), loop_region, "deck {idx}");
+                assert_eq!(engine.deck(idx).key_lock(), key_lock, "deck {idx}");
+                let at = engine.deck(idx).position_frames();
+                assert!((at - 10_200.0).abs() < 1e-9, "deck {idx} at {at}");
+            }
+        }
+    }
+
     /// §7.3: "If the destination deck has a track loaded, it is
     /// replaced (no confirmation; this is a performance feature)" — and
     /// the audio thread must not be the one to free it.
@@ -9693,6 +9813,297 @@ mod tests {
             "B reverts to what it had — nothing, so it is empty again"
         );
         assert_eq!(engine.deck(0).quick_scratch_slot(), None);
+    }
+
+    fn engage(engine: &mut Engine, double_to: Option<u8>) {
+        engine.apply_command(Command::DeckQuickScratchEngage {
+            deck: 0,
+            slot: 2,
+            double_to,
+            record: None,
+        });
+    }
+
+    /// Whatever was looped, on either deck, is looped again afterwards; a
+    /// loop changed on the way comes back changed.
+    #[test]
+    fn loops_go_over_with_the_tune_and_come_back() {
+        let (mut engine, _handle, _tune, _horn) = quick_scratch_rig();
+        let cued = Arc::new(Track::from_interleaved(vec![0.2; 96_000 * 2], 48_000, 2).unwrap());
+        engine.apply_command(Command::DeckLoad {
+            idx: 1,
+            source: cued,
+            gain: 1.0,
+        });
+        engine.deck_mut(1).set_loop(100.0, 900.0);
+        engine.deck_mut(0).set_playing(true);
+        engine.deck_mut(0).set_position_frames(10_200.0);
+        engine.deck_mut(0).set_loop(10_000.0, 10_400.0);
+
+        engage(&mut engine, Some(1));
+        assert_eq!(engine.deck(0).loop_region(), None, "none on the sample");
+        assert_eq!(engine.deck(1).loop_region(), Some((10_000.0, 10_400.0)));
+        assert!((engine.deck(1).position_frames() - 10_200.0).abs() < 1e-9);
+        engine.deck_mut(1).set_loop(10_000.0, 10_800.0);
+        // One on the sample is the sample's.
+        engine.deck_mut(0).set_loop(0.0, 1_000.0);
+
+        engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+        assert_eq!(engine.deck(0).loop_region(), Some((10_000.0, 10_800.0)));
+        assert_eq!(engine.deck(1).loop_region(), Some((100.0, 900.0)));
+
+        // Let go on the other deck, it is let go.
+        engage(&mut engine, Some(1));
+        engine.deck_mut(1).clear_loop();
+        engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+        assert_eq!(engine.deck(0).loop_region(), None);
+    }
+
+    /// Unheard or standing, the tune is in its loop all the same.
+    #[test]
+    fn a_parked_tune_stays_in_its_loop() {
+        for playing in [true, false] {
+            let (mut engine, _handle, _tune, _horn) = quick_scratch_rig();
+            engine.deck_mut(0).set_playing(playing);
+            engine.deck_mut(0).set_position_frames(10_200.0);
+            engine.deck_mut(0).set_loop(10_000.0, 10_400.0);
+            engage(&mut engine, None);
+            let mut rt = RealtimeContext::new();
+            let mut buf = vec![0.0f32; 64 * 2];
+            for _ in 0..10 {
+                engine.render(&mut rt, &mut buf);
+            }
+            engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+            let at = if playing { 10_040.0 } else { 10_200.0 };
+            assert_eq!(engine.deck(0).loop_region(), Some((10_000.0, 10_400.0)));
+            assert!(
+                (engine.deck(0).position_frames() - at).abs() < 1e-6,
+                "at {}",
+                engine.deck(0).position_frames()
+            );
+        }
+    }
+
+    #[test]
+    fn key_lock_goes_over_with_the_tune_and_each_deck_keeps_its_own() {
+        use dub_stretch::StretchBackend::{DubOwn, ResamplerOnly};
+        let (mut engine, _handle, _tune, _horn) = quick_scratch_rig();
+        let on = (true, DubOwn);
+        let off = (false, ResamplerOnly);
+        engine.deck_mut(0).set_playing(true);
+        for (a, b) in [(on, off), (off, on)] {
+            engine.deck_mut(0).set_key_lock_as(a);
+            engine.deck_mut(1).set_key_lock_as(b);
+            engage(&mut engine, Some(1));
+            assert_eq!(engine.deck(1).key_lock(), a, "the tune's");
+            engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+            assert_eq!(engine.deck(1).key_lock(), b, "deck B's own");
+            assert_eq!(engine.deck(0).key_lock(), a);
+        }
+        // Switched on deck B, it was switched for the tune.
+        engine.deck_mut(0).set_key_lock_as(off);
+        engine.deck_mut(1).set_key_lock_as(off);
+        engage(&mut engine, Some(1));
+        engine.deck_mut(1).set_key_lock_as(on);
+        engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+        assert_eq!(engine.deck(0).key_lock(), on);
+        assert_eq!(engine.deck(1).key_lock(), off);
+    }
+
+    /// Deck A on a turntable: it turns at `rate` for `secs`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn turns(engine: &mut Engine, rate: f64, secs: f64) {
+        let mut rt = RealtimeContext::new();
+        let mut buf = vec![0.0f32; 64 * 2];
+        engine.deck_mut(0).set_rate(rate);
+        engine.deck_mut(0).set_playing(rate != 0.0);
+        for _ in 0..(secs * 750.0) as usize {
+            engine.render(&mut rt, &mut buf);
+        }
+    }
+
+    fn two_turntables() -> (Engine, EngineHandle) {
+        let (mut engine, handle, _tune, _horn) = quick_scratch_rig();
+        let long = Arc::new(Track::from_interleaved(vec![0.3; 960_000 * 2], 48_000, 2).unwrap());
+        engine.apply_command(Command::DeckLoad {
+            idx: 0,
+            source: long,
+            gain: 1.0,
+        });
+        for idx in 0..2 {
+            engine.set_deck_control_mode(idx, ControlMode::Timecode);
+        }
+        engine.tc_display_value[0] = 1.03;
+        (engine, handle)
+    }
+
+    /// A record that plays and is held for the scratch: the tune goes on on
+    /// the other deck, on its own clock, at the pitch the record had.
+    #[test]
+    fn a_tune_held_for_the_scratch_plays_on_the_other_deck() {
+        for scratched in [false, true] {
+            let (mut engine, _handle) = two_turntables();
+            turns(&mut engine, 1.03, 1.0);
+            if scratched {
+                // Longer than it may stand, but it does not stand.
+                for _ in 0..20 {
+                    turns(&mut engine, 0.7, 0.1);
+                    turns(&mut engine, 0.0, 0.05);
+                    turns(&mut engine, -0.7, 0.1);
+                }
+            }
+            turns(&mut engine, 0.0, 1.5);
+            let at = engine.deck(0).position_frames();
+
+            engage(&mut engine, Some(1));
+
+            assert_eq!(engine.control_mode[1], ControlMode::Internal);
+            assert!(
+                engine.deck(1).is_playing(),
+                "scratched {scratched}: it waits"
+            );
+            assert!((engine.deck(1).rate() - 1.03).abs() < 1e-9);
+            turns(&mut engine, 0.0, 1.0);
+            let at = at + 48_000.0 * 1.03;
+            assert!((engine.deck(1).position_frames() - at).abs() < 1.0);
+
+            engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+            assert!((engine.deck(0).position_frames() - at).abs() < 1.0);
+            assert_eq!(engine.control_mode[1], ControlMode::Timecode);
+            // Straight back under the sample, it still plays.
+            engage(&mut engine, Some(1));
+            assert!(engine.deck(1).is_playing());
+        }
+    }
+
+    /// A deck that is not playing gives the tune as it is, and the other
+    /// deck stays under its own record (Daniel, 2026-12-29).
+    #[test]
+    fn a_tune_that_does_not_play_goes_over_standing() {
+        // Stopped, never started, and wound to its place by hand.
+        for how in 0..3 {
+            let (mut engine, _handle) = two_turntables();
+            match how {
+                0 => {
+                    turns(&mut engine, 1.0, 1.0);
+                    turns(&mut engine, 0.0, 2.5);
+                }
+                1 => {}
+                _ => {
+                    for rate in [0.8, -0.6, 1.2, -0.3] {
+                        turns(&mut engine, rate, 0.3);
+                    }
+                    turns(&mut engine, 0.0, 0.3);
+                }
+            }
+            let at = engine.deck(0).position_frames();
+            engage(&mut engine, Some(1));
+            assert_eq!(engine.control_mode[1], ControlMode::Timecode, "how {how}");
+            turns(&mut engine, 0.0, 0.5);
+            assert!(!engine.deck(1).is_playing(), "how {how}: it started");
+            assert!((engine.deck(1).position_frames() - at).abs() < 1e-6);
+            // The other deck's record starts it.
+            engine.deck_mut(1).set_rate(1.0);
+            engine.deck_mut(1).set_playing(true);
+            turns(&mut engine, 0.0, 0.5);
+            engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+            assert!((engine.deck(0).position_frames() - at - 24_000.0).abs() < 70.0);
+            assert!(engine.deck(1).source().is_none(), "it had none");
+        }
+    }
+
+    /// On INT what is stopped is stopped, and what plays plays.
+    #[test]
+    fn on_int_a_deck_is_taken_at_its_word() {
+        for plays in [false, true] {
+            let (mut engine, _handle) = two_turntables();
+            turns(&mut engine, 1.0, 1.0);
+            engine.set_deck_control_mode(0, ControlMode::Internal);
+            engine.deck_mut(0).set_playing(plays);
+            engage(&mut engine, Some(1));
+            assert_eq!(engine.deck(1).is_playing(), plays);
+        }
+    }
+
+    /// It ran on the other deck, so it is back in time even when that deck
+    /// has got another record meanwhile.
+    #[test]
+    fn a_held_tune_that_went_on_is_back_in_time() {
+        let (mut engine, _handle) = two_turntables();
+        turns(&mut engine, 1.03, 1.0);
+        turns(&mut engine, 0.0, 0.5);
+        let at = engine.deck(0).position_frames();
+        engage(&mut engine, Some(1));
+        let next = Arc::new(Track::from_interleaved(vec![0.2; 9_600 * 2], 48_000, 2).unwrap());
+        engine.apply_command(Command::DeckLoad {
+            idx: 1,
+            source: next,
+            gain: 1.0,
+        });
+        turns(&mut engine, 0.0, 1.0);
+        engine.apply_command(Command::DeckQuickScratchRelease { deck: 0 });
+        let off = engine.deck(0).position_frames() - at - 48_000.0 * 1.03;
+        assert!(off.abs() < 1.0, "{off} frames off");
+    }
+
+    /// Nothing is on it, whatever its platter does.
+    #[test]
+    fn an_empty_deck_is_free_to_host() {
+        let (mut engine, handle, _tune, _horn) = quick_scratch_rig();
+        engine.deck_mut(1).set_playing(true);
+        assert!(handle.free_to_host(1));
+    }
+
+    #[test]
+    fn a_deck_lends_the_tune_it_has() {
+        let (mut engine, handle, _tune, _horn) = quick_scratch_rig();
+        let mut rt = RealtimeContext::new();
+        let mut buf = vec![0.0f32; 64 * 2];
+        let mut can = |engine: &mut Engine| {
+            for _ in 0..4 {
+                engine.render(&mut rt, &mut buf);
+            }
+            handle.has_a_tune_to_lend(0)
+        };
+        assert!(can(&mut engine), "standing at its start");
+        engine.deck_mut(0).set_position_frames(95_600.0);
+        engine.deck_mut(0).set_playing(true);
+        assert!(can(&mut engine), "nearly over");
+        assert!(!can(&mut engine), "it is over");
+        engine.deck_mut(0).set_position_frames(5_000.0);
+        assert!(can(&mut engine));
+        for mode in [ControlMode::Thru, ControlMode::Fx] {
+            engine.set_deck_control_mode(0, mode);
+            assert!(!can(&mut engine), "{mode:?}: it is not what plays");
+        }
+    }
+
+    /// Off its end the track is silent, and the deck free, though the record
+    /// turns on; before its start it is about to come in.
+    #[test]
+    fn a_deck_that_has_run_out_is_free_to_host() {
+        let (mut engine, handle, _tune, _horn) = quick_scratch_rig();
+        let short = Arc::new(Track::from_interleaved(vec![0.2; 640 * 2], 48_000, 2).unwrap());
+        engine.apply_command(Command::DeckLoad {
+            idx: 1,
+            source: short,
+            gain: 1.0,
+        });
+        let mut rt = RealtimeContext::new();
+        let mut buf = vec![0.0f32; 64 * 2];
+        engine.deck_mut(1).set_position_frames(-320.0);
+        engine.deck_mut(1).set_playing(true);
+        engine.render(&mut rt, &mut buf);
+        assert!(!handle.free_to_host(1), "in its lead-in");
+        for _ in 0..8 {
+            engine.render(&mut rt, &mut buf);
+        }
+        assert!(!handle.free_to_host(1), "playing");
+        for _ in 0..20 {
+            engine.render(&mut rt, &mut buf);
+        }
+        assert!(handle.deck_state(1).unwrap().is_playing);
+        assert!(handle.free_to_host(1), "run out");
     }
 
     /// The host had a record cued: it gets it back at its cue, paused,
