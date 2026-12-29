@@ -4,7 +4,7 @@
 //
 //  What goes along when a tune is put on the other deck, beyond the track
 //  itself: its loop, and the key lock it plays with. A Quick Scratch lends the
-//  tune until the pad is let go, an instant double leaves a copy there. The
+//  tune until the pad is pressed again, an instant double leaves a copy there. The
 //  engine moves both with the sound; this moves what the decks show.
 //
 
