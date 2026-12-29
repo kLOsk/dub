@@ -123,7 +123,7 @@ extension MidiEvent {
     }
 
     /// How many words a message of each type takes.
-    private static let wordsPerMessage = [1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4]
+    static let wordsPerMessage = [1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4]
 
     private static func voice(_ word: UInt32, from device: String) -> MidiEvent? {
         let status = UInt8((word >> 20) & 0xF), channel = UInt8((word >> 16) & 0xF)

@@ -12,12 +12,20 @@ import CoreMIDI
 import Foundation
 import os
 
+/// Who is there over MIDI.
+struct MidiCompany: Equatable {
+    /// Everyone, by name.
+    var names: [String] = []
+    /// Those of them that are a thing on the table.
+    var boxes: [String] = []
+}
+
 final class MidiPort: @unchecked Sendable {
     private let inbox: MidiInbox
-    /// Where a controller that stands in for the rig goes first.
+    /// Where a controller goes first, as it may stand in for the rig.
     private let rig: MidiRig?
-    /// On the main thread: the controllers there are now, by name.
-    private let changed: @MainActor ([String]) -> Void
+    /// On the main thread: who is there now.
+    private let changed: @MainActor (MidiCompany) -> Void
 
     private let thread = MidiThread.shared
     // On `thread` only.
@@ -33,7 +41,7 @@ final class MidiPort: @unchecked Sendable {
     init(
         rig: MidiRig? = nil,
         heard: @escaping @MainActor ([MidiEvent], TimeInterval) -> Void,
-        changed: @escaping @MainActor ([String]) -> Void
+        changed: @escaping @MainActor (MidiCompany) -> Void
     ) {
         self.rig = rig
         inbox = MidiInbox(heard)
@@ -86,10 +94,12 @@ final class MidiPort: @unchecked Sendable {
     private func look() {
         var found: [MIDIEndpointRef: String] = [:]
         var lit: [String: [MIDIEndpointRef]] = [:]
+        var boxes: Set<String> = []
         for i in 0..<MIDIGetNumberOfSources() {
             let source = MIDIGetSource(i)
             guard source != 0, let name = Self.name(source) else { continue }
             found[source] = name
+            if Self.isBox(source) { boxes.insert(name) }
             if let light = Self.lights(of: source, name: name) { lit[name, default: []].append(light) }
         }
         let gone = sources.keys.filter { found[$0] == nil }
@@ -102,9 +112,9 @@ final class MidiPort: @unchecked Sendable {
         for source in new {
             MIDIPortConnectSource(input, source, UnsafeMutableRawPointer(bitPattern: UInt(source)))
         }
-        let devices = Array(Set(found.values)).sorted()
+        let company = MidiCompany(names: Set(found.values).sorted(), boxes: boxes.sorted())
         DispatchQueue.main.async { [changed] in
-            MainActor.assumeIsolated { changed(devices) }
+            MainActor.assumeIsolated { changed(company) }
         }
     }
 
@@ -126,11 +136,10 @@ final class MidiPort: @unchecked Sendable {
 
     private func take(_ list: UnsafePointer<MIDIEventList>, from source: MIDIEndpointRef) {
         guard let name = names.withLock({ $0[source] }) else { return }
-        let rig = name == Flx2.device ? self.rig : nil
         var words: [UInt32] = []
         for packet in list.unsafeSequence() {
             let said = Array(packet.words())
-            words += rig?.pass(said, stamp: packet.pointee.timeStamp) ?? said
+            words += rig?.pass(said, from: name, stamp: packet.pointee.timeStamp) ?? said
         }
         inbox.put(MidiEvent.read(words, from: name))
     }
@@ -152,6 +161,19 @@ final class MidiPort: @unchecked Sendable {
             return String(name.dropLast(end.count))
         }
         return name
+    }
+
+    /// Whether there is a real thing on the table behind it. Other programs
+    /// have MIDI ports too, and the Mac has its own bus and network.
+    private static func isBox(_ source: MIDIEndpointRef) -> Bool {
+        var entity = MIDIEntityRef()
+        let isReal = MIDIEndpointGetEntity(source, &entity) == noErr && entity != 0
+        #if DEBUG
+        // One made of software plays a test.
+        if !isReal { return true }
+        #endif
+        let own = ["com.apple.AppleMIDIIACDriver", "com.apple.AppleMIDIRTPDriver"]
+        return isReal && !own.contains(string(source, kMIDIPropertyDriverOwner) ?? "")
     }
 
     /// Where a controller's lights are: the way back into the same socket,

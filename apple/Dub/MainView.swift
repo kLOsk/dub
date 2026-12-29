@@ -1231,22 +1231,52 @@ final class WaveformAppModel: ObservableObject {
     @Published var mapMode: Bool = false {
         didSet {
             if !mapMode { mapArmed = nil }
-            if mapMode != oldValue { midi.mapModeChanged() }
+            guard mapMode != oldValue else { return }
+            midi.mapModeChanged()
+            lookAtPicture()
+            if !mapMode { settleStandIn() }
         }
     }
 
     /// The MIDI controllers: what they are mapped to, and their lights.
     private(set) lazy var midi = MidiDesk(
         hands: self,
-        rig: MidiRig { [engine] in Array(engine.controllerMidi(messages: Data($0), ageNs: $1)) })
+        rig: MidiRig { [engine] in Array(engine.controllerMidi(device: $0, messages: Data($1), ageNs: $2)) })
 
     /// The control waiting for a key, while map mode is on.
     @Published var mapArmed: DubAction? = nil
+
+    // A controller in the place of turntables and mixer: what has to be kept
+    // here. The rest is `WaveformAppModelController.swift`.
+
+    /// Which controller is which part, learned from its picture.
+    private(set) lazy var mapper = ControllerMapper(
+        engine: engine, setups: controllerSetups,
+        onArm: { [weak self] in
+            self?.mapArmed = nil
+            self?.leaveTextField()
+        })
+    /// Takes the cursor out of whatever is being typed in. The search has it
+    /// from the start and keeps it, unseen, behind a controller's picture: the
+    /// key for a control that waits would be typed there.
+    var leaveTextField = { _ = NSApp.keyWindow?.makeFirstResponder(nil) }
+    let controllerSetups = ControllerSetups.shared
+    /// Every sound card macOS had at the last look.
+    private(set) var soundCards: [AudioDeviceInfo] = []
+    /// Who plays, of all that is plugged in.
+    private(set) var standIns = StandIns()
+    /// The controller MAP was opened for while nothing on it is mapped.
+    var boxOnMap: String?
+    /// The controller whose picture stands in the library's place.
+    @Published var pictured: String?
+    var boxesWatch: AnyCancellable?
 
     /// A control was clicked in map mode: arm it, or disarm it if it was
     /// the one already waiting.
     func armForMapping(_ action: DubAction) {
         guard mapMode, action.isRemappable else { return }
+        mapper.disarm()
+        leaveTextField()
         mapArmed = (mapArmed == action) ? nil : action
         midi.armed()
     }
@@ -1256,6 +1286,7 @@ final class WaveformAppModel: ObservableObject {
     /// key monitor takes the next key for whatever is armed.
     func armFromPreferences(_ action: DubAction) {
         guard action.isRemappable else { return }
+        leaveTextField()
         mapArmed = (mapArmed == action) ? nil : action
         midi.armed()
     }
@@ -1278,7 +1309,7 @@ final class WaveformAppModel: ObservableObject {
 
     /// ⌫ on an armed control: leave it with no key.
     func unbindArmedControl() {
-        guard let action = mapArmed else { return }
+        guard let action = mapArmed else { return mapper.clear() }
         DubKeymapStore.shared.clear(action)
         mapArmed = nil
     }
@@ -1286,7 +1317,11 @@ final class WaveformAppModel: ObservableObject {
     /// Stop waiting, keep whatever the control had.
     func cancelMapping() {
         mapArmed = nil
+        mapper.disarm()
     }
+
+    /// Something waits for a key or for the controller.
+    var isMapWaiting: Bool { mapArmed != nil || mapper.armed != nil }
 
     /// The DUB FX table's keys, wherever they are pressed. Nothing when no
     /// deck is the rig.
@@ -1942,6 +1977,7 @@ final class WaveformAppModel: ObservableObject {
         // when Performance mode actually opens input capture.
         refreshDevices()
         installDeviceChangeListener()
+        watchBoxes()
     }
 
     deinit {
@@ -2012,12 +2048,14 @@ final class WaveformAppModel: ObservableObject {
 
     private func applyDeviceList(_ all: [AudioDeviceInfo]) {
         // A real rig before a controller that stands in for one.
-        let dj = all.filter { $0.category == .performanceInterface }
-        performanceDevices = dj.filter { !isController($0) } + dj.filter(isController)
-        // Output picker pool (DEV builds only): built-in speakers +
-        // every Performance interface. A DJ might listen through the
-        // SL3's headphone out while auditioning.
+        soundCards = all
+        if let box = boxOnMap, !midi.boxes.contains(box) { boxOnMap = nil }
+        standIns = whoStandsIn(among: all)
+        performanceDevices = standIns.interfaces + standIns.controllers
+        // Where a controller's session or a DEV build may play. A DJ might
+        // listen through the SL3's headphone out while auditioning.
         outputDevices = all.filter { $0.outputChannels >= 2 }
+        defer { lookAtPicture() }
         // Reconcile persisted UIDs against the freshly probed list. If
         // a device is gone (cable unplugged between sessions) clear the
         // selection so we don't drive a dead UID.
@@ -2040,6 +2078,21 @@ final class WaveformAppModel: ObservableObject {
         if selectedInputUID == nil {
             selectedInputUID = performanceDevices.first?.uid
         }
+    }
+
+    /// Someone stands in who did not, or no more, with nothing plugged in or
+    /// out: on with whoever plays now.
+    func standInsChanged(toPerformance: Bool = false) {
+        if toPerformance { modeOverride = nil }
+        applyDeviceList(soundCards)
+        #if DEBUG
+        if debugRig.mode != nil { return }
+        #endif
+        let mode = detectEngineMode(hasInterface: !standIns.interfaces.isEmpty)
+        let isController = mode == .timecode ? activeInterface.map(isController) : nil
+        guard mode != engineMode || isController != openInterface?.isController else { return }
+        engineMode = mode
+        applyConfig()
     }
 
     private func isChosenInDebug(_ device: AudioDeviceInfo) -> Bool {
@@ -2086,7 +2139,7 @@ final class WaveformAppModel: ObservableObject {
     /// feature is on; in every other case the hardware decides,
     /// exactly as before.
     private func detectEngineMode(hasInterface probed: Bool? = nil) -> EngineMode {
-        let hasInterface = probed ?? engine.hasExternalAudioInterface()
+        let hasInterface = (probed ?? engine.hasExternalAudioInterface()) || !standIns.controllers.isEmpty
         if hasInterface, vinylRecordingEnabled, let override = modeOverride {
             return override
         }
@@ -2141,7 +2194,7 @@ final class WaveformAppModel: ObservableObject {
         interfaceLost = nil
         stallWatch = AudioStallWatch()
         engine.stopEngine()
-        midi.showRig([])
+        midi.showRig { _ in [] }
         isRunning = false
         twoDeckMode = false
         for side in [DeckSide.a, .b] { giveBackKeyLock(side) }
@@ -2248,7 +2301,7 @@ final class WaveformAppModel: ObservableObject {
 
     /// Debounce a burst of device-change notifications, then re-evaluate
     /// the desired mode and restart only if it actually changed.
-    private func scheduleDeviceChangeReevaluation() {
+    func scheduleDeviceChangeReevaluation() {
         deviceChangeToken &+= 1
         let token = deviceChangeToken
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -2284,6 +2337,7 @@ final class WaveformAppModel: ObservableObject {
         // Always re-probe the (TCC-safe) device lists so the picker and
         // first-interface default reflect what's now attached.
         applyDeviceList(all)
+        let hasInterface = hasInterface || !standIns.controllers.isEmpty
 
         // Told what to play on, this build stays on it. The lists above are
         // fresh all the same.
@@ -2328,12 +2382,16 @@ final class WaveformAppModel: ObservableObject {
     // MARK: An interface that goes mid-set (InterfaceWatch.swift, FFI 100)
 
     /// The interface Performance opened; `nil` in every other session.
-    @Published private var openInterface: OpenInterface?
+    @Published private(set) var openInterface: OpenInterface? {
+        didSet { lookAtPicture() }
+    }
     /// A controller stands in for turntables and mixer (PRD §5.6): the decks
     /// have no control record to choose and no needle to look after.
     var isOnController: Bool { openInterface?.isController == true }
     /// Its name while it is gone and the decks wait for one.
-    @Published private(set) var interfaceLost: String?
+    @Published private(set) var interfaceLost: String? {
+        didSet { lookAtPicture() }
+    }
     private var stallWatch = AudioStallWatch()
     private var holeWatch = SoundHoleWatch()
     private var interfaceAskedAt: TimeInterval = 0
@@ -2377,19 +2435,20 @@ final class WaveformAppModel: ObservableObject {
         guard !engineStarts.inFlight,
               let device = performanceDevices.first(where: { $0.uid == next.uid })
         else { return }
-        applySavedRouting(for: device)
-        let routing = engine.performanceRoutingFor(deviceName: device.name)
+        let controller = isController(device)
+        if !controller { applySavedRouting(for: device) }
+        let routing = controller ? Self.controllerRouting : engine.performanceRoutingFor(deviceName: device.name)
         // The engine was built for as many decks as its interface had. A
         // spare with another number is a new session, decks and all.
         guard routing.twoDeck == twoDeckMode else {
             applyConfig()
             return
         }
-        let controller = isController(device)
-        let card = soundCard(ofController: device)
+        let sound = controllerSound(of: device)
         startOnDeviceQueue(device: device.name, { engine in
             guard !controller else {
-                try engine.reconnectController(deviceName: card.name, outputDeviceUid: card.uid)
+                try engine.reconnectController(
+                    deviceName: sound.cardName, outputDeviceUid: sound.cardUid, outs: sound.outs)
                 return
             }
             try engine.reconnectPerformance(
@@ -2487,28 +2546,18 @@ final class WaveformAppModel: ObservableObject {
     /// A controller in the place of turntables and mixer (PRD §5.6): both
     /// decks on TC, on the platters its wheels turn.
     private func openController(_ device: AudioDeviceInfo) {
-        let card = soundCard(ofController: device)
+        let sound = controllerSound(of: device)
         startOnDeviceQueue(device: device.name, { engine in
-            try engine.startController(deviceName: card.name, outputDeviceUid: card.uid)
+            try engine.startController(
+                deviceName: sound.cardName, outputDeviceUid: sound.cardUid, outs: sound.outs)
         }, commit: { [weak self] result in
             guard let self else { return }
-            self.commitTimecodeStart(result, routing: self.engine.performanceRoutingFor(deviceName: device.name))
+            self.commitTimecodeStart(result, routing: Self.controllerRouting)
             guard case .success = result else { return }
             self.openInterface = self.openInterface(on: device)
             self.signalDrawerA.leaveShut()
             self.signalDrawerB.leaveShut()
         })
-    }
-
-    /// Where a controller's session sounds: on its own sound card, which has
-    /// the headphones. A Debug build may be sent to another
-    /// (`DebugSection`), which gets the room only.
-    private func soundCard(ofController device: AudioDeviceInfo) -> AudioDeviceInfo {
-        #if DEBUG
-        return selectedOutputDevice ?? device
-        #else
-        return device
-        #endif
     }
 
     /// Another output was chosen. A controller's session moves over with its
@@ -2576,7 +2625,9 @@ final class WaveformAppModel: ObservableObject {
     var activeInterface: AudioDeviceInfo? { selectedInputDevice ?? performanceDevices.first }
 
     /// Whether it stands in for turntables and mixer (PRD §5.6).
-    func isController(_ device: AudioDeviceInfo) -> Bool { engine.isController(deviceName: device.name) }
+    func isController(_ device: AudioDeviceInfo) -> Bool {
+        engine.isController(deviceName: device.name) || standIns.controllers.contains { $0.uid == device.uid }
+    }
 
     /// The interface a record can be recorded from.
     var recordingDevice: AudioDeviceInfo? {
@@ -2870,7 +2921,7 @@ final class WaveformAppModel: ObservableObject {
         followWithEchoes()
         pollSampler()
         midi.showLights()
-        midi.showRig(Array(engine.controllerLights()))
+        midi.showRig { [engine] in Array(engine.controllerLights(device: $0)) }
         logSignalDiagnostics()
     }
 
@@ -8177,7 +8228,7 @@ struct KeyEventMonitorHost: NSViewRepresentable {
             // it was about to be bound to.
             mapCapture: { [weak view] event in
                 let key = MapKey(
-                    code: event.keyCode, isMapping: model.mapMode, isArmed: model.mapArmed != nil,
+                    code: event.keyCode, isMapping: model.mapMode, isArmed: model.isMapWaiting,
                     isOnSurface: event.window === view?.window)
                 switch key {
                 case nil: return false

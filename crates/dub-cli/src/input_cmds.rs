@@ -366,6 +366,7 @@ pub fn list_outputs() -> Result<()> {
         let category = match d.category {
             DeviceCategory::PerformanceInterface => "[performance]",
             DeviceCategory::BuiltInOutput => "[built-in]",
+            DeviceCategory::OtherOutput => "[other]",
         };
         let manuf = d.manufacturer.as_deref().unwrap_or("?");
         println!(

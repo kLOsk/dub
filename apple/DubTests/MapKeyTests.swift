@@ -91,6 +91,26 @@ final class MapEscapeTests: XCTestCase {
         XCTAssertTrue(try escape(in: surface), "not mapping, it is the window's as ever")
     }
 
+    /// The search has the cursor when Dub opens, and what waits for a key
+    /// would never hear it.
+    func testAWaitingControlTakesTheCursorOutOfTheSearch() {
+        let model = WaveformAppModel()
+        var left = 0
+        model.leaveTextField = { left += 1 }
+        model.mapMode = true
+        XCTAssertEqual(left, 0)
+        model.armForMapping(.keyLock(.a))
+        XCTAssertEqual(left, 1)
+        model.armFromPreferences(.keyLock(.b))
+        XCTAssertEqual(left, 2)
+        model.mapper.show("Dub Test 2000")
+        model.mapper.arm(.on(.b, .high))
+        XCTAssertEqual(left, 3)
+        XCTAssertTrue(model.isMapWaiting)
+        model.mapMode = false
+        XCTAssertFalse(model.isMapWaiting)
+    }
+
     /// ⇧← moves a selected split by a second and loads deck A everywhere
     /// else. macOS asks the two listeners in any order it likes.
     func testASelectedSplitKeepsItsKeys() throws {

@@ -147,6 +147,15 @@ gate is local-only because GitHub CI has no macOS app job.
   the other deck's own platter, so ▶, wheel and fader there have it.
   An **instant double** lands in the first deck's loop with its key lock too
   (2026-12-29); the deck has its own lock back with the next track.
+- **Any controller stands in for the rig, mapped in a picture (FFI 112,
+  2026-12-29; after rc.1, not in it; no real one but the FLX2 has been on it).**
+  Daniel noticed that wheels, faders, crossfader, PLAY and CUE had nothing to
+  click. MAP now puts a plain controller in the library's place, never beside an
+  interface (PRD §5.6, drawn first and approved). The FLX2 became a map like any
+  other (`dub-controller/src/map.rs`), the engine takes a wheel of any number of
+  steps and any pair of outputs, and `lesson.rs` finds out from the hand what a
+  control is. In the app: `Controller/`, with `StandIns` (who plays, of all that is
+  plugged in) and `ControllerSound` (where).
 - **The siren's tones sweep on the beat** (2026-12-28, Daniel; the laser and the
   echo already did). Counted from the press, like the laser; PRD §6.3.
 - **Speaker Box comes with Dub** (2026-12-28): the launch page's tune, rendered

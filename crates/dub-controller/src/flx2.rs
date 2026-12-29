@@ -1,7 +1,14 @@
 //! The DDJ-FLX2. Every message here was read off a real one, control by
 //! control: `docs/investigations/DDJ-FLX2.md`.
+//!
+//! Its parts are a [`Map`] like any controller's, and can be moved like any
+//! controller's. What it has beyond a rig's parts (SEARCH and the way back to
+//! the start with SHIFT, the master in the headphones, two levels) is only
+//! its own and stays where it is.
 
-use dub_engine::stand_in::{DeskLights, DeskMove};
+use dub_engine::stand_in::{DeskMove, STEPS_PER_TURN};
+
+use crate::map::{Control, Fine, Job, Kind, Map, Part, Turn, TurnCode, FAR_END, FINE};
 
 /// Its name, as macOS has it for both its MIDI and its sound card.
 pub const NAME: &str = "DDJ-FLX2";
@@ -33,125 +40,109 @@ const CROSSFADER: u8 = 0x1F;
 /// The master's and the headphones' level. They work the sound card itself.
 const LEVELS: [u8; 2] = [0x08, 0x0D];
 
-/// A knob's fine half comes on the control number this much higher.
-const FINE: u8 = 32;
-/// A wheel standing still would say this.
-const NO_STEP: i32 = 64;
-
-/// What one FLX2 has said that is not whole yet: the coarse half of a knob,
-/// waiting for the fine one.
-#[derive(Debug, Clone, Default)]
-pub struct Flx2 {
-    coarse: [[u8; 32]; 16],
+/// Whether the device called `name` is one.
+#[must_use]
+pub fn is(name: &str) -> bool {
+    name.contains(NAME)
 }
 
-impl Flx2 {
-    /// Whether this message is the rig's (see [`Self::hear`]) and so never a
-    /// control the DJ maps. True of each half of a knob, and of the levels.
-    #[must_use]
-    pub fn is_the_rigs(message: [u8; 3]) -> bool {
-        let [status, number, _] = message;
-        let channel = status & 0x0F;
-        match status & 0xF0 {
-            0x80 | 0x90 => match channel {
-                0 | 1 => [PLAY, CUE, TOUCH, PHONES, SHIFT_CUE, SHIFT_TOUCH].contains(&number),
-                MIDDLE => number == PHONES_MASTER,
-                _ => false,
-            },
-            0xB0 => match channel {
-                0 | 1 => {
-                    [RIM, TOP, SEARCH].contains(&number)
-                        || [TEMPO, HIGH, MID, LOW, VOLUME].contains(&(number % FINE))
-                }
-                MIDDLE => {
-                    let knob = number % FINE;
-                    [FILTER_A, FILTER_B, CROSSFADER].contains(&knob) || LEVELS.contains(&knob)
-                }
-                _ => false,
-            },
-            _ => false,
+/// Its parts, as they are printed on it.
+#[must_use]
+pub fn map() -> Map {
+    let press = |channel, number| Job::Press {
+        on: Control::note(channel, number),
+        stays: false,
+    };
+    let slide = |channel, number| Job::Slide {
+        on: Control::change(channel, number),
+        fine: Fine::After,
+        from: 0,
+        to: FAR_END,
+    };
+    let mut map = Map::default();
+    for (deck, channel, filter) in [(0, 0, FILTER_A), (1, 1, FILTER_B)] {
+        let turn = |number| Turn {
+            on: Control::change(channel, number),
+            code: TurnCode::Middle,
+            reversed: false,
+        };
+        let wheel = Job::Wheel {
+            touch: Some(Control::note(channel, TOUCH)),
+            top: Some(turn(TOP)),
+            rim: Some(turn(RIM)),
+            steps_per_turn: STEPS_PER_TURN,
+        };
+        for (kind, job) in [
+            (Kind::Wheel, wheel),
+            (Kind::Play, press(channel, PLAY)),
+            (Kind::Cue, press(channel, CUE)),
+            (Kind::Phones, press(channel, PHONES)),
+            (Kind::Tempo, slide(channel, TEMPO)),
+            (Kind::High, slide(channel, HIGH)),
+            (Kind::Mid, slide(channel, MID)),
+            (Kind::Low, slide(channel, LOW)),
+            (Kind::Volume, slide(channel, VOLUME)),
+            (Kind::Filter, slide(MIDDLE, filter)),
+        ] {
+            map.set(Part::on(deck, kind), job);
         }
     }
+    map.set(Part::CROSSFADER, slide(MIDDLE, CROSSFADER));
+    map
+}
 
-    /// One MIDI message. What it does to the rig, if it is one of the rig's
-    /// and whole.
-    pub fn hear(&mut self, message: [u8; 3]) -> Option<DeskMove> {
-        if !Self::is_the_rigs(message) {
-            return None;
-        }
-        let [status, number, value] = message;
-        let channel = status & 0x0F;
-        let deck = usize::from(channel);
-        if status & 0xF0 == 0xB0 {
-            let steps = i32::from(value) - NO_STEP;
-            match number {
-                TOP if channel != MIDDLE => return Some(DeskMove::Top { deck, steps }),
-                RIM if channel != MIDDLE => return Some(DeskMove::Rim { deck, steps }),
-                SEARCH if channel != MIDDLE => return Some(DeskMove::Search { deck, steps }),
-                _ => {}
-            }
-            return self.knob(channel, number, value);
-        }
-        let down = status & 0xF0 == 0x90 && value > 0;
-        match number {
-            CUE => Some(DeskMove::Cue { deck, down }),
-            TOUCH => Some(DeskMove::Touch { deck, down }),
-            SHIFT_TOUCH => None,
-            _ if !down => None,
-            SHIFT_CUE => Some(DeskMove::ToStart { deck }),
-            PLAY => Some(DeskMove::Play { deck }),
-            PHONES => Some(DeskMove::Phones { deck }),
-            _ => Some(DeskMove::PhonesMaster),
-        }
+/// Whether a message is one of what only it has.
+pub(crate) fn is_an_extra(message: [u8; 3]) -> bool {
+    let [status, number, _] = message;
+    match (status & 0xF0, status & 0x0F) {
+        (0x80 | 0x90, 0 | 1) => [SHIFT_CUE, SHIFT_TOUCH].contains(&number),
+        (0x80 | 0x90, MIDDLE) => number == PHONES_MASTER,
+        (0xB0, 0 | 1) => number == SEARCH,
+        (0xB0, MIDDLE) => LEVELS.contains(&(number % FINE)),
+        _ => false,
     }
+}
 
-    fn knob(&mut self, channel: u8, number: u8, value: u8) -> Option<DeskMove> {
-        let knob = number % FINE;
-        let coarse = &mut self.coarse[usize::from(channel)][usize::from(knob)];
-        if number < FINE {
-            *coarse = value;
-            return None;
-        }
-        let at = (f32::from(*coarse) * 128.0 + f32::from(value)) / 16_383.0;
-        let deck = usize::from(channel);
-        Some(match (channel, knob) {
-            (MIDDLE, FILTER_A) => DeskMove::Filter { deck: 0, at },
-            (MIDDLE, FILTER_B) => DeskMove::Filter { deck: 1, at },
-            (MIDDLE, CROSSFADER) => DeskMove::Crossfader { at },
-            (MIDDLE, _) => return None,
-            (_, TEMPO) => DeskMove::Tempo { deck, at },
-            (_, HIGH) => DeskMove::High { deck, at },
-            (_, MID) => DeskMove::Mid { deck, at },
-            (_, LOW) => DeskMove::Low { deck, at },
-            _ => DeskMove::Volume { deck, at },
-        })
+/// What such a message does. A hand on the wheel with SHIFT does nothing, and
+/// neither do the levels.
+pub(crate) fn extra(message: [u8; 3]) -> Option<DeskMove> {
+    let [status, number, value] = message;
+    if !is_an_extra(message) {
+        return None;
     }
+    let deck = usize::from(status & 0x0F);
+    if status & 0xF0 == 0xB0 {
+        return (number == SEARCH).then(|| DeskMove::Search {
+            deck,
+            steps: TurnCode::Middle.steps(value, None),
+        });
+    }
+    match number {
+        _ if !crate::unit::is_down(message) => None,
+        SHIFT_CUE => Some(DeskMove::ToStart { deck }),
+        PHONES_MASTER => Some(DeskMove::PhonesMaster),
+        _ => None,
+    }
+}
 
-    /// The messages that put `lights` on the unit, every one of them.
-    #[must_use]
-    pub fn light(lights: DeskLights) -> [[u8; 3]; 7] {
-        let note = |channel: u8, number: u8, on: bool| [0x90 | channel, number, u8::from(on) * 127];
-        [
-            note(0, PLAY, lights.play[0]),
-            note(1, PLAY, lights.play[1]),
-            note(0, CUE, lights.cue[0]),
-            note(1, CUE, lights.cue[1]),
-            note(0, PHONES, lights.phones[0]),
-            note(1, PHONES, lights.phones[1]),
-            note(MIDDLE, PHONES_MASTER, lights.phones_master),
-        ]
-    }
+/// The message for the light under its MASTER button.
+pub(crate) fn master_light(on: bool) -> [u8; 3] {
+    [0x90 | MIDDLE, PHONES_MASTER, u8::from(on) * 127]
 }
 
 #[cfg(test)]
-mod tests {
+#[allow(clippy::float_cmp)]
+pub(crate) mod tests {
+    use dub_engine::stand_in::DeskLights;
+
     use super::*;
+    use crate::Unit;
 
     /// Daniel's own FLX2, every control once, as it came over the wire on
     /// 2026-12-26: seconds, then the message.
     const WALK: &str = include_str!("../testdata/flx2-walk.txt");
 
-    fn walk() -> Vec<(f64, [u8; 3])> {
+    pub(crate) fn walk() -> Vec<(f64, [u8; 3])> {
         WALK.lines()
             .map(|line| {
                 let mut words = line.split_whitespace();
@@ -164,11 +155,11 @@ mod tests {
     }
 
     fn between(from: f64, to: f64) -> Vec<DeskMove> {
-        let mut flx2 = Flx2::default();
+        let mut flx2 = Unit::new(NAME);
         walk()
             .into_iter()
             .filter(|(at, _)| (from..to).contains(at))
-            .filter_map(|(_, m)| flx2.hear(m))
+            .filter_map(|(at, m)| flx2.hear(m, at))
             .collect()
     }
 
@@ -227,9 +218,10 @@ mod tests {
 
     #[test]
     fn what_is_the_rigs_and_what_is_the_djs() {
+        let flx2 = Unit::new(NAME);
         let (mut rigs, mut djs) = (0, std::collections::BTreeSet::new());
         for (_, m) in walk() {
-            if Flx2::is_the_rigs(m) {
+            if flx2.is_the_rigs(m) {
                 rigs += 1;
             } else {
                 djs.insert([m[0], m[1]]);
@@ -242,37 +234,48 @@ mod tests {
 
     #[test]
     fn shift_is_another_layer() {
-        let mut flx2 = Flx2::default();
+        let mut flx2 = Unit::new(NAME);
         assert_eq!(
-            flx2.hear([0xB1, 0x29, 62]),
+            flx2.hear([0xB1, 0x29, 62], 0.0),
             Some(DeskMove::Search { deck: 1, steps: -2 })
         );
         assert_eq!(
-            flx2.hear([0x90, 0x48, 127]),
+            flx2.hear([0x90, 0x48, 127], 0.0),
             Some(DeskMove::ToStart { deck: 0 })
         );
-        assert_eq!(flx2.hear([0x90, 0x48, 0]), None);
+        assert_eq!(flx2.hear([0x90, 0x48, 0], 0.0), None);
         // A hand on the wheel does not stop the record while it searches,
         // and is nobody else's business either.
-        assert_eq!(flx2.hear([0x90, 0x67, 127]), None);
-        assert!(Flx2::is_the_rigs([0x90, 0x67, 127]));
+        assert_eq!(flx2.hear([0x90, 0x67, 127], 0.0), None);
+        assert!(flx2.is_the_rigs([0x90, 0x67, 127]));
     }
 
+    /// PLAY given to a pad leaves the button free for something else.
     #[test]
-    fn nothing_it_could_say_is_too_much() {
-        let mut flx2 = Flx2::default();
-        for status in 0x80..=0xFF_u8 {
-            for number in 0..=127 {
-                for value in [0, 1, 64, 127] {
-                    let _ = flx2.hear([status, number, value]);
-                }
-            }
-        }
+    fn a_part_can_move_to_another_control() {
+        let mut flx2 = Unit::new(NAME);
+        let mut map = flx2.map().clone();
+        let pad = Control::note(7, 3);
+        map.set(
+            Part::on(0, Kind::Play),
+            Job::Press {
+                on: pad,
+                stays: false,
+            },
+        );
+        flx2.set_map(map);
+        assert_eq!(
+            flx2.hear([0x97, 3, 127], 0.0),
+            Some(DeskMove::Play { deck: 0 })
+        );
+        assert!(!flx2.is_the_rigs([0x90, 0x0B, 127]));
+        assert_eq!(flx2.hear([0x90, 0x0B, 127], 0.0), None);
     }
 
     #[test]
     fn its_lights_answer_to_their_own_notes() {
-        let lights = Flx2::light(DeskLights {
+        let flx2 = Unit::new(NAME);
+        let lights = flx2.light(DeskLights {
             play: [true, false],
             phones: [false, true],
             ..DeskLights::default()
@@ -281,7 +284,7 @@ mod tests {
         assert_eq!(lights[1], [0x91, 0x0B, 0]);
         assert_eq!(lights[5], [0x91, 0x54, 127]);
         for [status, number, _] in lights {
-            assert!(Flx2::is_the_rigs([status, number, 127]));
+            assert!(flx2.is_the_rigs([status, number, 127]));
         }
     }
 }

@@ -406,6 +406,15 @@ record swap, clicks and bounds on every build; the ear still judges the sound.
       says (Hardware) and light up for it.
 - [ ] `hands` Pull its cable while both decks play, plug it back → both decks are
       still loaded, and play on.
+- [ ] `hands` MAP on → a controller stands in the library's place, every part with
+      the FLX2's own names, and moves with the hand. Click HIGH on deck A, turn
+      another knob to both ends → that one is HIGH now. MAP off → it plays that way,
+      and the library is back. MAP, *Forget this controller…* → as it came.
+- [ ] `hands` Any other controller, no interface connected: MAP (also from Prep),
+      map both wheels, PLAY, the tempo and volume faders and the crossfader →
+      each takes a few seconds and moves in the picture. MAP off → it plays; one
+      turn by the top is one turn of the record.
+- [ ] `hands` The interface plugged in as well → MAP shows no controller.
 
 ## 7. Vinyl rip
 

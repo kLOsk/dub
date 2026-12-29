@@ -36,6 +36,8 @@ struct Evening {
     dub: Arc<DubEngine>,
     rt: RealtimeContext<'static>,
     records: tempfile::TempDir,
+    /// What it is played on.
+    device: &'static str,
     /// What the sound card asks for at a time.
     block: usize,
     frames: u64,
@@ -84,11 +86,12 @@ impl Evening {
             build(DeskClock::Counted, &dub.deck_shared).unwrap();
         dub.install_session(|| Ok(session(handle, live_taps, None, Some(Box::new(engine)))))
             .unwrap();
-        *dub.controller_link() = Some(link);
+        dub.controllers().link = Some(link);
         let mut evening = Self {
             dub,
             rt: RealtimeContext::new(),
             records: tempfile::tempdir().unwrap(),
+            device: flx2::NAME,
             block,
             frames: 0,
             room: Vec::new(),
@@ -151,8 +154,7 @@ impl Evening {
 
     fn says_at(&mut self, at: f64, message: [u8; 3]) {
         let at_ns = (at * 1e9) as u64;
-        let mut link = self.dub.controller_link();
-        link.as_mut().unwrap().hear(message, at_ns);
+        self.dub.controllers().hear(self.device, message, at_ns);
     }
 
     fn says(&mut self, message: [u8; 3]) -> &mut Self {
@@ -381,7 +383,11 @@ fn an_instant_double_is_the_same_tune_twice() {
     dub.tempo(0, 0.7).crossfader(0.0).press(0, PLAY).go(5.0);
     dub.dub.instant_double(0, 1).unwrap();
     dub.go(1.0);
-    assert_eq!(dub.dub.controller_lights()[5], 127, "its PLAY is dark");
+    assert_eq!(
+        dub.dub.controller_lights(flx2::NAME.into())[5],
+        127,
+        "its PLAY is dark"
+    );
     let apart = dub.place(1) - dub.place(0);
     assert!(apart.abs() < 0.000_05, "{} ms apart", apart * 1e3);
     let one = rms(dub.last(0.5));
@@ -1158,11 +1164,16 @@ fn the_app_gets_what_is_its_own_and_only_that() {
     let pad = [0x97, 0x00, 127];
     let shift = [0x90, 0x3F, 127];
     let said = [[0x90, PLAY, 127], pad, [0xB0, 0x22, 65], shift].concat();
-    assert_eq!(dub.dub.controller_midi(said, 0), [pad, shift].concat());
+    assert_eq!(
+        dub.dub.controller_midi(flx2::NAME.into(), said, 0),
+        [pad, shift].concat()
+    );
     // Without a session the rig's messages still are not the app's.
     let idle = DubEngine::new();
-    assert!(idle.controller_midi(vec![0x90, PLAY, 127], 0).is_empty());
-    assert!(idle.controller_lights().is_empty());
+    assert!(idle
+        .controller_midi(flx2::NAME.into(), vec![0x90, PLAY, 127], 0)
+        .is_empty());
+    assert!(idle.controller_lights(flx2::NAME.into()).is_empty());
     assert!(idle.is_controller("DDJ-FLX2".into()));
     assert!(!idle.is_controller("SL 3".into()));
 }
@@ -1171,7 +1182,7 @@ fn the_app_gets_what_is_its_own_and_only_that() {
 fn the_lights_follow() {
     let mut dub = Evening::with(&sine(220.0), &sine(330.0), 20.0);
     let light = |dub: &Evening, message: [u8; 2]| {
-        let lights = dub.dub.controller_lights();
+        let lights = dub.dub.controller_lights(flx2::NAME.into());
         let one = lights.chunks_exact(3).find(|m| m[..2] == message);
         one.unwrap()[2] == 127
     };
@@ -1180,7 +1191,7 @@ fn the_lights_follow() {
     assert!(light(&dub, [0x90, PLAY]) && !light(&dub, [0x90, CUE]));
     assert!(light(&dub, [0x91, PHONES]) && !light(&dub, [0x91, PLAY]));
     dub.dub.stop_thru();
-    assert!(dub.dub.controller_lights().is_empty());
+    assert!(dub.dub.controller_lights(flx2::NAME.into()).is_empty());
 }
 
 /// A minute of someone who presses everything, as fast as two hands can
@@ -1293,7 +1304,7 @@ fn everything_at_once(mut seed: u64) {
         }
         dub.set(6, 0x17 + deck, 0.5).go(3.0);
         dub.put_on(idx, &sine(440.0), 30.0, 120.0);
-        if dub.dub.controller_lights()[usize::from(deck) * 3 + 2] == 0 {
+        if dub.dub.controller_lights(flx2::NAME.into())[usize::from(deck) * 3 + 2] == 0 {
             dub.press(deck, PLAY);
         }
         dub.go(3.0);
@@ -1345,7 +1356,7 @@ fn the_walk_over_the_real_unit() {
 #[test]
 fn play_on_the_screen_is_play_on_the_controller() {
     let mut evening = Evening::with(&babble, &babble, 20.0);
-    let light = |evening: &Evening| evening.dub.controller_lights()[2] > 0;
+    let light = |evening: &Evening| evening.dub.controller_lights(flx2::NAME.into())[2] > 0;
     let playing = |evening: &Evening| evening.dub.position_snapshot(0).is_playing;
     evening.dub.controller_play(0);
     evening.go(1.0);
@@ -1393,12 +1404,280 @@ fn nothing_is_measured_before_the_first_record() {
 /// room on its first pair.
 #[test]
 fn another_sound_card_gets_one_pair() {
-    let (options, routing) = way_out("DDJ-FLX2", Some("uid".into()));
+    let own = ControllerOuts {
+        room: 0,
+        phones: Some(2),
+    };
+    let (options, routing) = way_out("DDJ-FLX2", Some("uid".into()), own);
     assert_eq!((options.channels, routing), (4, [Some(0), Some(2)]));
     assert_eq!(options.buffer_frames, Some(BLOCK as u32));
-    let (options, routing) = way_out("MacBook Pro Speakers", Some("uid".into()));
+    let room = ControllerOuts {
+        room: 0,
+        phones: None,
+    };
+    let (options, routing) = way_out("MacBook Pro Speakers", Some("uid".into()), room);
     assert_eq!((options.channels, routing), (2, [Some(0), Some(0)]));
     assert_eq!(options.device_name.as_deref(), Some("MacBook Pro Speakers"));
+    // Opened with every channel up to the last one it needs.
+    let odd = ControllerOuts {
+        room: 4,
+        phones: Some(0),
+    };
+    assert_eq!(way_out("Big one", None, odd).0.channels, 6);
+    // The Mac's own, whichever that is.
+    let mac = way_out("", None, room).0;
+    assert_eq!(
+        (mac.channels, mac.device_name, mac.device_uid),
+        (2, None, None)
+    );
+}
+
+/// A controller nobody here has ever seen: both decks on one channel, faders
+/// upside down, 14 bits the wrong way round, a wheel of 1,000 steps that
+/// counts up and down from 0 and says the same by the top and by the edge.
+mod a_stranger {
+    use super::*;
+
+    const NAME: &str = "Stranger 2";
+    const PER_TURN: u32 = 1_000;
+
+    struct Hands<'a> {
+        evening: &'a mut Evening,
+    }
+
+    impl Hands<'_> {
+        /// Said now, and 5 ms gone by.
+        fn says(&mut self, message: [u8; 3]) {
+            self.evening.says(message).go(0.005);
+        }
+
+        fn wheel(&mut self, deck: u8, steps: i32) {
+            let word = u8::try_from(steps.rem_euclid(128)).unwrap();
+            self.says([0xB9, 20 + deck, word]);
+        }
+
+        fn hand_on(&mut self, deck: u8, on: bool) {
+            self.says([if on { 0x99 } else { 0x89 }, 70 + deck, 100]);
+        }
+
+        fn once_round(&mut self, deck: u8) {
+            for _ in 0..PER_TURN / 4 {
+                self.wheel(deck, 4);
+            }
+        }
+
+        fn press(&mut self, number: u8) {
+            self.says([0x99, number, 127]);
+            self.says([0x99, number, 0]);
+        }
+
+        /// `at` as printed on it; it says the opposite.
+        fn slide(&mut self, number: u8, at: f64) {
+            self.says([0xB9, number, ((1.0 - at) * 127.0).round() as u8]);
+        }
+
+        fn crossfader(&mut self, at: f64) {
+            let value = (at * 16_383.0).round() as u16;
+            self.evening.says([0xB9, 5 + 32, (value & 127) as u8]);
+            self.says([0xB9, 5, (value >> 7) as u8]);
+        }
+
+        fn learn(&mut self, part: &str, shown: impl Fn(&mut Self)) {
+            assert!(self.evening.dub.controller_learn(NAME.into(), part.into()));
+            shown(self);
+            // `controller_lesson` goes by the Mac's clock, and this evening
+            // by its own.
+            for _ in 0..40 {
+                self.evening.go(0.05);
+                let at = self.evening.now();
+                let mut controllers = self.evening.dub.controllers();
+                controllers.learning.as_mut().unwrap().lesson.time_is(at);
+                controllers.keep_what_was_learned((at * 1e9) as u64);
+            }
+            let lesson = self.evening.dub.controllers().learning.take().unwrap();
+            assert!(lesson.kept, "{part}: {:?}", lesson.lesson);
+        }
+
+        fn learn_everything(&mut self) {
+            for deck in 0..2_u8 {
+                let id = |part: &str| format!("{}.{part}", ["a", "b"][usize::from(deck)]);
+                self.learn(&id("wheel"), |hands| {
+                    hands.hand_on(deck, true);
+                    hands.hand_on(deck, false);
+                    hands.hand_on(deck, true);
+                    hands.once_round(deck);
+                    hands.hand_on(deck, false);
+                    hands.evening.go(1.1);
+                    // The quiet is what ends the turn.
+                    hands.wheel(deck, 1);
+                    for _ in 0..5 {
+                        hands.wheel(deck, 2);
+                    }
+                });
+                for (n, part) in ["play", "cue", "phones"].into_iter().enumerate() {
+                    let number = 10 * deck + n as u8;
+                    self.learn(&id(part), |hands| hands.press(number));
+                }
+                for (n, part) in ["tempo", "volume", "high", "mid", "low", "filter"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let number = 70 + 10 * deck + n as u8;
+                    self.learn(&id(part), |hands| {
+                        let first = if part == "volume" { 1.0 } else { 0.0 };
+                        for i in 0..=20 {
+                            let on = f64::from(i) / 20.0;
+                            hands.slide(number, 0.5 + (first - 0.5) * on);
+                        }
+                        for i in 0..=20 {
+                            let on = f64::from(i) / 20.0;
+                            hands.slide(number, first + (1.0 - 2.0 * first) * on);
+                        }
+                    });
+                }
+            }
+            self.learn("crossfader", |hands| {
+                for at in [0.5, 0.4, 0.3, 0.2, 0.1, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0] {
+                    hands.crossfader(at);
+                }
+            });
+        }
+    }
+
+    fn evening() -> Evening {
+        let mut evening = Evening::with(&babble, &sine(330.0), 60.0);
+        evening.device = NAME;
+        evening
+    }
+
+    #[test]
+    fn is_learned_and_plays() {
+        let mut evening = evening();
+        let mut hands = Hands {
+            evening: &mut evening,
+        };
+        hands.learn_everything();
+        let dub = &hands.evening.dub;
+        assert_eq!(dub.controller_parts(NAME.into()).len(), 21);
+        assert!(dub.controller_has_a_deck(NAME.into()));
+
+        // They stand where the lesson ended, in the picture and for the rig.
+        for part in dub.controller_parts(NAME.into()) {
+            let is_slid = !["wheel", "play", "cue", "phones"]
+                .iter()
+                .any(|kind| part.id.ends_with(kind));
+            // A volume is asked for open first, then shut.
+            let end = f32::from(u8::from(!part.id.ends_with("volume")));
+            assert!(!is_slid || part.at == Some(end), "{part:?}");
+        }
+
+        // The faders as they are printed: everything in the middle or open.
+        for deck in 0..2_u8 {
+            for (n, at) in [0.5, 1.0, 0.5, 0.5, 0.5, 0.5].into_iter().enumerate() {
+                hands.slide(70 + 10 * deck + n as u8, at);
+            }
+        }
+        hands.crossfader(0.0);
+        hands.press(0);
+        hands.evening.go(1.0);
+        let read = hands.evening.dub.deck_telemetry(0).pitch_percent;
+        assert!(read.abs() < 0.1, "{read} % with the fader in the middle");
+        assert!(rms(hands.evening.last(0.2)) > 0.1, "PLAY plays nothing");
+        // What it says is the rig's now, and its lights answer.
+        assert!(hands
+            .evening
+            .dub
+            .controller_midi(NAME.into(), vec![0x99, 1, 0], 0)
+            .is_empty());
+        let lights = hands.evening.dub.controller_lights(NAME.into());
+        assert_eq!(lights.chunks(3).next(), Some(&[0x99, 0, 127][..]));
+
+        // Stopped, one turn by the top is one turn of the record.
+        hands.press(0);
+        hands.evening.go(0.5);
+        let from = hands.evening.place(0);
+        hands.hand_on(0, true);
+        hands.once_round(0);
+        hands.evening.go(0.3);
+        let turned = hands.evening.place(0) - from;
+        assert!((turned - 1.8).abs() < 0.006, "one turn is {turned} s");
+        hands.hand_on(0, false);
+
+        // And the crossfader is the right way round.
+        hands.press(10);
+        hands.evening.go(0.5);
+        assert!(level(hands.evening.last(0.3), 330.0) < 1e-3);
+        hands.crossfader(1.0);
+        hands.evening.go(0.5);
+        assert!((level(hands.evening.last(0.3), 330.0) - 0.4).abs() < 0.01);
+        hands.slide(81, 0.0);
+        hands.evening.go(0.3);
+        assert!(level(hands.evening.last(0.2), 330.0) < 1e-3, "volume shut");
+    }
+
+    /// With an interface in its place it is a box of buttons like any other.
+    #[test]
+    fn is_the_apps_without_a_session() {
+        let mut map = Map::default();
+        let play = Job::Press {
+            on: dub_controller::map::Control::note(0, 5),
+            stays: false,
+        };
+        map.set(Part::on(0, Kind::Play), play);
+        let dub = DubEngine::new();
+        dub.set_controller_map(NAME.into(), map.to_text());
+        assert_eq!(dub.controller_map(NAME.into()), map.to_text());
+        let press = vec![0x90, 5, 127];
+        assert_eq!(dub.controller_midi(NAME.into(), press.clone(), 0), press);
+        // But not while it is asked for something.
+        assert!(dub.controller_learn(NAME.into(), "a.cue".into()));
+        assert!(dub
+            .controller_midi(NAME.into(), press.clone(), 0)
+            .is_empty());
+        assert_eq!(
+            dub.controller_midi("Another one".into(), press.clone(), 0),
+            press
+        );
+        assert!(dub.controller_lesson().unwrap().held);
+        assert!(dub
+            .controller_midi(NAME.into(), vec![0x80, 5, 0], 0)
+            .is_empty());
+        let lesson = dub.controller_lesson().unwrap();
+        assert!(lesson.learned && lesson.step == 1 && lesson.part == "a.cue");
+        dub.end_controller_lesson();
+        assert_eq!(dub.controller_lesson(), None);
+        // The button is CUE now and no longer PLAY.
+        let parts = dub.controller_parts(NAME.into());
+        assert_eq!((parts.len(), parts[0].id.as_str()), (1, "a.cue"));
+        dub.set_controller_map(NAME.into(), String::new());
+        assert!(dub.controller_parts(NAME.into()).is_empty());
+    }
+
+    #[test]
+    fn a_part_there_is_not_is_not_asked_for() {
+        let dub = DubEngine::new();
+        assert!(!dub.controller_learn(NAME.into(), "c.wheel".into()));
+        assert_eq!(dub.controller_lesson(), None);
+    }
+}
+
+/// The one that comes with a map has nothing to be kept until it is changed,
+/// and gets its own back.
+#[test]
+fn a_known_controller_keeps_only_what_was_changed() {
+    let dub = DubEngine::new();
+    let own = || dub.controller_parts(flx2::NAME.into());
+    assert_eq!(
+        (own().len(), dub.controller_map(flx2::NAME.into())),
+        (21, String::new())
+    );
+    dub.clear_controller_part(flx2::NAME.into(), "a.play".into());
+    let changed = dub.controller_map(flx2::NAME.into());
+    assert!(!changed.is_empty() && own().len() == 20);
+    dub.set_controller_map(flx2::NAME.into(), String::new());
+    assert_eq!(own().len(), 21);
+    dub.set_controller_map(flx2::NAME.into(), changed);
+    assert_eq!(own().len(), 20);
 }
 
 /// The tempo is the fader's: there within a hundredth of a second, on a deck

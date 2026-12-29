@@ -22,7 +22,8 @@ the installed CLI.
 - The source switch is **INT · TC · THRU**.
 - The two surfaces are **Performance** and **Prep**.
 - Dub never mixes: no software crossfader, EQ or gain. Don't describe one. The one
-  exception is a plugged-in DDJ-FLX2, and only on `hardware.mdx`.
+  exception is a DJ controller in place of the rig, and only on `hardware.mdx` and
+  in `map-mode.mdx`'s section on its picture.
 
 ## Style
 

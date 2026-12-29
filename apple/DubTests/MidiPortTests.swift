@@ -19,10 +19,13 @@ final class MidiPortTests: XCTestCase {
     func testAControllerJoinsPlaysAndLightsUp() async throws {
         // Named the way Native Instruments' helper names an F1.
         let name = "Dub test pad \(UInt16.random(in: 0...999)) - 1"
-        let heard = Box<[MidiEvent]>([]), devices = Box<[String]?>(nil), lit = Box<[UInt32]>([])
+        let heard = Box<[MidiEvent]>([]), devices = Box<[String]?>(nil), boxes = Box<[String]>([]), lit = Box<[UInt32]>([])
         let port = MidiPort(
             heard: { events, _ in heard.change { $0 += events.filter { $0.control.device == name } } },
-            changed: { now in devices.change { $0 = now } })
+            changed: { now in
+                devices.change { $0 = now.names }
+                boxes.change { $0 = now.boxes }
+            })
         port.start()
         // Once Dub has looked round, so that joining is news.
         try await until("the first look") { devices.value != nil }
@@ -40,6 +43,9 @@ final class MidiPortTests: XCTestCase {
             "this Mac makes no software controllers")
         defer { MIDIClientDispose(client) }
         try await until("it joins") { devices.value?.contains(name) == true }
+
+        XCTAssertTrue(boxes.value.contains(name), "one of software plays a test")
+        XCTAssertFalse(boxes.value.contains { $0.contains("IAC") }, "the Mac's own bus is no controller")
 
         let pad = MidiControl(device: name, kind: .note, channel: 0, number: 36)
         for value: UInt8 in [100, 0] {

@@ -96,7 +96,10 @@ crates/
                      The workspace's ONLY network dependency (`ureq`), reachable from one
                      type behind an `Http` trait — a rip never depends on the network.
   dub-controller/    What a whole DJ controller says, as moves of a turntable and a mixer:
-                     the DDJ-FLX2 (`flx2.rs`), which stands in for the rig (PRD §5.6). Buttons
+                     which control is which part (`map.rs`), how one is learned from the hand
+                     that moves it (`lesson.rs`), and the DDJ-FLX2's map (`flx2.rs`). It stands
+                     in for the rig (PRD §5.6). The app's half, with the picture in map mode, is
+                     `apple/Dub/Controller/`. Buttons
                      that are mapped are CoreMIDI in `apple/Dub/Midi/`, beside the key map.
   dub-ffi/           UniFFI Swift bindings — `DubEngine`, `DubLibrary` and `DubRipSession`.
                      `FFI_VERSION` is the contract number; bump it and README together (docs-check gates it).

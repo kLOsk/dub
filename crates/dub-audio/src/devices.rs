@@ -87,6 +87,11 @@ pub enum DeviceCategory {
     /// The Mac's built-in speakers (or any built-in output device).
     /// Used for Prep Mode output only.
     BuiltInOutput,
+
+    /// Any other output with a stereo pair: a small controller's own sound
+    /// card, a USB box, Bluetooth. Nothing starts because it is there; a
+    /// controller's session can be sent to it.
+    OtherOutput,
 }
 
 impl DeviceCategory {
@@ -97,6 +102,7 @@ impl DeviceCategory {
         match self {
             Self::PerformanceInterface => "performance_interface",
             Self::BuiltInOutput => "built_in_output",
+            Self::OtherOutput => "other_output",
         }
     }
 }
@@ -439,6 +445,20 @@ pub fn classify(
     }
 }
 
+/// What an output is for a list of all there are: as [`classify`] has it, or
+/// just one with a pair. `None` for a denied one and for a single channel.
+#[must_use]
+pub fn classify_output(
+    name: &str,
+    transport: TransportKind,
+    output_channels: u32,
+    registry: &DeviceRegistry,
+) -> Option<DeviceCategory> {
+    let other = output_channels >= 2 && !registry.is_denied(name);
+    classify(name, transport, output_channels, registry)
+        .or_else(|| other.then_some(DeviceCategory::OtherOutput))
+}
+
 /// Convenience predicate over [`classify`]: is this device a DJ-grade
 /// Performance interface? Used by the auto-detect / hot-plug path in
 /// `macos.rs`, which only needs the yes/no answer and benefits from a
@@ -505,6 +525,54 @@ mod tests {
                 Some(DeviceCategory::PerformanceInterface),
             ),
         ]
+    }
+
+    /// All a controller's session can be sent to, and nothing new that Dub
+    /// would start on.
+    #[test]
+    fn an_output_of_two_channels_is_an_output() {
+        let r = DeviceRegistry::embedded();
+        for (name, kind, channels, want) in [
+            (
+                "Small Controller",
+                TransportKind::External,
+                2,
+                Some(DeviceCategory::OtherOutput),
+            ),
+            (
+                "Somebody's Headphones",
+                TransportKind::Other,
+                2,
+                Some(DeviceCategory::OtherOutput),
+            ),
+            ("Microsoft Teams Audio", TransportKind::Other, 1, None),
+            (
+                "SL 3",
+                TransportKind::External,
+                6,
+                Some(DeviceCategory::PerformanceInterface),
+            ),
+            (
+                "MacBook Pro Speakers",
+                TransportKind::BuiltIn,
+                2,
+                Some(DeviceCategory::BuiltInOutput),
+            ),
+        ] {
+            assert_eq!(classify_output(name, kind, channels, r), want, "{name}");
+        }
+        assert!(!is_performance_interface(
+            "Small Controller",
+            TransportKind::External,
+            2,
+            r
+        ));
+        for denied in &r.denylist {
+            assert_eq!(
+                classify_output(&denied.name_pattern, TransportKind::External, 8, r),
+                None
+            );
+        }
     }
 
     #[test]

@@ -55,7 +55,7 @@ use dub_engine::{DeckSharedState, Engine, RealtimeContext};
 #[cfg(test)]
 use crate::devices::DeviceCategory;
 use crate::devices::{
-    classify, is_performance_interface, AudioDevice, DeviceRegistry, TransportKind,
+    classify, classify_output, is_performance_interface, AudioDevice, DeviceRegistry, TransportKind,
 };
 use crate::{AudioError, DeviceInfo};
 
@@ -1763,6 +1763,9 @@ pub fn list_audio_devices() -> Result<Vec<AudioDevice>, AudioError> {
 /// mic, pure-input aggregates) are skipped before their name is even
 /// read, so the built-in mic never enters the probe.
 ///
+/// Every other output with a stereo pair is in the list too, as
+/// [`DeviceCategory::OtherOutput`](crate::DeviceCategory::OtherOutput).
+///
 /// The returned [`AudioDevice`] values always report `input_channels =
 /// 0`: this function deliberately does not know a device's input
 /// width. Performance-mode callers that need the real input layout use
@@ -1793,7 +1796,7 @@ pub fn list_output_devices() -> Result<Vec<AudioDevice>, AudioError> {
         let Ok(name) = get_device_name(id) else {
             continue;
         };
-        let Some(category) = classify(&name, kind, out_ch, registry) else {
+        let Some(category) = classify_output(&name, kind, out_ch, registry) else {
             continue;
         };
         let uid = get_string_property(id, kAudioDevicePropertyDeviceUID).unwrap_or_default();

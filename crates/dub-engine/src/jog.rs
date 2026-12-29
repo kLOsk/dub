@@ -20,10 +20,17 @@
 //!   block is a guess unless it is looked at later, and at 1024 frames the
 //!   record stopped following the hand (2026-12-26).
 //!
+//! Other wheels count otherwise. One with thousands of steps is read in
+//! [`Wheel`](crate::platter) a few at a time. One with fewer than the FLX2's
+//! is averaged over a longer window, because each of its steps is more of the
+//! record and a guess put right is heard. That window, and being looked at
+//! every ten milliseconds and not every one, is time it is read further back
+//! by ([`Jog::late`]).
+//!
 //! Real-time safe: fixed arrays, no allocation.
 
-/// Steps in one turn of the wheel: five turns by hand gave 2,073.
-pub(crate) const STEPS_PER_TURN: f64 = 415.0;
+/// Steps in one turn of the DDJ-FLX2's wheel: five turns by hand gave 2,073.
+pub const STEPS_PER_TURN: u32 = 415;
 
 /// Half the width of the window the wheel is averaged over, and how far back
 /// from now it is read at least.
@@ -37,8 +44,12 @@ pub(crate) fn look_back(block: f64) -> f64 {
     LOOK_BACK_SECS + (block - SHORT_BLOCK_SECS).max(0.0)
 }
 
-/// Lines kept: more than the window holds at eight turns a second.
-const KEPT: usize = 96;
+/// Lines in a turn the window has room for at eight turns a second.
+pub(crate) const MOST_LINES: u32 = 700;
+/// Lines kept: more than the window holds of those.
+const KEPT: usize = 160;
+/// Lines one message can be. More is a cable gone mad.
+const MOST_AT_ONCE: u32 = 64;
 const LINES: usize = 4;
 const TAPS: usize = 13;
 
@@ -48,9 +59,23 @@ const LEARN: f64 = 0.04;
 /// milliseconds they are stamped with are too coarse.
 const LEARN_SECS: std::ops::RangeInclusive<f64> = 0.012..=0.12;
 
+/// Longer than this from one line to the next and the wheel stood, or as good
+/// as: it set off shortly before the line, and did not creep up to it all the
+/// time. Drawn as creeping, the first step after a rest came at once and whole,
+/// 4 ms of record on the FLX2 and 14 on a wheel with a third of its steps.
+const STOOD_SECS: f64 = 0.05;
+
+/// The longest window for a wheel with few steps. Longer would follow the
+/// hand more smoothly and too late to scratch with.
+const MOST_REACH_SECS: f64 = 0.024;
+
 /// Several steps in one message are spread over the time since the last one,
-/// up to this.
+/// up to this or to how often the wheel is looked at, if that is longer.
 const SPREAD_SECS: f64 = 0.004;
+/// The rarest look that is made up for.
+const RARE_SECS: f64 = 0.02;
+/// How much of each gap between two messages of a fast wheel is believed.
+const POLL_LEARN: f64 = 0.2;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Crossing {
@@ -69,18 +94,29 @@ pub(crate) struct Jog {
     widths: [f64; LINES],
     /// How far each line is off an even spacing.
     off: [f64; LINES],
+    /// How often the wheel is looked at, from its messages while it is fast.
+    poll: f64,
+    /// When it last spoke, if it said several steps.
+    fast_at: Option<f64>,
+    /// Where it was before the first line that is kept.
+    began: f64,
+    /// Half the width of the window.
+    reach: f64,
     taps: [(f64, f64); TAPS],
 }
 
 impl Jog {
-    pub(crate) fn new() -> Self {
+    /// A wheel with this many lines to a turn.
+    pub(crate) fn new(lines_per_turn: u32) -> Self {
+        let coarse = f64::from(STEPS_PER_TURN) / f64::from(lines_per_turn.max(1));
+        let reach = (LOOK_BACK_SECS * coarse).clamp(LOOK_BACK_SECS, MOST_REACH_SECS);
         let mut taps = [(0.0, 0.0); TAPS];
         let mut sum = 0.0;
         for (i, tap) in taps.iter_mut().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let u = 2.0 * (i as f64 + 1.0) / (TAPS as f64 + 1.0) - 1.0;
             let weight = 0.5 + 0.5 * (std::f64::consts::PI * u).cos();
-            *tap = (u * LOOK_BACK_SECS, weight);
+            *tap = (u * reach, weight);
             sum += weight;
         }
         for tap in &mut taps {
@@ -92,17 +128,45 @@ impl Jog {
             space: 0,
             widths: [1.0; LINES],
             off: [0.0; LINES],
+            poll: SPREAD_SECS,
+            fast_at: None,
+            began: 0.5,
+            reach,
             taps,
+        }
+    }
+
+    /// How much further back than [`look_back`] this wheel has to be read:
+    /// its window may be longer, and what happened since it was last looked
+    /// at has not been said yet.
+    pub(crate) fn late(&self) -> f64 {
+        self.poll - SPREAD_SECS + self.reach - LOOK_BACK_SECS
+    }
+
+    /// A wheel that turns fast has something to say every time it is looked
+    /// at, so the gap between two such messages is how often that is.
+    fn time_the_looks(&mut self, at: f64, steps: i32) {
+        let before = self.fast_at.take();
+        if steps.abs() < 2 {
+            return;
+        }
+        self.fast_at = Some(at);
+        if let Some(gap) = before.map(|b| at - b).filter(|g| (0.0..0.03).contains(g)) {
+            self.poll += POLL_LEARN * (gap.clamp(SPREAD_SECS, RARE_SECS) - self.poll);
         }
     }
 
     /// The wheel said `steps` (negative is back) at `at`.
     pub(crate) fn turned(&mut self, at: f64, steps: i32) {
-        let n = steps.unsigned_abs().min(16);
+        if self.len == 0 {
+            self.began = self.somewhere_in_its_space();
+        }
+        self.time_the_looks(at, steps);
+        let n = steps.unsigned_abs().min(MOST_AT_ONCE);
         // Time never runs back, whatever the stamps say.
-        let last = self.last().map_or(at - SPREAD_SECS, |c| c.at);
+        let last = self.last().map_or(at - self.poll, |c| c.at);
         let at = at.max(last);
-        let from = last.max(at - SPREAD_SECS);
+        let from = last.max(at - self.poll);
         for i in 1..=n {
             let line = if steps > 0 {
                 self.space += 1;
@@ -123,13 +187,19 @@ impl Jog {
     /// have been heard.
     pub(crate) fn place(&self, t: f64, now: f64, back: f64) -> f64 {
         if self.len == 0 {
-            return 0.0;
+            return self.somewhere_in_its_space();
         }
-        let ahead = self.ahead();
+        let ahead = self.ahead_of(self.len - 1);
         self.taps
             .iter()
             .map(|&(dt, weight)| weight * self.at(t - back + dt, now, &ahead))
             .sum()
+    }
+
+    fn somewhere_in_its_space(&self) -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        let line = self.space as f64;
+        line + 0.5
     }
 
     fn last(&self) -> Option<Crossing> {
@@ -142,6 +212,7 @@ impl Jog {
             let drop = KEPT / 4;
             self.kept.copy_within(drop.., 0);
             self.len -= drop;
+            self.began = self.x(0);
         }
         self.kept[self.len] = c;
         self.len += 1;
@@ -161,13 +232,17 @@ impl Jog {
             return self.x(last) + ahead.after(t - self.kept[last].at, now - self.kept[last].at);
         }
         let Some(i) = (1..=last).rev().find(|&i| self.kept[i - 1].at <= t) else {
-            return self.x(0);
+            return self.set_off(self.began, 0, t);
         };
         let (from, to) = (self.kept[i - 1], self.kept[i]);
         let (xa, xb) = (self.x(i - 1), self.x(i));
         let secs = to.at - from.at;
         if secs <= 0.0 {
             return xb;
+        }
+        if secs > STOOD_SECS {
+            let stood = xa + self.ahead_of(i - 1).after(t - from.at, secs);
+            return self.set_off(stood, i, t);
         }
         let straight = (xb - xa) / secs;
         let (sa, sb) = (
@@ -185,6 +260,12 @@ impl Jog {
         place.clamp(xa.min(xb) - bulge, xa.max(xb) + bulge)
     }
 
+    /// From where it `stood` to line `i`, in the last moment before it.
+    fn set_off(&self, stood: f64, i: usize, t: f64) -> f64 {
+        let on = 1.0 - ((self.kept[i].at - t) / self.reach).clamp(0.0, 1.0);
+        stood + (self.x(i) - stood) * on
+    }
+
     /// The speed as the wheel crossed line `i`, from the lines beside it.
     fn slope_at(&self, i: usize) -> Option<f64> {
         if i == 0 || i + 1 >= self.len {
@@ -200,8 +281,8 @@ impl Jog {
         Some((coming * after + going * before) / (before + after))
     }
 
-    /// How the wheel goes on after the last line it crossed.
-    fn ahead(&self) -> Ahead {
+    /// How the wheel goes on after line `last`, going by it and those before.
+    fn ahead_of(&self, last: usize) -> Ahead {
         let speed = |from: usize, to: usize| {
             let dt = self.kept[to].at - self.kept[from].at;
             if dt > 0.0 {
@@ -211,8 +292,7 @@ impl Jog {
             }
         };
         let middle = |from: usize, to: usize| f64::midpoint(self.kept[from].at, self.kept[to].at);
-        let last = self.len - 1;
-        if self.len < 5 {
+        if last < 4 {
             return Ahead {
                 speed: speed(last.saturating_sub(1), last),
                 braking: 0.0,
@@ -324,7 +404,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// Record seconds in a step, at 33⅓.
-    pub(crate) const STEP: f64 = 1.8 / STEPS_PER_TURN;
+    pub(crate) const STEP: f64 = 1.8 / STEPS_PER_TURN as f64;
     /// Daniel's wheel: the share of four steps' time each took.
     const WIDTHS: [f64; 4] = [0.315, 0.262, 0.170, 0.253];
 
@@ -368,7 +448,7 @@ pub(crate) mod tests {
 
     fn follow(hand: impl Fn(f64) -> f64 + Copy, secs: f64) -> Miss {
         const H: f64 = 64.0 / 48_000.0;
-        let mut jog = Jog::new();
+        let mut jog = Jog::new(STEPS_PER_TURN);
         jog.space = jog_place_of(-9.0);
         // Spun once by hand, as it is before any scratch.
         let warm = steps_of(|t| t * 0.9 - 9.0, 10.0);
@@ -462,7 +542,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_hand_that_stops_stops_the_record() {
-        let mut jog = Jog::new();
+        let mut jog = Jog::new(STEPS_PER_TURN);
         for (t, n) in steps_of(|t| (0.6 * t).min(0.3), 0.6) {
             jog.turned(t, n);
         }
@@ -476,10 +556,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// A hand that has rested sets off like one that is under way: no jolt.
+    #[test]
+    fn the_first_step_after_a_rest_is_no_jolt() {
+        for lines in [128, STEPS_PER_TURN] {
+            let step = 1.8 / f64::from(lines);
+            let mut jog = Jog::new(lines);
+            let hand = |t: f64| 0.4 * step + (t - 1.0).max(0.0) * 0.5;
+            let mut stood = 0_i64;
+            let (mut before, mut most) = (jog.place(0.0, 0.0, 0.0), 0.0_f64);
+            for block in 0..600 {
+                let now = f64::from(block) * 128.0 / 48_000.0;
+                let stands = (hand(now) / step).floor() as i64;
+                if stands != stood {
+                    jog.turned(now, (stands - stood) as i32);
+                    stood = stands;
+                }
+                let place = jog.place(now, now, LOOK_BACK_SECS + jog.late());
+                most = most.max(((place - before) * step).abs() / (128.0 / 48_000.0));
+                before = place;
+            }
+            assert!(
+                most < 1.3,
+                "{lines} lines: a jolt at {most} for a hand at 0.5"
+            );
+        }
+    }
+
     #[test]
     fn there_and_back_is_where_it_was() {
         let hand = |t: f64| 0.5 + 0.12 * (std::f64::consts::TAU * 2.0 * t).sin();
-        let mut jog = Jog::new();
+        let mut jog = Jog::new(STEPS_PER_TURN);
         jog.space = jog_place_of(hand(0.0));
         let from = jog.space;
         for (t, n) in steps_of(hand, 30.0) {
@@ -490,7 +597,7 @@ pub(crate) mod tests {
 
     #[test]
     fn several_steps_in_one_message_are_as_many_steps() {
-        let mut jog = Jog::new();
+        let mut jog = Jog::new(STEPS_PER_TURN);
         jog.turned(1.0, -2);
         jog.turned(1.002, 3);
         assert_eq!(jog.space, 1);

@@ -15,10 +15,10 @@
 use dub_timecode::signal::Generator;
 use dub_timecode::Format;
 
-use crate::jog::{Jog, STEPS_PER_TURN};
+use crate::jog::{Jog, MOST_LINES, STEPS_PER_TURN};
 
-/// Record seconds in one step of the wheel. One turn is one turn.
-const STEP_SECS: f64 = 1.8 / STEPS_PER_TURN;
+/// Seconds of record in one turn, of the wheel as of the record.
+const TURN_SECS: f64 = 1.8;
 
 /// The tempo fader's reach, a Technics'.
 pub(crate) const TEMPO_REACH: f64 = 0.08;
@@ -78,13 +78,38 @@ pub(crate) struct Heard {
 struct Wheel {
     jog: Jog,
     given: f64,
+    /// Steps from one line the [`Jog`] knows to the next, and seconds of
+    /// record.
+    per_line: i32,
+    line_secs: f64,
+    /// How many steps past the last line the wheel stands.
+    past: i32,
 }
 
 impl Wheel {
-    fn new() -> Self {
+    fn new(steps_per_turn: u32) -> Self {
+        let per_line = steps_per_turn.div_ceil(MOST_LINES).max(1);
+        let line_secs = TURN_SECS * f64::from(per_line) / f64::from(steps_per_turn.max(1));
+        let jog = Jog::new(steps_per_turn / per_line);
         Self {
-            jog: Jog::new(),
-            given: 0.0,
+            given: jog.place(0.0, 0.0, 0.0) * line_secs,
+            jog,
+            #[allow(clippy::cast_possible_wrap)] // A turn is not two billion steps.
+            per_line: per_line as i32,
+            line_secs,
+            past: 0,
+        }
+    }
+
+    /// A line is a place on the wheel, so going back over it is going over
+    /// the same one: what is counted is where the wheel stands, not how many
+    /// steps have come in since.
+    fn turned(&mut self, at: f64, steps: i32) {
+        let stands = self.past.saturating_add(steps);
+        self.past = stands.rem_euclid(self.per_line);
+        let lines = stands.div_euclid(self.per_line);
+        if lines != 0 {
+            self.jog.turned(at, lines);
         }
     }
 
@@ -93,7 +118,7 @@ impl Wheel {
     /// been: that changes with every step, and left out it added up to 2 ms
     /// a stroke.
     fn speed_to(&mut self, t: f64, dt: f64, heard: Heard) -> f64 {
-        let place = self.jog.place(t, heard.until, heard.back) * STEP_SECS;
+        let place = self.jog.place(t, heard.until, heard.back) * self.line_secs;
         let speed = (place - self.given) / dt;
         self.given = place;
         speed
@@ -103,6 +128,7 @@ impl Wheel {
 pub(crate) struct Platter {
     top: Wheel,
     rim: Wheel,
+    steps_per_turn: u32,
     touched: bool,
     by: Moved,
     motor_on: bool,
@@ -125,8 +151,9 @@ impl Platter {
         signal.enable_absolute(Format::SeratoCv02, CODE_DEPTH);
         signal.skip_cycles(NEEDLE_DOWN);
         Self {
-            top: Wheel::new(),
-            rim: Wheel::new(),
+            top: Wheel::new(STEPS_PER_TURN),
+            rim: Wheel::new(STEPS_PER_TURN),
+            steps_per_turn: STEPS_PER_TURN,
             touched: false,
             by: Moved::Motor,
             motor_on: false,
@@ -211,12 +238,33 @@ impl Platter {
         self.touched = on;
     }
 
+    /// Another wheel turns it, with this many steps to a turn.
+    pub(crate) fn set_steps_per_turn(&mut self, steps: u32) {
+        if steps == 0 || steps == self.steps_per_turn {
+            return;
+        }
+        self.steps_per_turn = steps;
+        self.top = Wheel::new(steps);
+        self.rim = Wheel::new(steps);
+    }
+
+    /// `steps` as a part of a whole turn.
+    pub(crate) fn turns(&self, steps: i32) -> f64 {
+        f64::from(steps) / f64::from(self.steps_per_turn)
+    }
+
+    /// How much further back than a wheel looked at every millisecond this
+    /// one has to be read ([`Jog::late`]).
+    pub(crate) fn late(&self) -> f64 {
+        self.top.jog.late().max(self.rim.jog.late())
+    }
+
     pub(crate) fn turn_top(&mut self, at: f64, steps: i32) {
-        self.top.jog.turned(at, steps);
+        self.top.turned(at, steps);
     }
 
     pub(crate) fn turn_rim(&mut self, at: f64, steps: i32) {
-        self.rim.jog.turned(at, steps);
+        self.rim.turned(at, steps);
     }
 
     /// The record's signal for the next `into.len() / 2` frames, from
@@ -310,6 +358,9 @@ mod tests {
         t: f64,
         place: f64,
         path: Vec<(f64, f64, f64)>,
+        /// Read a wheel further back that is looked at rarely, as the
+        /// stand-in does.
+        back_off: bool,
     }
 
     impl Run {
@@ -320,6 +371,7 @@ mod tests {
                 t: 0.0,
                 place: 0.0,
                 path: Vec::new(),
+                back_off: false,
             }
         }
 
@@ -343,7 +395,12 @@ mod tests {
                 let phase = self.platter.signal.phase();
                 let heard = Heard {
                     until: self.t,
-                    back: crate::jog::LOOK_BACK_SECS,
+                    back: crate::jog::LOOK_BACK_SECS
+                        + if self.back_off {
+                            self.platter.late()
+                        } else {
+                            0.0
+                        },
                 };
                 self.platter.render(self.t, heard, SR, &mut buf);
                 let cycles = (self.platter.signal.absolute_position().unwrap() - from) as f64
@@ -447,6 +504,76 @@ mod tests {
         assert!(run.speed() < -0.9, "caught too soon: {}", run.speed());
         run.on(1.2, &[], false);
         assert!((run.speed() - 1.0).abs() < 1e-3, "never caught");
+    }
+
+    /// What a wheel with `per_turn` steps says while a hand moves a record
+    /// along `hand`, looked at every `ms` milliseconds.
+    fn said_by(per_turn: u32, ms: u32, hand: impl Fn(f64) -> f64, secs: f64) -> Vec<(f64, i32)> {
+        let step = TURN_SECS / f64::from(per_turn);
+        let mut stood = (hand(0.0) / step).floor();
+        let mut said = Vec::new();
+        for look in 0..=(secs * 1000.0) as u32 / ms {
+            let t = f64::from(look * ms) / 1000.0;
+            let stands = (hand(t) / step).floor();
+            if stands != stood {
+                said.push((t, (stands - stood) as i32));
+            }
+            stood = stands;
+        }
+        said
+    }
+
+    /// From a wheel that says "a bit" to one that says it four thousand times
+    /// a turn, and one that is looked at a hundred times a second.
+    #[test]
+    fn a_turn_of_any_wheel_is_a_turn_of_the_record() {
+        let hand = |t: f64| 0.3 * (1.0 - (std::f64::consts::TAU * 1.5 * t).cos()) + 0.2 * t;
+        for (per_turn, ms) in [
+            (128, 1),
+            (415, 1),
+            (720, 4),
+            (720, 10),
+            (2_048, 2),
+            (4_096, 10),
+        ] {
+            // Closer than one of its steps no wheel knows.
+            let most_off = f64::max(0.006, TURN_SECS / f64::from(per_turn));
+            let mut run = Run::new();
+            run.platter.set_steps_per_turn(per_turn);
+            run.platter.touch(true);
+            run.on(0.1, &[], false);
+            let from = run.place;
+            run.back_off = true;
+            run.on(20.2, &said_by(per_turn, ms, hand, 20.0), false);
+            let off = run.place - from - (hand(20.0) - hand(0.0));
+            assert!(
+                off.abs() < most_off,
+                "{per_turn} steps, every {ms} ms: {off} s off"
+            );
+            let most = run.path.iter().map(|p| p.2.abs()).fold(0.0, f64::max);
+            println!("{per_turn} steps, every {ms} ms: {off:.4} s off, peak {most:.2}");
+            // The hand's is 3.03, and the wheel is read over some
+            // milliseconds with a step too many at each end. Between two
+            // looks its place is a guess, the longer the rougher.
+            let reach = (0.009 * 415.0 / f64::from(per_turn)).clamp(0.009, 0.024);
+            let coarse = 2.0 * TURN_SECS / f64::from(per_turn) / reach + 0.02 * f64::from(ms);
+            assert!(
+                (2.8..3.1 + coarse).contains(&most),
+                "{per_turn} steps, every {ms} ms: peak speed {most}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_is_the_same_one_going_back_over_it() {
+        let mut wheel = Wheel::new(4_096);
+        assert_eq!(wheel.per_line, 6);
+        // Trembling on one line for a while moves nothing.
+        for n in 0..200 {
+            wheel.turned(1.0 + f64::from(n) * 0.002, if n % 2 == 0 { 1 } else { -1 });
+        }
+        assert_eq!(wheel.past, 0);
+        assert!(wheel.jog.place(2.0, 2.0, 0.009).abs() < 1.0);
     }
 
     #[test]

@@ -214,7 +214,7 @@ struct PreferencesSheet: View {
         VStack(alignment: .leading, spacing: DubSpacing.xl) {
             if model.engineMode == .timecode, model.isRunning, let device = model.activeInterface {
                 if model.isController(device) {
-                    ControllerSection(name: device.name)
+                    ControllerSection(name: device.name, sound: model.controllerSound(of: device))
                 } else {
                     AudioRoutingSection(model: model, device: device)
                         .id(device.uid)

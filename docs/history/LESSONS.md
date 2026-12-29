@@ -1517,6 +1517,15 @@
   starts by itself; on timecode a loop wanders by less than a sample against the
   record, so compare its rounds by the best lag, not sample for sample; and pitch is
   measured by how far the phase moves, not by crossings.
+- **A controller made of software finds what a test of its parts cannot**
+  (2026-12-29). A CoreMIDI source with a name is a controller to a Debug Dub
+  (`MidiPort.isBox`), so a test copy can be mapped, played, unplugged and forgotten
+  with nobody at the decks. With every test green it still found seven faults, all
+  between the parts: menus that came one click late because their view was not told
+  the session had opened, a ring whose endless pulse outlived it, faders that sprang
+  back to the middle after their lesson, one of them told the wrong end, decks
+  emptied by *Forget*, a word cut off at both ends on a knob, and keys typed into
+  the search, which has the cursor from the start and keeps it behind the picture.
 - **Local event monitors have no order.** Two `NSEvent.addLocalMonitorForEvents`
   for the same key are called whichever way round macOS likes, and it differs
   from launch to launch: a test that listened "behind" Dub's failed one run in

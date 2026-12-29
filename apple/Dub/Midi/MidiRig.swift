@@ -4,25 +4,29 @@
 //
 //  The way of a controller that stands in for turntables and mixer: from
 //  CoreMIDI's thread straight into the engine, past everything here that
-//  waits for the screen. The engine keeps what is its own and hands back the
-//  buttons that are Dub's.
+//  waits for the screen. The engine keeps what is its own, a wheel in a
+//  session or a part being learned, and hands back what is Dub's.
 //
 
 import CoreMIDI
 import Foundation
 
 struct MidiRig: Sendable {
-    /// Whole messages of three bytes and how old they are in nanoseconds;
-    /// gives back the ones that are not the engine's.
-    let hear: @Sendable ([UInt8], UInt64) -> [UInt8]
+    /// Which controller, whole messages of three bytes and how old they are in
+    /// nanoseconds; gives back the ones that are not the engine's.
+    let hear: @Sendable (String, [UInt8], UInt64) -> [UInt8]
 
     /// One packet's words, said at `stamp` (in the host's ticks, 0 for now).
-    func pass(_ words: [UInt32], stamp: MIDITimeStamp) -> [UInt32] {
-        let bytes = words.filter { $0 >> 28 == 2 }.flatMap { word in
-            [UInt8(word >> 16 & 0xFF), UInt8(word >> 8 & 0x7F), UInt8(word & 0x7F)]
+    func pass(_ words: [UInt32], from device: String, stamp: MIDITimeStamp) -> [UInt32] {
+        var bytes: [UInt8] = [], i = 0
+        while i < words.count {
+            let word = words[i], type = Int(word >> 28)
+            if type == 2 { bytes += [UInt8(word >> 16 & 0xFF), UInt8(word >> 8 & 0x7F), UInt8(word & 0x7F)] }
+            // A long message's second word may look like one of these.
+            i += MidiEvent.wordsPerMessage[type]
         }
         guard !bytes.isEmpty else { return [] }
-        let rest = hear(bytes, Self.age(of: stamp))
+        let rest = hear(device, bytes, Self.age(of: stamp))
         return stride(from: 0, to: rest.count - rest.count % 3, by: 3).map { i in
             0x2000_0000 | UInt32(rest[i]) << 16 | UInt32(rest[i + 1]) << 8 | UInt32(rest[i + 2])
         }
@@ -40,12 +44,15 @@ struct MidiRig: Sendable {
     }
 }
 
-/// The lights of the buttons the engine has. It says what they show; only
-/// what changed goes out, and all of it once a second, because a button may
-/// put out its own light.
+/// The lights of the buttons the engine has on one controller. It says what
+/// they show; only what changed goes out, and all of it once a second, because
+/// a button may put out its own light.
 struct MidiRigLights {
+    let device: String
     private var shown: [UInt8] = []
     private var saidAt: TimeInterval = 0
+
+    init(device: String) { self.device = device }
 
     /// `now` is every light as three bytes, or nothing when no session has
     /// the controller.
@@ -61,15 +68,10 @@ struct MidiRigLights {
         }
         shown = now
         return messages.map { m in
-            MidiEvent(
-                MidiControl(device: Flx2.device, kind: .note, channel: m[0] & 0x0F, number: m[1]), value: m[2])
+            let kind: MidiControl.Kind = m[0] >> 4 == 0xB ? .change : .note
+            return MidiEvent(
+                MidiControl(device: device, kind: kind, channel: m[0] & 0x0F, number: m[1]), value: m[2])
         }
-    }
-
-    /// It was plugged in, and shows nothing yet.
-    mutating func forget() {
-        shown = []
-        saidAt = 0
     }
 
     private static func messages(_ bytes: [UInt8]) -> [[UInt8]] {

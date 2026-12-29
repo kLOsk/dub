@@ -36,6 +36,9 @@ protocol MidiHands: AnyObject {
 final class MidiDesk: ObservableObject {
     /// The controllers plugged in, by name.
     @Published private(set) var devices: [String] = []
+    /// Those of them that are a thing on the table and speak MIDI: what may
+    /// stand in for turntables and mixer.
+    @Published private(set) var boxes: [String] = []
     /// The control mapped last, whose cap says what Dub took it for.
     @Published private(set) var learned: DubAction?
 
@@ -51,7 +54,7 @@ final class MidiDesk: ObservableObject {
     private var player = MidiPlayer()
     private var turned: [RigKnob: MidiSteps] = [:]
     private var lights = MidiLights()
-    private var rigLights = MidiRigLights()
+    private var rigLights: [String: MidiRigLights] = [:]
     /// The map before the last lesson, in case it was a mistake.
     private var before: DubKeymapStore.MidiMap?
     /// Each SHIFT that is held.
@@ -84,7 +87,11 @@ final class MidiDesk: ObservableObject {
             let port = MidiPort(
                 rig: rig,
                 heard: { [weak self] events, now in self?.hear(events, at: now) },
-                changed: { [weak self] in self?.overMidi = $0; self?.look() })
+                changed: { [weak self] in
+                    self?.overMidi = $0.names
+                    self?.look()
+                    self?.boxesChanged($0.boxes)
+                })
             let kontrols = KontrolPort(
                 heard: { [weak self] events, now in self?.hear(events, at: now) },
                 changed: { [weak self] in self?.overUsb = $0; self?.look() })
@@ -108,13 +115,19 @@ final class MidiDesk: ObservableObject {
 
     /// Dub is quitting: leave no light on.
     private func goDark() {
-        port?.sendNow(lights.show([:]) + rigLights.show([], at: 0))
+        port?.sendNow(lights.show([:]) + rigLights.keys.flatMap { rigLights[$0]?.show([], at: 0) ?? [] })
         kontrols?.goDark()
     }
 
     // MARK: Coming in
 
     private func look() { plugged((overMidi + overUsb).sorted()) }
+
+    /// An X1 and an F1 are read over USB, and have no wheels.
+    func boxesChanged(_ now: [String]) {
+        let now = now.filter { name in ![KontrolLayout.x1, .f1].contains { StandIns.isSame($0.device, name) } }
+        if boxes != now { boxes = now }
+    }
 
     func plugged(_ now: [String]) {
         let new = Set(now).subtracting(devices), gone = Set(devices).subtracting(now)
@@ -124,7 +137,7 @@ final class MidiDesk: ObservableObject {
         downWithShift = downWithShift.filter { !gone.contains($0.device) }
         // One that comes back has forgotten them.
         digits = .dark
-        if new.contains(Flx2.device) { rigLights.forget() }
+        for device in new.union(gone) { rigLights[device] = nil }
         carryOut(player.letGo { gone.contains($0.device) })
         lights.forget { new.contains($0.device) || gone.contains($0.device) }
         showLights()
@@ -315,9 +328,13 @@ final class MidiDesk: ObservableObject {
 
     /// PLAY, CUE and the headphone buttons of a controller that stands in
     /// for the rig, as the engine has them; nothing when no session has it.
-    func showRig(_ now: [UInt8], at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        let events = rigLights.show(now, at: time)
-        if !events.isEmpty { send(events) }
+    func showRig(_ now: (_ device: String) -> [UInt8], at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        for device in boxes {
+            var lights = rigLights[device] ?? MidiRigLights(device: device)
+            let events = lights.show(now(device), at: time)
+            rigLights[device] = lights
+            if !events.isEmpty { send(events) }
+        }
     }
 
     private func showDigits(at now: TimeInterval) {

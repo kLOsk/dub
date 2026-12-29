@@ -184,7 +184,18 @@ struct PerformanceView: View {
                     overviewBottoms: placement.overviewBottoms.map { geo[$0].y },
                     raised: libraryRaised && browseActive)
                 ZStack(alignment: .topLeading) {
+                    // Under a controller's picture it stays as it is, for
+                    // when MAP is off again.
+                    if model.pictured != nil {
+                        ControllerMapView(model: model, mapper: model.mapper, session: model.controllerSession)
+                            .frame(width: rect.width, height: rect.height)
+                            .padding(.leading, rect.minX)
+                            .padding(.top, rect.minY)
+                    }
                     LibraryView(model: model, libraryModel: model.libraryModel)
+                        .opacity(model.pictured == nil ? 1 : 0)
+                        .allowsHitTesting(model.pictured == nil)
+                        .accessibilityHidden(model.pictured != nil)
                         .overlay(alignment: .top) {
                             if top < rect.minY {
                                 Rectangle().fill(DubColor.divider).frame(height: 1)
@@ -254,13 +265,14 @@ struct PerformanceView: View {
                 model.selectSurface(surface)
             },
             mapMode: model.mapMode,
-            onToggleMap: { model.mapMode.toggle() },
+            onToggleMap: { model.toggleMap() },
             connecting: model.engineStarts.connecting,
             awaitingMicrophone: model.awaitingInputPermission,
             interfaceLost: model.interfaceLost,
             // Performance only: Prep is prepared with the mouse and has
-            // nothing to map, and recording less so (rig, 2026-09-26).
-            showsMap: model.engineMode == .timecode && model.ripPhase == .none,
+            // nothing to map, and recording less so (rig, 2026-09-26). But
+            // for a controller nobody has mapped yet it is the way in.
+            showsMap: model.ripPhase == .none && (model.engineMode == .timecode || model.boxToMap != nil),
             // Not during the music: a Dub that crashed mid-set is back for
             // the set.
             openCrashReport: model.hasMusic ? nil : openCrashReport,

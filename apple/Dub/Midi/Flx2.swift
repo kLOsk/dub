@@ -4,7 +4,7 @@
 //
 //  A DDJ-FLX2 stands in for two turntables and a mixer (PRD §5.6). Its
 //  wheels, PLAY, CUE, faders and knobs never come here: the engine has them
-//  (`DubEngine.controllerMidi`). This is the rest, which plays Dub like any
+//  (`DubEngine.controllerMidi`), and with them the map for those. This is the rest, which plays Dub like any
 //  controller's buttons, each by the word printed on the unit where it has
 //  one. Read off a real one: docs/investigations/DDJ-FLX2.md.
 //
@@ -105,6 +105,13 @@ enum Flx2 {
     /// Whether it says this only with SHIFT held.
     static func needsShift(_ control: MidiControl) -> Bool { shifted.contains(control) }
     private static let shifted = Set(names.filter { $0.value.whole.contains(" SHIFT ") }.keys)
+
+    /// What is printed beside the controls that stand in for the rig, by what
+    /// they say. For the picture of it in map mode only: they never come here.
+    static let printed = [
+        "CC34": "WHEEL", "CC33": "WHEEL", "CC0": "TEMPO", "CC7": "HIGH", "CC11": "MID", "CC15": "LOW",
+        "CC23": "CFX", "CC24": "CFX", "CC19": "VOL", "CC31": "FADER", "N11": "PLAY", "N12": "CUE", "N84": "PHONES",
+    ]
 
     static func name(of control: MidiControl) -> KontrolLayout.Name? { names[control] }
     private static let names: [MidiControl: KontrolLayout.Name] = {

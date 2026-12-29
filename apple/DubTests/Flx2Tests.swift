@@ -36,6 +36,7 @@ final class Flx2Tests: XCTestCase {
         sent = []
         desk = MidiDesk(hands: table, send: { [unowned self] in self.sent += $0 })
         desk.plugged([Flx2.device])
+        desk.boxesChanged([Flx2.device])
         sent = []
     }
 
@@ -49,8 +50,8 @@ final class Flx2Tests: XCTestCase {
         now += 0.3
         let words = messages.map { 0x2000_0000 | UInt32($0[0]) << 16 | UInt32($0[1]) << 8 | UInt32($0[2]) }
         let engine = DubEngine()
-        let rig = rig ?? MidiRig { Array(engine.controllerMidi(messages: Data($0), ageNs: $1)) }
-        desk.hear(MidiEvent.read(rig.pass(words, stamp: 0), from: Flx2.device), at: now)
+        let rig = rig ?? MidiRig { Array(engine.controllerMidi(device: $0, messages: Data($1), ageNs: $2)) }
+        desk.hear(MidiEvent.read(rig.pass(words, from: Flx2.device, stamp: 0), from: Flx2.device), at: now)
     }
 
     private func tap(_ status: UInt8, _ note: UInt8) {
@@ -132,18 +133,18 @@ final class Flx2Tests: XCTestCase {
         XCTAssertEqual(light(0x97, 0x01), 0)
         // PLAY and CUE are the engine's to say.
         sent = []
-        desk.showRig([0x90, 0x0B, 127, 0x91, 0x0B, 0], at: 1)
+        desk.showRig({ _ in [0x90, 0x0B, 127, 0x91, 0x0B, 0] }, at: 1)
         XCTAssertEqual(light(0x90, 0x0B), 127)
         sent = []
-        desk.showRig([0x90, 0x0B, 127, 0x91, 0x0B, 0], at: 1.5)
+        desk.showRig({ _ in [0x90, 0x0B, 127, 0x91, 0x0B, 0] }, at: 1.5)
         XCTAssertEqual(sent, [], "nothing changed")
-        desk.showRig([0x90, 0x0B, 127, 0x91, 0x0B, 127], at: 1.6)
+        desk.showRig({ _ in [0x90, 0x0B, 127, 0x91, 0x0B, 127] }, at: 1.6)
         XCTAssertEqual(sent.map(\.word), [0x2091_0B7F])
         sent = []
-        desk.showRig([0x90, 0x0B, 127, 0x91, 0x0B, 127], at: 2.7)
+        desk.showRig({ _ in [0x90, 0x0B, 127, 0x91, 0x0B, 127] }, at: 2.7)
         XCTAssertEqual(sent.count, 2, "said again, for a button that put its own light out")
         sent = []
-        desk.showRig([], at: 2.8)
+        desk.showRig({ _ in [] }, at: 2.8)
         XCTAssertEqual(sent.map(\.value), [0, 0], "the session is over")
     }
 
@@ -256,7 +257,7 @@ final class Flx2Tests: XCTestCase {
         XCTAssertTrue(engine.isController(deviceName: Flx2.device))
         XCTAssertFalse(engine.isController(deviceName: "SL 3"))
         XCTAssertEqual(engine.knownInterface(deviceName: Flx2.device)?.verified, true)
-        XCTAssertTrue(engine.controllerLights().isEmpty)
+        XCTAssertTrue(engine.controllerLights(device: Flx2.device).isEmpty)
     }
 
     func testPreferencesSaysWhatItIs() {

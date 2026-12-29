@@ -270,12 +270,14 @@ struct OnboardingSheet: View {
                     OnboardingStatusLine(
                         state: .good,
                         title: "\(model.activeInterface?.name ?? "A DJ interface") connected — Performance",
-                        detail: "Your turntables drive the decks through timecode vinyl; your mixer does the mixing.")
+                        detail: model.isOnController
+                            ? "It takes the place of two turntables and a mixer."
+                            : "Your turntables drive the decks through timecode vinyl; your mixer does the mixing.")
                 } else {
                     OnboardingStatusLine(
                         state: .neutral,
                         title: "No DJ interface — Prep",
-                        detail: "Prepare tracks now through the Mac's own output: grids, cues, loops. Plug in an interface with at least four inputs and four outputs and Dub switches to Performance by itself.")
+                        detail: "Prepare tracks now through the Mac's own output: grids, cues, loops. Plug in an interface with at least four inputs and four outputs and Dub switches to Performance by itself. A DJ controller works too: plug it in, click MAP and show Dub its wheels and faders.")
                 }
             }
             .padding(DubSpacing.md)
@@ -299,7 +301,7 @@ struct OnboardingSheet: View {
             if model.activeInterface.map(model.isController) != true { micLine }
             if let device = model.activeInterface {
                 if model.isController(device) {
-                    ControllerSection(name: device.name)
+                    ControllerSection(name: device.name, sound: model.controllerSound(of: device))
                 } else if model.knownInterface(device) != nil {
                     OnboardingStatusLine(
                         state: .good,

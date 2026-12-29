@@ -708,7 +708,15 @@ pub use rip::{
 ///       [`DubEngine::quick_scratch_print`] and [`DubEngine::sampler_print`]
 ///       hand the picture over whole. And [`DubLibrary::give_tunes`] takes
 ///       the music Dub comes with into the collection.
-pub const FFI_VERSION: u32 = 111;
+///  112. **Any controller in the rig's place.** Which control is which part
+///       is learned a part at a time: [`DubEngine::controller_learn`] asks,
+///       [`DubEngine::controller_lesson`] says how far it is,
+///       [`DubEngine::controller_parts`] what there is and how it stands, and
+///       [`DubEngine::controller_map`] is the whole as text to be kept.
+///       [`DubEngine::controller_midi`] and [`DubEngine::controller_lights`]
+///       take the controller's name, and a session says which outputs the
+///       room and the headphones get ([`ControllerOuts`]).
+pub const FFI_VERSION: u32 = 112;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -861,7 +869,7 @@ pub struct DubEngine {
     /// The way in for a controller that stands in for the rig, while a
     /// session has one. Apart from `state`, so a hand on a wheel never waits
     /// for the screen.
-    controller: Mutex<Option<controller::Link>>,
+    controllers: Mutex<controller::Controllers>,
     /// Per-deck monotonic generation counter for the `PeakSource`
     /// slot. Bumps every time the slot is *assigned* a new source
     /// (Thru session start, `load_track` swap, etc.) **and** every
@@ -1717,7 +1725,7 @@ impl DubEngine {
         Arc::new(Self {
             state: Arc::new(Mutex::new(EngineState::Stopped)),
             start_gate: Mutex::new(()),
-            controller: Mutex::new(None),
+            controllers: Mutex::default(),
             peak_generation_seq: Arc::new([AtomicU64::new(0), AtomicU64::new(0)]),
             beat_grid_generation_seq: Arc::new([AtomicU64::new(0), AtomicU64::new(0)]),
             tempo_range_low_bits: AtomicU64::new(TempoOctave::DEFAULT.low().to_bits()),
@@ -1794,9 +1802,10 @@ impl DubEngine {
     /// from its device-hot-plug listener without ever tripping the
     /// macOS microphone-permission prompt.
     ///
-    /// Returns the built-in output plus every DJ-grade Performance
-    /// interface (so the Prep-mode output picker can offer the SL3's
-    /// headphone-out as well as the laptop speakers). Each entry
+    /// Returns the built-in output, every DJ-grade Performance interface
+    /// (so the Prep-mode output picker can offer the SL3's headphone-out
+    /// as well as the laptop speakers), and since FFI 112 any other output
+    /// with a stereo pair, for a controller's session. Each entry
     /// reports `input_channels = 0` because this path deliberately
     /// never probes input width — Performance-mode input layout comes
     /// from [`Self::performance_routing_for`] instead.
@@ -6528,6 +6537,11 @@ pub enum AudioDeviceCategory {
     /// Built-in speakers / headphone jack. Used by Prep Mode output;
     /// the built-in mic is deliberately excluded.
     BuiltInOutput,
+
+    /// Any other output with a stereo pair, only from
+    /// [`DubEngine::list_output_devices`]: a small controller's own sound
+    /// card, a USB box, Bluetooth. FFI 112.
+    OtherOutput,
 }
 
 impl AudioDeviceCategory {
@@ -6535,6 +6549,7 @@ impl AudioDeviceCategory {
         match c {
             dub_audio::DeviceCategory::PerformanceInterface => Self::PerformanceInterface,
             dub_audio::DeviceCategory::BuiltInOutput => Self::BuiltInOutput,
+            dub_audio::DeviceCategory::OtherOutput => Self::OtherOutput,
         }
     }
 }
@@ -8996,7 +9011,9 @@ mod tests {
         // 109→110: `AudioHeartbeat::lost_secs`, `openings`.
         // 110→111: `sampler_press`, `ScratchRecord`, `quick_scratch_engage`
         // takes `pressed`, `quick_scratch_record`, `peaks_repeat_secs`.
-        assert_eq!(FFI_VERSION, 111);
+        // 111→112: `controller_learn` and the calls around it,
+        // `ControllerOuts`, the device in `controller_midi` / `_lights`.
+        assert_eq!(FFI_VERSION, 112);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {

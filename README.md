@@ -151,6 +151,7 @@ vinyl on each turntable, and a mixer with line inputs.
 | **MWM Phase Essential** | Wireless, through its RCA outputs | Beta, measured on the rig, not yet played in the app |
 | **Traktor Kontrol X1** (first model), **F1** | Buttons, knobs and lights, straight over USB | Tested |
 | **AlphaTheta DDJ-FLX2** | Stands in for turntables and mixer | Tested |
+| **Other DJ controllers** | Stand in for turntables and mixer, once mapped in map mode | Built, not yet tried with a real one |
 | **Other MIDI controllers** | Buttons and knobs, mapped in map mode | Built, not yet tried with a real controller |
 
 Other class-compliant interfaces should work: pick each deck's channels in
@@ -177,7 +178,7 @@ open apple/build/Build/Products/Release/Dub.app
 ## Under the hood
 
 A Rust engine, a SwiftUI and AppKit shell, and Metal waveforms drawn off the main
-thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **111**).
+thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **112**).
 
 - **The audio thread is guarded.** It makes no allocations, locks or system
   calls. [`assert_no_alloc`](https://crates.io/crates/assert_no_alloc) checks
@@ -205,7 +206,7 @@ thread. UniFFI joins them (contract `dub_ffi::FFI_VERSION` **111**).
 | [`dub-library`](crates/dub-library) · [`dub-fingerprint`](crates/dub-fingerprint) | The catalogue, imports and exports · duplicate detection |
 | [`dub-rip`](crates/dub-rip) · [`dub-recognize`](crates/dub-recognize) | Vinyl ripping · looking up what was ripped (the only crate that uses the network) |
 | [`dub-ffi`](crates/dub-ffi) · [`dub-cli`](crates/dub-cli) | Swift bindings · the `dub` command line |
-| [`dub-controller`](crates/dub-controller) | What a DDJ-FLX2 says, as moves of a turntable and a mixer |
+| [`dub-controller`](crates/dub-controller) | What a DJ controller says, as moves of a turntable and a mixer: the DDJ-FLX2 by itself, any other once its parts are learned |
 | [`dub-thru`](crates/dub-thru) | Placeholder for source detection |
 
 The app is in [`apple/`](apple), and the parser fuzzers are in [`fuzz/`](fuzz).

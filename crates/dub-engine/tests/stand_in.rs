@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use assert_no_alloc::{assert_no_alloc, AllocDisabler};
 use dub_engine::realtime::RealtimeContext;
-use dub_engine::stand_in::{DeskClock, DeskEvent, DeskLights, DeskMove, DeskShared, StandIn};
+use dub_engine::stand_in::{
+    DeskClock, DeskEvent, DeskLights, DeskMove, DeskOuts, DeskShared, StandIn,
+};
 use dub_engine::timecode::TimecodeInputConfig;
 use dub_engine::{Engine, EngineHandle};
 use dub_io::Track;
@@ -32,6 +34,8 @@ struct Rig {
     /// The room and the headphones, left side of each.
     room: Vec<f32>,
     phones: Vec<f32>,
+    /// The loudest on each channel since [`Self::peaks_now`] was asked.
+    peaks: [f32; 8],
 }
 
 /// `secs` of a sine, so a level is a level.
@@ -72,7 +76,16 @@ impl Rig {
             card: 4,
             room: Vec::with_capacity(SR as usize * 60),
             phones: Vec::with_capacity(SR as usize * 60),
+            peaks: [0.0; 8],
         }
+    }
+
+    /// How loud each channel of the sound card is.
+    fn peaks_now(&mut self) -> [f32; 8] {
+        self.go(0.1);
+        self.peaks = [0.0; 8];
+        self.go(0.2);
+        self.peaks
     }
 
     fn with(track: &Arc<Track>) -> Self {
@@ -105,7 +118,7 @@ impl Rig {
     }
 
     fn block(&mut self) {
-        let mut out = [0.0_f32; BLOCK * 4];
+        let mut out = [0.0_f32; BLOCK * 8];
         let card = self.card;
         let out = &mut out[..BLOCK * card];
         let routing = [Some(0), Some(if card < 4 { 0 } else { 2 })];
@@ -117,6 +130,10 @@ impl Rig {
             render();
         } else {
             assert_no_alloc(render);
+        }
+        for (n, peak) in self.peaks.iter_mut().enumerate().take(card) {
+            let now = out.iter().skip(n).step_by(card);
+            *peak = now.fold(*peak, |p, s| p.max(s.abs()));
         }
         self.room.extend(out.chunks_exact(card).map(|f| f[0]));
         if card > 2 {
@@ -618,6 +635,69 @@ fn a_sound_card_with_one_pair_gets_the_room() {
     assert!(own.room.iter().any(|x| x.abs() > 0.1));
     assert!(own.phones.iter().any(|x| x.abs() > 0.1));
     assert_eq!(own.room, macs.room);
+}
+
+/// Room and headphones on whichever pairs of a bigger card they are wanted.
+#[test]
+fn the_mixer_goes_to_the_outputs_it_is_given() {
+    let mut rig = Rig::with(&tone(440.0, 20.0, 0.4));
+    rig.card = 6;
+    rig.engine.set_stand_in_outs(DeskOuts {
+        room: 4,
+        phones: Some(0),
+    });
+    rig.does(DeskMove::Play { deck: 0 })
+        .does(DeskMove::Volume { deck: 0, at: 1.0 })
+        .go(1.0);
+    let [phones, _, nothing, _, room, ..] = rig.peaks_now();
+    assert!(phones < 1e-4, "{phones} in the headphones, nothing chosen");
+    assert!(nothing == 0.0, "{nothing} on the pair in between");
+    assert!((room - 0.4).abs() < 0.02, "{room} in the room");
+    rig.does(DeskMove::Phones { deck: 0 }).go(0.5);
+    let phones = rig.peaks_now()[0];
+    assert!((phones - 0.4).abs() < 0.02, "{phones} in the headphones");
+    // A pair the card has not got is no reason to go quiet.
+    rig.engine.set_stand_in_outs(DeskOuts {
+        room: 0,
+        phones: Some(12),
+    });
+    let room = rig.peaks_now()[0];
+    assert!((room - 0.4).abs() < 0.02, "{room} in the room");
+}
+
+/// Another wheel with its own steps: one turn is one turn.
+#[test]
+fn a_wheel_with_other_steps_turns_as_far() {
+    for steps_per_turn in [300_u32, 2_880] {
+        let mut rig = Rig::with(&tone(440.0, 20.0, 0.4));
+        rig.does(DeskMove::Wheel {
+            deck: 0,
+            steps_per_turn,
+        })
+        .does(DeskMove::Touch {
+            deck: 0,
+            down: true,
+        })
+        .go(0.05);
+        let from = rig.place(0);
+        let blocks = 600;
+        let mut said = 0;
+        for block in 1..=blocks {
+            let stands = steps_per_turn * block / blocks;
+            #[allow(clippy::cast_possible_wrap)]
+            let steps = (stands - said) as i32;
+            said = stands;
+            if steps > 0 {
+                rig.does(DeskMove::Top { deck: 0, steps });
+            }
+            rig.block();
+        }
+        let turned = rig.go(0.3).place(0) - from;
+        assert!(
+            (turned - 1.8).abs() < 0.007,
+            "{steps_per_turn} steps are {turned} s"
+        );
+    }
 }
 
 #[test]

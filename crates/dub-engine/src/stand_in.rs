@@ -14,7 +14,8 @@ use ringbuf::traits::{Consumer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 
 use crate::desk::Desk;
-use crate::jog::{self, LOOK_BACK_SECS, STEPS_PER_TURN};
+pub use crate::jog::STEPS_PER_TURN;
+use crate::jog::{self, LOOK_BACK_SECS};
 use crate::platter::{Heard, Platter};
 use crate::{DeckSharedState, OutputRouting, DECK_COUNT};
 
@@ -29,7 +30,34 @@ const CHUNK_FRAMES: usize = 512;
 /// the headphones' coming out.
 pub(crate) const DESK_CHANNELS: usize = 4;
 /// Where the decks are in it.
-pub(crate) const DESK_ROUTING: OutputRouting = [Some(0), Some(2)];
+pub const DESK_ROUTING: OutputRouting = [Some(0), Some(2)];
+
+/// Where the mixer's two pairs go on the sound card, by their first channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeskOuts {
+    /// The room.
+    pub room: usize,
+    /// The headphones, where there are any.
+    pub phones: Option<usize>,
+}
+
+impl DeskOuts {
+    /// The controller's own card: the room on 1+2, the headphones on 3+4.
+    pub const OWN_CARD: Self = Self {
+        room: 0,
+        phones: Some(2),
+    };
+    /// Any other: the room, and no headphones.
+    pub const ROOM_ONLY: Self = Self {
+        room: 0,
+        phones: None,
+    };
+
+    /// The mixer's four channels are the card's first four, as they are.
+    pub(crate) fn are_the_desks(self, channels: usize) -> bool {
+        self == Self::OWN_CARD && channels >= DESK_CHANNELS
+    }
+}
 
 /// How long a deck is held on its cue point: the decoder still hears the
 /// record for a few milliseconds after it has stopped.
@@ -78,6 +106,12 @@ pub enum DeskMove {
     Top {
         deck: usize,
         steps: i32,
+    },
+    /// Its wheel has this many steps to a turn, from here on. Without a word
+    /// it is a DDJ-FLX2's, [`STEPS_PER_TURN`].
+    Wheel {
+        deck: usize,
+        steps_per_turn: u32,
     },
     /// The wheel turned by its rim.
     Rim {
@@ -242,8 +276,10 @@ pub struct StandIn {
     back: f64,
     sample_rate: f64,
     chunk: Vec<f32>,
-    /// The mixer's channels, for a sound card that has fewer
-    /// (`Engine::render_the_room`).
+    /// Where the mixer goes on the sound card.
+    pub(crate) outs: DeskOuts,
+    /// The mixer's channels, for a sound card that has others
+    /// (`Engine::render_apart`).
     pub(crate) wide: Vec<f32>,
 }
 
@@ -291,6 +327,7 @@ impl StandIn {
             back: LOOK_BACK_SECS,
             sample_rate: f64::from(sample_rate),
             chunk: vec![0.0; CHUNK_FRAMES * 2],
+            outs: DeskOuts::OWN_CARD,
             wide: vec![0.0; SIGNAL_FRAMES * DESK_CHANNELS],
         };
         let link = StandInLink {
@@ -352,12 +389,16 @@ impl StandIn {
                 DeskMove::Cue { deck, down } if known(deck) => return Some(Ask::Cue(deck, down)),
                 DeskMove::ToStart { deck } if known(deck) => return Some(Ask::ToStart(deck)),
                 DeskMove::Search { deck, steps } if known(deck) => {
-                    self.search[deck] += f64::from(steps) / STEPS_PER_TURN * SEARCH_SECS_PER_TURN;
+                    self.search[deck] += self.platters[deck].turns(steps) * SEARCH_SECS_PER_TURN;
                 }
                 DeskMove::Touch { deck, down } if known(deck) => self.platters[deck].touch(down),
                 DeskMove::Top { deck, steps } if known(deck) => {
                     self.platters[deck].turn_top(at, steps);
                 }
+                DeskMove::Wheel {
+                    deck,
+                    steps_per_turn,
+                } if known(deck) => self.platters[deck].set_steps_per_turn(steps_per_turn),
                 DeskMove::Rim { deck, steps } if known(deck) => {
                     self.platters[deck].turn_rim(at, steps);
                 }
@@ -554,7 +595,8 @@ impl StandIn {
         #[allow(clippy::cast_precision_loss)]
         let secs = frames as f64 / self.sample_rate;
         // Little by little: a hand may be on the wheel.
-        let more = jog::look_back(secs) - self.back;
+        let late = self.platters[0].late().max(self.platters[1].late());
+        let more = jog::look_back(secs) + late - self.back;
         self.back += more.clamp(0.0, secs * BACK_GROWS);
         let heard = Heard {
             until: self.now,

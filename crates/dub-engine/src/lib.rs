@@ -1188,6 +1188,15 @@ impl Engine {
         self.stand_in.as_deref()
     }
 
+    /// Where the mixer of a controller's session goes on its sound card, the
+    /// first two pairs until this is called. Nothing in any other session.
+    /// Not while the engine renders.
+    pub fn set_stand_in_outs(&mut self, outs: stand_in::DeskOuts) {
+        if let Some(stand_in) = self.stand_in.as_mut() {
+            stand_in.outs = outs;
+        }
+    }
+
     /// What was done on the controller since the last block, and both
     /// platters on by this one. RT-safe.
     fn turn_stand_in(&mut self, frames: usize) {
@@ -1456,7 +1465,6 @@ impl Engine {
     /// (`+=`); master gain applies once across the whole multi-channel
     /// buffer at the end (so unrouted channels stay zero, and routed
     /// channels are scaled identically to the M4 stereo path).
-    #[allow(clippy::too_many_lines)] // One block, in the order it has to happen.
     pub fn render_routed(
         &mut self,
         rt: &mut RealtimeContext<'_>,
@@ -1473,10 +1481,24 @@ impl Engine {
             0,
             "output buffer length must be a multiple of num_channels"
         );
-        if num_channels < stand_in::DESK_CHANNELS && self.stand_in.is_some() {
-            self.render_the_room(rt, out, num_channels);
-            return;
+        if let Some(outs) = self.stand_in.as_ref().map(|s| s.outs) {
+            if !outs.are_the_desks(num_channels) {
+                self.render_apart(rt, out, num_channels, outs);
+                return;
+            }
         }
+        self.render_block(rt, out, num_channels, routing);
+    }
+
+    /// One block, with the channels as they are.
+    #[allow(clippy::too_many_lines)] // One block, in the order it has to happen.
+    fn render_block(
+        &mut self,
+        rt: &mut RealtimeContext<'_>,
+        out: &mut [f32],
+        num_channels: usize,
+        routing: &OutputRouting,
+    ) {
         rt.tick();
 
         // Drain the command queue first so the upcoming block reflects
@@ -1651,14 +1673,15 @@ impl Engine {
         }
     }
 
-    /// A controller's session on a sound card with fewer channels than its
-    /// mixer: that one mixes in a buffer of its own, and the room's pair is
-    /// what goes out. RT-safe: the buffer is lent, never dropped.
-    fn render_the_room(
+    /// A controller's session on a sound card whose channels are not its
+    /// mixer's: that one mixes in a buffer of its own, and its pairs go out
+    /// where `outs` has them. RT-safe: the buffer is lent, never dropped.
+    fn render_apart(
         &mut self,
         rt: &mut RealtimeContext<'_>,
         out: &mut [f32],
         num_channels: usize,
+        outs: stand_in::DeskOuts,
     ) {
         use stand_in::{DESK_CHANNELS, DESK_ROUTING};
         let Some(mut wide) = self.stand_in.as_mut().map(|s| std::mem::take(&mut s.wide)) else {
@@ -1671,12 +1694,18 @@ impl Engine {
             let Some(mixed) = wide.get_mut(..frames * DESK_CHANNELS) else {
                 break;
             };
-            self.render_routed(rt, mixed, DESK_CHANNELS, &DESK_ROUTING);
+            self.render_block(rt, mixed, DESK_CHANNELS, &DESK_ROUTING);
             for (to, from) in part
                 .chunks_exact_mut(num_channels)
                 .zip(mixed.chunks_exact(DESK_CHANNELS))
             {
-                to[..2].copy_from_slice(&from[..2]);
+                // A pair the card has not got is not heard, and no reason to stop.
+                if let Some(phones) = outs.phones.and_then(|at| to.get_mut(at..at + 2)) {
+                    phones.copy_from_slice(&from[2..4]);
+                }
+                if let Some(room) = to.get_mut(outs.room..outs.room + 2) {
+                    room.copy_from_slice(&from[..2]);
+                }
             }
         }
         if let Some(stand_in) = self.stand_in.as_mut() {

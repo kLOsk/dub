@@ -10,3 +10,8 @@ description = "What a DJ controller says, as the moves of a rig: the DDJ-FLX2 in
 
 [dependencies]
 dub-engine = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
