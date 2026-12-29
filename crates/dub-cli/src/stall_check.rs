@@ -16,15 +16,21 @@ use anyhow::{anyhow, bail, Context, Result};
 use dub_audio::{AudioInput, AudioOutput, InputOptions, OutputOptions};
 
 const USAGE: &str = "usage: dub stall-check [--device NAME] [--rate HZ] [--stall-ms N] \
-     [--stalls N] [--reopen N] [--closed-ms N] [--with-input] [--tone]";
+     [--stalls N] [--reopen N] [--closed-ms N] [--with-input] [--tone] \
+     [--ladder]";
 
 /// The stalls of 2026-12-27 came one round of the SL 3's buffer apart.
 const BETWEEN_STALLS: Duration = Duration::from_millis(340);
 const TONE_HZ: f32 = 440.0;
 const TONE_LEVEL: f32 = 0.1;
+/// How many stalls of how long, one step after the other: under Dub's 50 ms,
+/// over it, well over it, and what broke the SL 3.
+const LADDER: [(u32, u32); 4] = [(1, 40), (1, 70), (1, 150), (4, 70)];
+/// Long enough for a voice to have named the step.
+const STEP_NAMED: Duration = Duration::from_millis(2_500);
 
 #[derive(Debug, Clone, PartialEq)]
-struct Args {
+pub(crate) struct Args {
     device: Option<String>,
     rate: f32,
     stall_ms: u32,
@@ -33,9 +39,11 @@ struct Args {
     closed_ms: u64,
     with_input: bool,
     tone: bool,
+    /// All of [`LADDER`], reopened once each, in place of one length.
+    ladder: bool,
 }
 
-fn parse(args: &[String]) -> Result<Args> {
+pub(crate) fn parse(args: &[String]) -> Result<Args> {
     let mut parsed = Args {
         device: None,
         rate: 48_000.0,
@@ -45,6 +53,7 @@ fn parse(args: &[String]) -> Result<Args> {
         closed_ms: 1_000,
         with_input: false,
         tone: false,
+        ladder: false,
     };
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
@@ -58,6 +67,7 @@ fn parse(args: &[String]) -> Result<Args> {
             "--closed-ms" => parsed.closed_ms = value()?.parse().context("--closed-ms")?,
             "--with-input" => parsed.with_input = true,
             "--tone" => parsed.tone = true,
+            "--ladder" => parsed.ladder = true,
             other => bail!("unknown argument {other}\n{USAGE}"),
         }
     }
@@ -136,7 +146,27 @@ fn open(args: &Args) -> Result<Open> {
 
 pub fn run(args: &[String]) -> Result<()> {
     let args = parse(args)?;
-    let mut now_open = open(&args)?;
+    if !args.ladder {
+        return once(&args);
+    }
+    for (stalls, stall_ms) in LADDER {
+        match stalls {
+            1 => println!("Now {stall_ms} milliseconds."),
+            _ => println!("Now {stalls} times {stall_ms} milliseconds."),
+        }
+        std::thread::sleep(STEP_NAMED);
+        once(&Args {
+            stalls,
+            stall_ms,
+            reopen: 1,
+            ..args.clone()
+        })?;
+    }
+    Ok(())
+}
+
+fn once(args: &Args) -> Result<()> {
+    let mut now_open = open(args)?;
     println!(
         "{} at {} Hz, {} frames a buffer",
         now_open.output.device_name(),
@@ -173,7 +203,7 @@ pub fn run(args: &[String]) -> Result<()> {
         drop(now_open);
         std::thread::sleep(Duration::from_millis(args.closed_ms));
         let opening = Instant::now();
-        now_open = open(&args)?;
+        now_open = open(args)?;
         while now_open.output.callback_count() == 0 && opening.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -199,6 +229,8 @@ mod tests {
         let args = parse(&[]).unwrap();
         assert_eq!((args.stalls, args.stall_ms), (4, 70));
         assert!(!args.tone, "a check that nobody asked to hear");
+        assert!(!args.ladder);
+        assert_eq!(LADDER[3], (args.stalls, args.stall_ms));
     }
 
     #[test]

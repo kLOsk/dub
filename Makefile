@@ -28,7 +28,7 @@ APP_SIGNING      =
 APP_SIGNING_NOTE = Signed ad hoc: no $(DEV_IDENTITY) certificate in the keychain, so macOS asks for the microphone again after every rebuild.
 endif
 
-.PHONY: help fmt fmt-check clippy test smoke rig rig-walk rig-drive rt-audit cov fuzz-quick soak clean ci hooks docs-check deny audit attribution app app-release dist run-app open-app xcframework snapshot sweep check-stale
+.PHONY: help fmt fmt-check clippy test smoke rig rig-short rig-walk rig-drive rt-audit cov fuzz-quick soak clean ci hooks docs-check deny audit attribution app app-release dist run-app open-app xcframework snapshot sweep check-stale
 
 # --- Build-artifact hygiene -------------------------------------------
 #
@@ -54,6 +54,8 @@ help:
 	@echo "  make smoke         run the dub-cli smoke binary"
 	@echo "  make rt-audit      run the RT-safety harness"
 	@echo "  make rig           the rig checklist read aloud, one item at a time (RIG='--section 2')"
+	@echo "  make rig-short     only what 1.0 still waits for, in the order of an evening"
+	@echo "  make rig-walk      the timecode items with no key to press"
 	@echo "  make rig-drive     the click / drag / window helpers the agent's rig runs use"
 	@echo "  make fmt           cargo fmt"
 	@echo "  make fmt-check     cargo fmt --check"
@@ -103,6 +105,10 @@ smoke:
 # make rig RIG='--section 2', RIG=--list, RIG=--mute.
 rig:
 	cargo run -q -p dub-cli -- rig-coach --record $(RIG)
+
+# The numbered items of it only, by their numbers.
+rig-short:
+	cargo run -q -p dub-cli -- rig-coach --record --short $(RIG)
 
 # The timecode items of that list with no key to press: a voice says what to
 # do, the records say when it is done, and hold / pull back answers yes / no.

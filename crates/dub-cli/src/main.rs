@@ -190,13 +190,15 @@ fn print_help() {
     eprintln!("                    what the waveform strips drew, from a Debug Dub started with");
     eprintln!("                    DUB_DRAW_LOG=<file>: playhead jumps, zoom changes, beat lines.");
     eprintln!(
-        "  rig-coach         [--tag hands|robot|loop|suite] [--section N] [--checklist PATH]"
+        "  rig-coach         [--tag hands|robot|loop|suite] [--section N] [--short] [--all] [--checklist PATH]"
     );
     eprintln!("                    [--out DIR] [--fresh] [--mute] [--list]");
     eprintln!("                    reads docs/RIG-CHECKLIST.md aloud one item at a time;");
     eprintln!("                    answer p / f / s at the decks. Writes the run to");
     eprintln!("                    docs/rig-runs/ as it goes, names any stall dump that");
     eprintln!("                    lands during an item, and picks an unfinished run up.");
+    eprintln!("                    Ticked items are left out (--all reads them too);");
+    eprintln!("                    --short reads the numbered ones, by their numbers.");
     eprintln!("  rig-walk          [--device NAME] [--from STEP] [--list] [--mute] [--take FILE]");
     eprintln!("                    the checklist's timecode items with no key: it listens to");
     eprintln!("                    both records beside Dub, moves on once a step is heard,");

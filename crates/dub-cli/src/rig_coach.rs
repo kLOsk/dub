@@ -14,10 +14,13 @@
 //! item comes up to its answer, named in the run file beside the verdict.
 //! A gesture done once at the decks — a lift, a stop, a scratch — can then
 //! be played back through the loop cable as often as a check needs it.
+//!
+//! A ticked item is left out, and `--short` (`make rig-short`) reads only
+//! the items with a number behind their tag, in the order of the numbers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -27,7 +30,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 
 const USAGE: &str = "usage: dub rig-coach [--tag hands|robot|loop|suite] [--section N] \
-     [--checklist PATH] [--out DIR] [--fresh] [--mute] [--list] \
+     [--short] [--all] [--checklist PATH] [--out DIR] [--fresh] [--mute] [--list] \
      [--record [--device NAME] [--takes DIR]]";
 
 const DEFAULT_CHECKLIST: &str = "docs/RIG-CHECKLIST.md";
@@ -54,9 +57,33 @@ pub(crate) struct Item {
     section_title: String,
     /// `hands`, `robot`, `loop` or `suite`; empty when the item carries none.
     pub(crate) tag: String,
+    /// Its place in the short run: the number behind the tag.
+    short: Option<u32>,
+    /// Ticked: passed, and nothing has touched it since.
+    done: bool,
     /// The item's text with its markdown, joined onto one line.
     pub(crate) text: String,
 }
+
+impl Item {
+    /// Whether the interface is recorded while the item is up. A second
+    /// program on it keeps the driver running, which would decide how it
+    /// comes back from a pulled cable or a sleep (9), and "nothing else
+    /// running" is the point of a rip (7).
+    fn is_recorded(&self) -> bool {
+        !matches!(self.section, 7 | 9)
+    }
+
+    /// The arguments of the `dub` command the item names, which the coach
+    /// runs so that nobody types at the turntables.
+    fn command(&self) -> Option<Vec<String>> {
+        let (_, rest) = self.text.split_once(COMMAND_OPEN)?;
+        let (span, _) = rest.split_once('`')?;
+        Some(span.split_whitespace().map(str::to_string).collect())
+    }
+}
+
+const COMMAND_OPEN: &str = "(`dub ";
 
 fn section_heading(line: &str) -> Option<(u32, String)> {
     let rest = line.strip_prefix("## ")?;
@@ -64,16 +91,19 @@ fn section_heading(line: &str) -> Option<(u32, String)> {
     Some((number.parse().ok()?, title.trim().to_string()))
 }
 
-/// Split `` `tag …` rest `` into the tag's first word and the rest.
-fn split_tag(text: &str) -> (String, &str) {
+/// Split `` `tag 4` rest `` into the tag, its place in the short run and
+/// the rest.
+fn split_tag(text: &str) -> (String, Option<u32>, &str) {
     let Some(inner) = text.strip_prefix('`') else {
-        return (String::new(), text);
+        return (String::new(), None, text);
     };
     let Some((span, rest)) = inner.split_once('`') else {
-        return (String::new(), text);
+        return (String::new(), None, text);
     };
-    let tag = span.split_whitespace().next().unwrap_or_default();
-    (tag.to_string(), rest.trim_start())
+    let mut words = span.split_whitespace();
+    let tag = words.next().unwrap_or_default();
+    let short = words.next().and_then(|word| word.parse().ok());
+    (tag.to_string(), short, rest.trim_start())
 }
 
 pub(crate) fn parse_checklist(markdown: &str) -> Vec<Item> {
@@ -94,15 +124,18 @@ pub(crate) fn parse_checklist(markdown: &str) -> Vec<Item> {
         };
         let checkbox = line
             .strip_prefix("- [ ] ")
-            .or_else(|| line.strip_prefix("- [x] "));
-        if let Some(body) = checkbox {
+            .map(|body| (body, false))
+            .or_else(|| line.strip_prefix("- [x] ").map(|body| (body, true)));
+        if let Some((body, done)) = checkbox {
             in_section += 1;
-            let (tag, text) = split_tag(body.trim());
+            let (tag, short, text) = split_tag(body.trim());
             items.push(Item {
                 id: format!("{number}.{in_section}"),
                 section: *number,
                 section_title: title.clone(),
                 tag,
+                short,
+                done,
                 text: text.to_string(),
             });
             open = true;
@@ -128,7 +161,14 @@ fn plain(text: &str) -> String {
 /// minus that is not a hyphen.
 fn spoken(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 32);
-    for c in plain(text).chars() {
+    let text = match text.split_once(COMMAND_OPEN) {
+        Some((before, rest)) => {
+            let after = rest.split_once("`)").map_or("", |(_, after)| after);
+            format!("{}{after}", before.trim_end())
+        }
+        None => text.to_string(),
+    };
+    for c in plain(&text).chars() {
         match c {
             '→' => out.push_str(". Expect: "),
             '▸' | '·' => out.push_str(", "),
@@ -354,6 +394,10 @@ fn commit_hash(commit: &str) -> &str {
 struct Args {
     tag: String,
     section: Option<u32>,
+    /// Only the numbered items, by their numbers.
+    short: bool,
+    /// The ticked items too.
+    all: bool,
     checklist: PathBuf,
     out_dir: PathBuf,
     fresh: bool,
@@ -371,6 +415,8 @@ fn parse_args(args: &[String]) -> Result<Args> {
     let mut out = Args {
         tag: "hands".to_string(),
         section: None,
+        short: false,
+        all: false,
         checklist: PathBuf::from(DEFAULT_CHECKLIST),
         out_dir: PathBuf::from(DEFAULT_OUT_DIR),
         fresh: false,
@@ -391,6 +437,16 @@ fn parse_args(args: &[String]) -> Result<Args> {
         match flag {
             "--fresh" => {
                 out.fresh = true;
+                i += 1;
+                continue;
+            }
+            "--short" => {
+                out.short = true;
+                i += 1;
+                continue;
+            }
+            "--all" => {
+                out.all = true;
                 i += 1;
                 continue;
             }
@@ -420,6 +476,22 @@ fn parse_args(args: &[String]) -> Result<Args> {
         i += 2;
     }
     Ok(out)
+}
+
+/// The items a run reads, in the order it reads them.
+fn chosen(items: &[Item], args: &Args) -> Vec<Item> {
+    let mut chosen: Vec<Item> = items
+        .iter()
+        .filter(|i| i.tag == args.tag)
+        .filter(|i| args.section.is_none_or(|s| i.section == s))
+        .filter(|i| args.all || !i.done)
+        .filter(|i| !args.short || i.short.is_some())
+        .cloned()
+        .collect();
+    if args.short {
+        chosen.sort_by_key(|i| i.short);
+    }
+    chosen
 }
 
 pub(crate) fn command_line(program: &str, args: &[&str]) -> Option<String> {
@@ -485,7 +557,8 @@ pub(crate) fn run_file_name(header: &RunHeader) -> String {
         .map(|c| if c == ' ' { '-' } else { c })
         .filter(|c| *c != ':')
         .collect();
-    format!("{stamp}-{}-{}.md", commit_hash(&header.commit), header.tag)
+    let tag = header.tag.replace(' ', "-");
+    format!("{stamp}-{}-{tag}.md", commit_hash(&header.commit))
 }
 
 /// The newest run in `dir` for this commit and tag that still has
@@ -672,6 +745,10 @@ impl Drop for Voice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Key {
     Verdict(Verdict),
+    /// A pass with a line written to it: how long it took, from where on.
+    PassWithNote,
+    /// Run the item's command.
+    Go,
     Again,
     Back,
     Quit,
@@ -684,6 +761,8 @@ fn key_for(code: KeyCode, modifiers: KeyModifiers) -> Option<Key> {
             'p' => Some(Key::Verdict(Verdict::Pass)),
             'f' => Some(Key::Verdict(Verdict::Fail)),
             's' => Some(Key::Verdict(Verdict::Skip)),
+            'n' => Some(Key::PassWithNote),
+            'g' => Some(Key::Go),
             'r' => Some(Key::Again),
             'b' => Some(Key::Back),
             'q' => Some(Key::Quit),
@@ -725,7 +804,7 @@ fn read_key() -> Result<Key> {
 }
 
 fn read_note() -> Result<String> {
-    print!("  What happened? (one line, Enter) ");
+    print!("  In one line, then Enter: ");
     std::io::stdout().flush().ok();
     let mut line = String::new();
     std::io::stdin()
@@ -772,8 +851,69 @@ fn show(
         println!("  ● recording {}", take.display());
         println!();
     }
-    println!("  [p] pass   [f] fail   [s] skip   [r] say again   [b] back   [q] quit");
+    if item.command().is_some() {
+        println!("  [g] go");
+    }
+    println!("  [p] pass   [n] pass, with a note   [f] fail   [s] skip");
+    println!("  [r] say again   [b] back   [q] quit");
     std::io::stdout().flush().ok();
+}
+
+/// Runs `command` to its end, on the screen and into `to`, and gives `say`
+/// the lines that begin with "Now".
+fn read_out(mut command: Command, to: &Path, mut say: impl FnMut(&str)) -> Result<()> {
+    let mut log =
+        std::fs::File::create(to).with_context(|| format!("creating {}", to.display()))?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(log.try_clone()?)
+        .spawn()
+        .context("starting it")?;
+    if let Some(out) = child.stdout.take() {
+        for line in std::io::BufReader::new(out).lines() {
+            let line = line.context("reading what it says")?;
+            println!("  {line}");
+            writeln!(log, "{line}")?;
+            if line.starts_with("Now ") {
+                say(&line);
+            }
+        }
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        bail!("it ended with an error, see {}", to.display());
+    }
+    Ok(())
+}
+
+/// Runs the item's command on the interface that is plugged in, reads its
+/// lines out where they begin with "Now", and keeps them all in `to`.
+/// False when there was nothing to run it on.
+fn go(item: &Item, device: Option<&str>, to: &Path, voice: &mut Voice) -> Result<bool> {
+    let Some(mut args) = item.command() else {
+        return Ok(false);
+    };
+    voice.hush();
+    if command_line("pgrep", &["-x", "Dub"]).is_some() {
+        println!("  Dub is still open.");
+        voice.say("Close Dub first, then press G again.");
+        return Ok(false);
+    }
+    let Some((name, _)) = recording_device(device) else {
+        println!("  No interface is plugged in.");
+        voice.say("No interface is plugged in.");
+        return Ok(false);
+    };
+    args.extend(["--device".to_string(), name]);
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut command = Command::new(std::env::current_exe().context("finding dub")?);
+    command.args(&args);
+    read_out(command, to, |line| voice.say(line))?;
+    voice.say("That was all of it. Your answer?");
+    Ok(true)
 }
 
 /// `dub rig-coach` — see the module docs.
@@ -789,14 +929,11 @@ pub fn run(args: &[String]) -> Result<()> {
             args.checklist.display()
         )
     })?;
-    let items: Vec<Item> = parse_checklist(&markdown)
-        .into_iter()
-        .filter(|i| i.tag == args.tag)
-        .filter(|i| args.section.is_none_or(|s| i.section == s))
-        .collect();
+    let listed = parse_checklist(&markdown);
+    let items = chosen(&listed, &args);
     if items.is_empty() {
         bail!(
-            "no `{}` items{} in {}",
+            "no open `{}` items{} in {}",
             args.tag,
             args.section
                 .map(|s| format!(" in section {s}"))
@@ -813,12 +950,18 @@ pub fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
 
-    let mut header = new_header(&args.tag);
+    // A run of its own, so that quitting one never picks up the other.
+    let run_tag = if args.short {
+        format!("{} short", args.tag)
+    } else {
+        args.tag.clone()
+    };
+    let mut header = new_header(&run_tag);
     let ids: BTreeSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
     let resumed = if args.fresh {
         None
     } else {
-        unfinished_run(&args.out_dir, &header.commit, &args.tag, &ids)
+        unfinished_run(&args.out_dir, &header.commit, &run_tag, &ids)
     };
     let (path, mut answers) = match resumed {
         Some((path, old_header, answers)) => {
@@ -832,9 +975,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let save = |answers: &BTreeMap<String, Answer>| -> Result<()> {
         // Every item of the checklist's order, not only this run's
         // filter, so a --section rerun keeps the other sections' answers.
-        let all: Vec<Item> = parse_checklist(&markdown)
-            .into_iter()
-            .filter(|i| i.tag == args.tag)
+        let all: Vec<Item> = listed
+            .iter()
+            .filter(|i| i.tag == args.tag && (!args.short || i.short.is_some()))
+            .filter(|i| args.all || !i.done || answers.contains_key(&i.id))
+            .cloned()
             .collect();
         std::fs::write(&path, render_run(&header, &all, answers))
             .with_context(|| format!("writing {}", path.display()))
@@ -873,6 +1018,8 @@ pub fn run(args: &[String]) -> Result<()> {
         if let Some((device, channels)) = &recording_from {
             if take.as_ref().is_none_or(|(id, _)| *id != item.id) {
                 take = None;
+            }
+            if take.is_none() && item.is_recorded() {
                 let to = take_path(&args.takes_dir, &path, &item.id);
                 match Take::capture(device, *channels, &to) {
                     Ok(started) => take = Some((item.id.clone(), started)),
@@ -884,22 +1031,37 @@ pub fn run(args: &[String]) -> Result<()> {
             item,
             at + 1,
             items.len(),
-            &args.tag,
+            &run_tag,
             answers.get(&item.id),
             take.as_ref().map(|(_, t)| t.path.as_path()),
         );
         if let Some(why) = take_failed {
             println!("  not recording this item: {why}");
         }
-        if section_said != Some(item.section) {
+        // The short run goes from section to section and back.
+        if !args.short && section_said != Some(item.section) {
             section_said = Some(item.section);
             let _ = write!(lead, " Section {}: {}.", item.section, item.section_title);
         }
         voice.say(&format!("{lead} {}", spoken(&item.text)));
         lead.clear();
 
-        match read_key()? {
-            Key::Again => {}
+        let mut log = None;
+        let key = loop {
+            match read_key()? {
+                Key::Go => {
+                    let to = take_path(&args.takes_dir, &path, &item.id).with_extension("txt");
+                    match go(item, args.device.as_deref(), &to, &mut voice) {
+                        Ok(true) => log = Some(to),
+                        Ok(false) => {}
+                        Err(e) => println!("  it did not run: {e:#}"),
+                    }
+                }
+                key => break key,
+            }
+        };
+        match key {
+            Key::Again | Key::Go => {}
             Key::Back => {
                 at = at.saturating_sub(1);
                 section_said = None;
@@ -908,8 +1070,12 @@ pub fn run(args: &[String]) -> Result<()> {
                 voice.hush();
                 break;
             }
-            Key::Verdict(verdict) => {
+            Key::Verdict(_) | Key::PassWithNote => {
                 voice.hush();
+                let verdict = match key {
+                    Key::Verdict(verdict) => verdict,
+                    _ => Verdict::Pass,
+                };
                 // Before the note: the take is the gesture, not the typing.
                 let recorded = take.take().and_then(|(_, mut t)| t.stop(TAKE_STOP_WAIT));
                 let now = stall_dumps(stalls_in.as_deref());
@@ -917,6 +1083,9 @@ pub fn run(args: &[String]) -> Result<()> {
                 seen_stalls = now;
                 let note = if verdict == Verdict::Fail {
                     voice.say("Fail. Type what happened.");
+                    println!();
+                    read_note()?
+                } else if key == Key::PassWithNote {
                     println!();
                     read_note()?
                 } else {
@@ -932,7 +1101,7 @@ pub fn run(args: &[String]) -> Result<()> {
                         verdict,
                         note,
                         stalls,
-                        take: recorded.map(|p| p.display().to_string()),
+                        take: recorded.or(log).map(|p| p.display().to_string()),
                     },
                 );
                 save(&answers)?;
@@ -1008,6 +1177,9 @@ mod tests {
 - [ ] `hands` **One-turntable swap.** Play a record in THRU,
       ECHO OUT, **HOLD** → the echo carries the swap.
 - [ ] `loop ②` **A rip end to end** (section 7).
+- [ ] `hands 2` Close Dub, press G (`dub stall-check --tone`) → it is clean.
+- [ ] `hands 1` Pull the cable → the tracks stay.
+- [x] `hands 3` Quit → no crash.
 
 ## 2. Interface and timecode
 
@@ -1039,7 +1211,7 @@ Some prose between the heading and the items.
         let items = parse_checklist(SMALL);
         assert_eq!(
             items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-            ["0.1", "0.2", "2.1", "2.2", "2.3"]
+            ["0.1", "0.2", "0.3", "0.4", "0.5", "2.1", "2.2", "2.3"]
         );
         let swap = item(&items, "0.1");
         assert_eq!(swap.tag, "hands");
@@ -1057,6 +1229,83 @@ Some prose between the heading and the items.
         );
         assert_eq!(item(&items, "2.2").tag, "robot");
         assert_eq!(item(&items, "2.3").tag, "");
+    }
+
+    fn read(args: &[&str]) -> Vec<String> {
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        chosen(&parse_checklist(SMALL), &parse_args(&args).unwrap())
+            .into_iter()
+            .map(|i| i.id)
+            .collect()
+    }
+
+    #[test]
+    fn a_ticked_item_is_not_read_again_unless_asked_for() {
+        assert_eq!(read(&[]), ["0.1", "0.3", "0.4", "2.1"]);
+        assert_eq!(read(&["--all"]), ["0.1", "0.3", "0.4", "0.5", "2.1"]);
+    }
+
+    #[test]
+    fn the_short_run_goes_by_its_numbers() {
+        assert_eq!(read(&["--short"]), ["0.4", "0.3"]);
+        assert_eq!(read(&["--short", "--all"]), ["0.4", "0.3", "0.5"]);
+        assert_eq!(
+            item(&parse_checklist(SMALL), "0.2").short,
+            None,
+            "the ② is not a number"
+        );
+    }
+
+    #[test]
+    fn an_items_command_is_run_and_not_read_out() {
+        let items = parse_checklist(SMALL);
+        let stumble = item(&items, "0.3");
+        assert_eq!(
+            stumble.command(),
+            Some(vec!["stall-check".to_string(), "--tone".to_string()])
+        );
+        assert_eq!(
+            spoken(&stumble.text),
+            "Close Dub, press G. Expect: it is clean."
+        );
+        assert_eq!(item(&items, "0.4").command(), None);
+    }
+
+    #[test]
+    fn a_command_is_read_out_step_by_step_and_kept() {
+        let to = std::env::temp_dir().join(format!("dub-rig-go-{}.txt", std::process::id()));
+        let shell = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            command
+        };
+        let mut said = Vec::new();
+        let steps = shell("echo Now 40; echo 41 ms lost; echo Now 70");
+        read_out(steps, &to, |line| said.push(line.to_string())).unwrap();
+        assert_eq!(said, ["Now 40", "Now 70"]);
+        let kept = std::fs::read_to_string(&to).unwrap();
+        assert_eq!(kept, "Now 40\n41 ms lost\nNow 70\n");
+
+        let broken = read_out(shell("echo no such device >&2; exit 1"), &to, |_| {});
+        assert!(broken.is_err());
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "no such device\n");
+        std::fs::remove_file(&to).unwrap();
+    }
+
+    /// One evening: every number once, none left out, all of them for the
+    /// DJ, and every command one this program has.
+    #[test]
+    fn the_real_short_run_is_in_order() {
+        let items = parse_checklist(CHECKLIST);
+        let mut places: Vec<u32> = items.iter().filter_map(|i| i.short).collect();
+        places.sort_unstable();
+        let expected: Vec<u32> = (1..=u32::try_from(places.len()).unwrap()).collect();
+        assert_eq!(places, expected);
+        assert!(items.iter().all(|i| i.short.is_none() || i.tag == "hands"));
+        for command in items.iter().filter_map(Item::command) {
+            assert_eq!(command[0], "stall-check");
+            crate::stall_check::parse(&command[1..]).unwrap();
+        }
     }
 
     #[test]
@@ -1122,7 +1371,7 @@ Some prose between the heading and the items.
     fn a_run_file_reads_back_as_it_was_written() {
         let items: Vec<Item> = parse_checklist(SMALL)
             .into_iter()
-            .filter(|i| i.tag == "hands")
+            .filter(|i| i.tag == "hands" && i.short.is_none())
             .collect();
         let mut answers = BTreeMap::new();
         answers.insert(
@@ -1157,7 +1406,7 @@ Some prose between the heading and the items.
     fn an_unanswered_item_is_counted_and_left_out() {
         let items: Vec<Item> = parse_checklist(SMALL)
             .into_iter()
-            .filter(|i| i.tag == "hands")
+            .filter(|i| i.tag == "hands" && i.short.is_none())
             .collect();
         let text = render_run(&header(), &items, &BTreeMap::new());
         assert!(text.contains("2 not reached"));
@@ -1176,7 +1425,7 @@ Some prose between the heading and the items.
         std::fs::create_dir_all(&dir).unwrap();
         let items: Vec<Item> = parse_checklist(SMALL)
             .into_iter()
-            .filter(|i| i.tag == "hands")
+            .filter(|i| i.tag == "hands" && i.short.is_none())
             .collect();
         let ids: BTreeSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
         let one = |id: &str| {
@@ -1229,6 +1478,8 @@ Some prose between the heading and the items.
             Some(Key::Verdict(Verdict::Fail))
         );
         assert_eq!(key_for(KeyCode::Char('r'), none), Some(Key::Again));
+        assert_eq!(key_for(KeyCode::Char('g'), none), Some(Key::Go));
+        assert_eq!(key_for(KeyCode::Char('n'), none), Some(Key::PassWithNote));
         assert_eq!(key_for(KeyCode::Char('b'), none), Some(Key::Back));
         assert_eq!(
             key_for(KeyCode::Char('c'), KeyModifiers::CONTROL),

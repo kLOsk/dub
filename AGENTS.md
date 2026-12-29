@@ -106,7 +106,7 @@ crates/
                      stall-check (keep the interface waiting on purpose, then time the reopening) /
                      loopback (a recorded take out of one pair of the interface, another
                      pair recorded: the turntable with no hands) / rig-coach (the rig
-                     checklist read aloud; `make rig`) / rig-walk (its timecode
+                     checklist read aloud; `make rig`, or `make rig-short` for what 1.0 still waits for) / rig-walk (its timecode
                      items with no key: the records say when a step is done; `make rig-walk`) / loop-check / echo-check /
                      thru-check / dropout-check / thru-tempo (what those takes did) /
                      timecode-gen (the rig's needle lift, hand stop, scratch and pitch
