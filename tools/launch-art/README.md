@@ -16,8 +16,8 @@ orange marker, and the TEST PRESSING stamp with the version, which goes with
 ## The app icon
 
 The same sticker, drawn by the same code: `icon.js` prints the label with DUB
-at the bottom and puts the marker and the spindle on it. Four drawings, because
-the small print is a smear at 128 points and the word at 16:
+at the bottom and puts the marker and the spindle on it. The same
+drawing at every size, also where the print is too small to read:
 
 ```bash
 scripts/generate-app-icon.sh   # → AppIcon.appiconset and AppIcon.icns

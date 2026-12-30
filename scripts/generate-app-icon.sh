@@ -6,8 +6,8 @@
 #   apple/Dub/Assets.xcassets/AppIcon.appiconset/*.png
 #   apple/Dub/Resources/AppIcon.icns
 #
-# The drawing is `tools/launch-art/icon.js`: the launch screen's sticker, in
-# four versions, each for the sizes it can be read at. Needs Google Chrome.
+# The drawing is `tools/launch-art/icon.js`: the launch screen's sticker, the
+# same at every size. Needs Google Chrome.
 #
 # actool flattens the asset catalog to opaque pixels (square Dock tile).
 # We also ship a hand-built .icns from the rounded-rect PNGs (alpha preserved)
@@ -39,33 +39,28 @@ require_tool node
 
 mkdir -p "${RESOURCES_DIR}"
 
-DRAWN="$(mktemp -d "${TMPDIR:-/tmp}/dub-appicon-drawn.XXXXXX")"
-trap 'rm -rf "${DRAWN}"' EXIT
-
 echo "==> drawing the icon"
-node "${REPO_ROOT}/tools/launch-art/bake-icon.mjs" "${DRAWN}"
-cp "${DRAWN}/large.png" "${MASTER}"
+node "${REPO_ROOT}/tools/launch-art/bake-icon.mjs" "${MASTER}"
 
 resize() {
     local px="$1"
-    local drawing="$2"
-    local out="$3"
-    sips -z "${px}" "${px}" "${DRAWN}/${drawing}.png" --out "${out}" >/dev/null
+    local out="$2"
+    sips -z "${px}" "${px}" "${MASTER}" --out "${out}" >/dev/null
 }
 
 echo "==> AppIcon PNG ladder -> ${ICONSET_DIR}"
-resize 16  tiny  "${ICONSET_DIR}/icon_16x16.png"
-resize 32  small "${ICONSET_DIR}/icon_16x16@2x.png"
-resize 32  small "${ICONSET_DIR}/icon_32x32.png"
-resize 64  small "${ICONSET_DIR}/icon_32x32@2x.png"
-resize 128 mid   "${ICONSET_DIR}/icon_128x128.png"
-resize 256 mid   "${ICONSET_DIR}/icon_128x128@2x.png"
-resize 256 large "${ICONSET_DIR}/icon_256x256.png"
-resize 512 large "${ICONSET_DIR}/icon_256x256@2x.png"
-resize 512 large "${ICONSET_DIR}/icon_512x512.png"
+resize 16  "${ICONSET_DIR}/icon_16x16.png"
+resize 32  "${ICONSET_DIR}/icon_16x16@2x.png"
+resize 32  "${ICONSET_DIR}/icon_32x32.png"
+resize 64  "${ICONSET_DIR}/icon_32x32@2x.png"
+resize 128 "${ICONSET_DIR}/icon_128x128.png"
+resize 256 "${ICONSET_DIR}/icon_128x128@2x.png"
+resize 256 "${ICONSET_DIR}/icon_256x256.png"
+resize 512 "${ICONSET_DIR}/icon_256x256@2x.png"
+resize 512 "${ICONSET_DIR}/icon_512x512.png"
 
 TMP_ICONSET="$(mktemp -d "${TMPDIR:-/tmp}/dub-appicon.XXXXXX.iconset")"
-trap 'rm -rf "${DRAWN}" "${TMP_ICONSET}"' EXIT
+trap 'rm -rf "${TMP_ICONSET}"' EXIT
 
 cp "${ICONSET_DIR}/icon_16x16.png"       "${TMP_ICONSET}/"
 cp "${ICONSET_DIR}/icon_16x16@2x.png"   "${TMP_ICONSET}/"
