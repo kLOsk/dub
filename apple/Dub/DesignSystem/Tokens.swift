@@ -371,6 +371,11 @@ enum DubFont {
     /// See `numericLargeSize`.
     static let numericInlineSize: CGFloat = 14
 
+    /// The running time of a side being recorded, and the word over it: read
+    /// from the turntable, not from the desk.
+    static let recordClock = Font.system(size: 84, weight: .medium, design: .monospaced)
+    static let recordWord = Font.system(size: 22, weight: .semibold, design: baseFontDesign)
+
     /// Body text — artist, library cells.
     static let body = Font.system(size: 14, weight: .regular, design: baseFontDesign)
 

@@ -14,6 +14,7 @@ final class SettingsInMemory: UserDefaults {
     override func set(_ value: Any?, forKey key: String) { values[key] = value }
     override func set(_ value: Double, forKey key: String) { values[key] = value }
     override func set(_ value: Bool, forKey key: String) { values[key] = value }
+    override func removeObject(forKey key: String) { values[key] = nil }
     override func double(forKey key: String) -> Double { values[key] as? Double ?? 0 }
     override func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
 }

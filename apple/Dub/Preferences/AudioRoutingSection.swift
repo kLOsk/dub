@@ -21,10 +21,11 @@ struct AudioRoutingSection: View {
     let device: AudioDeviceInfo
     @ObservedObject private var deckA: DeckStore
     @ObservedObject private var deckB: DeckStore
+    @ObservedObject private var interfaces: InterfaceDesk
 
     @State private var draft: AudioRouting
     @State private var inputs: UInt32 = 0
-    @State private var copied = false
+    @State private var shown: InterfaceReport?
     private let known: KnownInterfaceInfo?
 
     init(model: WaveformAppModel, device: AudioDeviceInfo) {
@@ -32,6 +33,7 @@ struct AudioRoutingSection: View {
         self.device = device
         self._deckA = ObservedObject(wrappedValue: model.deckStore(.a))
         self._deckB = ObservedObject(wrappedValue: model.deckStore(.b))
+        self._interfaces = ObservedObject(wrappedValue: model.interfaces)
         self.known = model.knownInterface(device)
         self._draft = State(initialValue: AudioRoutingStore.load(device.name) ?? model.currentRouting(device))
     }
@@ -94,6 +96,7 @@ struct AudioRoutingSection: View {
             }
         }
         .onAppear { inputs = model.inputChannelCount(device) }
+        .sheet(item: $shown) { InterfaceReportSheet(desk: interfaces, report: $0) }
         .onChange(of: draft) { next in
             guard editable, inputs > 0, next.problem(inputs: inputs, outputs: outputs) == nil,
                 next != model.currentRouting(device) || !model.hasSavedRouting(device)
@@ -277,29 +280,12 @@ struct AudioRoutingSection: View {
         }
     }
 
-    /// A routing that works is worth more than this rig: copied as an
-    /// entry for the list of interfaces Dub ships a map for, it can be
-    /// sent in, and the next DJ with this box sets nothing up.
+    /// A routing that works is worth more than this rig: sent in, the next
+    /// DJ with this box sets nothing up.
     @ViewBuilder
     private var shareRow: some View {
-        if model.hasSavedRouting(device),
-            let entry = draft.registryEntry(deviceName: device.name, outputChannels: outputs)
-        {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Works on your rig? Copy this interface's map and send it in, and Dub will know the box.")
-                    .font(DubFont.micro)
-                    .foregroundStyle(DubColor.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: DubSpacing.md)
-                Button(copied ? "Copied" : "Copy map") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(entry, forType: .string)
-                    copied = true
-                }
-                .buttonStyle(.plain)
-                .font(DubFont.micro)
-                .foregroundStyle(DubColor.controlAccent)
-            }
+        if let offer = InterfaceOffer.State(interfaces, isTried: known?.verified == true), draft.twoDeck {
+            InterfaceOffer(name: known?.displayName ?? device.name, state: offer) { shown = interfaces.report }
         }
     }
 

@@ -1906,6 +1906,10 @@ pub struct InputOptions {
     /// stereo pair from the first two channels (= the M5.2 / M5.3
     /// behaviour). Constraints: `l != r`, both `< channels`.
     pub output_pairs: Option<Vec<(u32, u32)>>,
+    /// Go on counting in here what never arrived
+    /// ([`AudioInput::lost_frames`]): a recording outlives the interface
+    /// being opened again, and keeps reading the one count.
+    pub lost_frames: Option<Arc<AtomicU64>>,
 }
 
 impl Default for InputOptions {
@@ -1919,6 +1923,7 @@ impl Default for InputOptions {
             ringbuf_frames: 48_000,
             channel_map: None,
             output_pairs: None,
+            lost_frames: None,
         }
     }
 }
@@ -2179,7 +2184,7 @@ impl AudioInput {
         let overflow_count = Arc::new(AtomicU64::new(0));
         let cb_count = callback_count.clone();
         let of_count = overflow_count.clone();
-        let lost_frames = Arc::new(AtomicU64::new(0));
+        let lost_frames = opts.lost_frames.clone().unwrap_or_default();
         let lost = lost_frames.clone();
         let mut clock = StreamClock::default();
         let frames = Arc::new(AtomicU64::new(0));

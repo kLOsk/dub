@@ -80,7 +80,6 @@ struct DeckColumnState: Equatable {
     var loopBeats: Double = 4
     var loopEngaged: Bool = false
     var loopLegends = LoopEngine.Legends()
-    var echoEnabled: Bool = false
     var echoEngaged: Bool = false
     var hasTrack: Bool = false
     /// THRU: a live record with no track loaded. Echo out is the
@@ -810,7 +809,6 @@ struct DeckColumn<Overview: View>: View {
     private var triggerRow: some View {
         GeometryReader { geo in
             let pad = (geo.size.width - DubSpacing.sm * 3) / 4
-            let echo = state.echoEnabled ? pad : 0
             HStack(spacing: DubSpacing.sm) {
                 Group {
                     if let record = state.record {
@@ -824,10 +822,8 @@ struct DeckColumn<Overview: View>: View {
                         loop(compact: geo.size.width < 480)
                     }
                 }
-                .frame(width: geo.size.width - (echo > 0 ? echo + DubSpacing.sm : 0))
-                if state.echoEnabled {
-                    echoButton.frame(width: echo)
-                }
+                .frame(width: geo.size.width - pad - DubSpacing.sm)
+                echoButton.frame(width: pad)
             }
         }
         .frame(height: DubLayout.deckColumnLoopHeight)

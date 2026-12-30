@@ -59,6 +59,8 @@ struct PerformanceView: View {
     let openCrashReport: (() -> Void)?
     /// Set while there is a new version (`UpdateDesk`).
     let openUpdate: (() -> Void)?
+    /// Set while the strip may ask about an interface new to Dub.
+    let interfaceOffer: InterfaceOfferLine?
 
     /// The decks and the sampler, observed by the whole surface; the
     /// library and the root do not, which is what the split
@@ -78,11 +80,12 @@ struct PerformanceView: View {
     init(
         model: WaveformAppModel, openPreferences: @escaping () -> Void,
         openAbout: @escaping () -> Void, openCrashReport: (() -> Void)? = nil,
-        openUpdate: (() -> Void)? = nil
+        openUpdate: (() -> Void)? = nil, interfaceOffer: InterfaceOfferLine? = nil
     ) {
         self.model = model
         self.openCrashReport = openCrashReport
         self.openUpdate = openUpdate
+        self.interfaceOffer = interfaceOffer
         self.openPreferences = openPreferences
         self.openAbout = openAbout
         _deckStoreA = ObservedObject(wrappedValue: model.deckStoreA)
@@ -277,6 +280,7 @@ struct PerformanceView: View {
             // the set.
             openCrashReport: model.hasMusic ? nil : openCrashReport,
             openUpdate: model.hasMusic ? nil : openUpdate,
+            interfaceOffer: model.hasMusic ? nil : interfaceOffer,
             openPreferences: openPreferences,
             openAbout: openAbout)
     }
@@ -400,7 +404,6 @@ struct PerformanceView: View {
                 toggle: DubKeymap.legend(for: .loopToggle(side)),
                 half: DubKeymap.legend(for: .loopScale(side, double: false)),
                 double: DubKeymap.legend(for: .loopScale(side, double: true))),
-            echoEnabled: model.echoOutEnabled,
             echoEngaged: deck.echoDivision != nil,
             hasTrack: deck.hasTrack,
             isThru: deck.isThru,
@@ -418,7 +421,7 @@ struct PerformanceView: View {
                     cover: slot.flatMap { model.scratchCovers[$0] },
                     color: slot.flatMap { model.sampleBank.color($0) })
             },
-            fxAvailable: model.dubFxAvailable && side == WaveformAppModel.dubFxSide,
+            fxAvailable: model.dubFxEnabled && side == WaveformAppModel.dubFxSide,
             controllerPlays: model.isOnController ? deck.controllerPlays : nil,
             echoLegend: DubKeymap.legend(for: .echoOut(side)),
             record: scratchRecordState(deck))
@@ -598,7 +601,6 @@ struct PerformanceView: View {
             isPlaying: deckState.isPlaying,
             loopEngaged: deckState.loopActive,
             loopInArmed: deckState.pendingLoopInSecs != nil,
-            echoEnabled: model.echoOutEnabled,
             echoEngaged: deckState.echoDivision != nil)
     }
 
@@ -623,7 +625,7 @@ struct PerformanceView: View {
 
     // MARK: Browse mode
 
-    /// Preferences ▸ Decks ▸ Browse mode: in Performance, a click in the
+    /// Preferences ▸ Browsing ▸ Browse mode: in Performance, a click in the
     /// library raises it over the deck controls, up to the track
     /// overviews; a load or a click outside it lowers it again.
     @Stored(Self.browseModeKey) private var browseMode = false
@@ -1153,6 +1155,11 @@ struct PerformanceView: View {
                     state: ripReviewPanelState,
                     callbacks: ripReviewPanelCallbacks)
                     .onAppear { model.refreshRipGenres() }
+            } else if model.ripPhase == .capture {
+                // Nobody jumps to a cue or fires a sample while a side is
+                // being recorded; they stand at the turntable and want to
+                // see from there that it runs, and how loud it comes in.
+                RipRecordPane(live: model.ripLive, onStop: { model.stopRip() })
             } else {
                 prepPadRows
             }
@@ -1170,9 +1177,12 @@ struct PerformanceView: View {
     /// the rack off its own surface. Rip is leaving Prep for its own
     /// surface, at which point this goes with it.
     private var prepRipLaneHeight: CGFloat {
+        if model.ripPhase == .capture {
+            return RipRecordPanel.height + 2 * DubSpacing.sm - DubLayout.prepPadBarMinHeight
+        }
         var extra: CGFloat = 0
         if model.ripRecoverable.first != nil { extra += 56 }
-        if ripBarState != nil { extra += 56 }
+        if ripFailure != nil { extra += 56 }
         // The review panel replaces the pad rows and needs ~115 pt more
         // than they do; unasked for, its bottom was drawn under the
         // library (`test_ripReviewPanel_fitsThePrepRegion`).
@@ -1186,12 +1196,8 @@ struct PerformanceView: View {
     @ViewBuilder
     private var prepPadRows: some View {
         VStack(alignment: .leading, spacing: DubSpacing.sm) {
-            // The rip lane spans all three columns and stays *above*
-            // them. During a capture it carries the REC clock, the
-            // level meter and STOP; burying STOP under ~200 pt of pads
-            // inside a scroll view would be a reliability regression,
-            // and `RipRecoveryBanner` is by its own contract offered
-            // back before anything else in the rip surface.
+            // `RipRecoveryBanner` is by its own contract offered back
+            // before anything else in the rip surface.
             if let first = model.ripRecoverable.first {
                 RipRecoveryBanner(
                     state: RipRecoveryBannerState(
@@ -1201,8 +1207,8 @@ struct PerformanceView: View {
                     onReview: { model.resumeRip(first) },
                     onDismiss: { model.dismissRecoverableRips() })
             }
-            if let ripBarState {
-                PrepRipBar(state: ripBarState, callbacks: ripBarCallbacks)
+            if let ripFailure {
+                RipFailedBar(message: ripFailure, onDismiss: { model.dismissRip() })
             }
             // No `ScrollView`. It was the escape hatch for the DS01E
             // Expert panel's ~250 pt of user-triggered content, and the
@@ -1232,40 +1238,11 @@ struct PerformanceView: View {
         }
     }
 
-    /// `nil` hides the rip row entirely (feature off / no interface).
-    private var ripBarState: PrepRipBarState? {
-        switch model.ripPhase {
-        case .none:
-            // REC in the status strip is the way in; the lane's own
-            // RIP VINYL pill would be a second one.
-            return nil
-        case .capture:
-            // Armed vs recording comes straight from the FFI phase:
-            // with auto-start the worker, not the button, decides when
-            // the rip actually begins.
-            return PrepRipBarState(
-                phase: model.ripStatus?.phase == .armed ? .armed : .recording,
-                elapsedSecs: model.ripStatus?.elapsedSecs ?? 0,
-                levelPeak: model.ripStatus?.levelPeak ?? 0,
-                levelRms: model.ripStatus?.levelRms ?? 0,
-                clippedSecsAgo: model.ripStatus?.clippedSecsAgo,
-                dropoutSecs: model.ripStatus?.dropoutSecs ?? [])
-        case .failed:
-            return PrepRipBarState(
-                phase: .failed,
-                errorMessage: model.ripStatus?.error ?? "Recording failed.")
-        case .review, .encoding, .done:
-            // The review panel owns these phases.
-            return nil
-        }
-    }
-
-    private var ripBarCallbacks: PrepRipBarCallbacks {
-        PrepRipBarCallbacks(
-            onRecord: { model.startRipCapture() },
-            onStop: { model.stopRip() },
-            onDismiss: { model.dismissRip() },
-            onDiscard: { model.dismissRip() })
+    /// Why a recording came to nothing. One that got as far as a side says
+    /// it in the review panel instead.
+    private var ripFailure: String? {
+        guard model.ripPhase == .failed else { return nil }
+        return model.ripStatus?.error ?? "Recording failed."
     }
 
     private var ripReviewPanelState: RipReviewPanelState {

@@ -177,6 +177,10 @@ struct WaveformView: View {
     /// draw no playhead: the still strip a sample is cut on.
     let heldSecs: Double?
 
+    /// How far in the play line lies; see
+    /// `RendererAppearance.playheadFraction`.
+    let playheadFraction: Double
+
     init(engine: DubEngine, deckIdx: UInt64 = 0,
          palette: WaveformPalette = .serato,
          side: DeckSide = .a,
@@ -192,7 +196,8 @@ struct WaveformView: View {
          loopActive: Bool = false,
          loopInSecs: Double = 0,
          loopOutSecs: Double = 0,
-         heldSecs: Double? = nil) {
+         heldSecs: Double? = nil,
+         playheadFraction: Double = WaveformRenderer.pastRegionFraction) {
         self.engine = engine
         self.deckIdx = deckIdx
         self.palette = palette
@@ -210,6 +215,7 @@ struct WaveformView: View {
         self.loopInSecs = loopInSecs
         self.loopOutSecs = loopOutSecs
         self.heldSecs = heldSecs
+        self.playheadFraction = playheadFraction
     }
 
     var body: some View {
@@ -229,7 +235,8 @@ struct WaveformView: View {
                     loopActive: loopActive,
                     loopInSecs: loopInSecs,
                     loopOutSecs: loopOutSecs,
-                    heldSecs: heldSecs)
+                    heldSecs: heldSecs,
+                    playheadFraction: playheadFraction)
                 if let handler = scrubHandler {
                     scrubGestureOverlay(in: geo.size, handler: handler)
                 }
@@ -712,7 +719,8 @@ struct WaveformView: View {
     /// columns stay disambiguated at a glance.
     @ViewBuilder
     private func playheadOverlay(in size: CGSize) -> some View {
-        PlayheadMarker(orientation: orientation, size: size)
+        PlayheadMarker(
+            orientation: orientation, size: size, axisFraction: CGFloat(playheadFraction))
     }
 }
 
@@ -804,6 +812,7 @@ private struct WaveformMetalView: NSViewRepresentable {
     let loopInSecs: Double
     let loopOutSecs: Double
     let heldSecs: Double?
+    let playheadFraction: Double
 
     @MainActor
     final class Coordinator: NSObject {
@@ -923,6 +932,7 @@ private struct WaveformMetalView: NSViewRepresentable {
         private var lastLoopInSecs: Double?
         private var lastLoopOutSecs: Double?
         private var lastHeldSecs: Double?
+        private var lastPlayheadFraction: Double?
 
         /// Push the new SwiftUI prop values into the renderer
         /// through its thread-safe setters and report whether a
@@ -944,7 +954,8 @@ private struct WaveformMetalView: NSViewRepresentable {
             loopActive: Bool,
             loopInSecs: Double,
             loopOutSecs: Double,
-            heldSecs: Double?
+            heldSecs: Double?,
+            playheadFraction: Double
         ) -> Bool {
             guard let renderer else {
                 lastPalette = palette
@@ -960,6 +971,7 @@ private struct WaveformMetalView: NSViewRepresentable {
                 lastLoopInSecs = loopInSecs
                 lastLoopOutSecs = loopOutSecs
                 lastHeldSecs = heldSecs
+                lastPlayheadFraction = playheadFraction
                 return false
             }
 
@@ -1017,6 +1029,11 @@ private struct WaveformMetalView: NSViewRepresentable {
             if lastHeldSecs != heldSecs {
                 renderer.setHeld(heldSecs)
                 lastHeldSecs = heldSecs
+                rendererChanged = true
+            }
+            if lastPlayheadFraction != playheadFraction {
+                renderer.setPlayheadFraction(playheadFraction)
+                lastPlayheadFraction = playheadFraction
                 rendererChanged = true
             }
 
@@ -1078,7 +1095,8 @@ private struct WaveformMetalView: NSViewRepresentable {
             loopActive: loopActive,
             loopInSecs: loopInSecs,
             loopOutSecs: loopOutSecs,
-            heldSecs: heldSecs)
+            heldSecs: heldSecs,
+            playheadFraction: playheadFraction)
 
         // The integrated GPU to start with, where there is a choice. On
         // a dual-GPU MacBook Pro the system default is the discrete
@@ -1119,7 +1137,8 @@ private struct WaveformMetalView: NSViewRepresentable {
             loopActive: loopActive,
             loopInSecs: loopInSecs,
             loopOutSecs: loopOutSecs,
-            heldSecs: heldSecs)
+            heldSecs: heldSecs,
+            playheadFraction: playheadFraction)
 
         context.coordinator.applyContinuous(continuouslyRendering)
 

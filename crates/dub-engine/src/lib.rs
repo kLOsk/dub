@@ -1049,6 +1049,43 @@ impl Engine {
         self.thru_sources.get(deck_idx).is_some_and(Option::is_some)
     }
 
+    /// Put the live record of `deck_idx` on a new input stream: the audio
+    /// interface was opened again, and the stream it fed is dead. Whatever
+    /// taps the record — its waveform, a recording — goes on in place, less
+    /// what the record played while nothing was listening.
+    ///
+    /// Off-RT, on an engine no callback owns.
+    ///
+    /// # Errors
+    /// Hands `rx` back when the deck has no Thru source to put it on.
+    pub fn reconnect_thru_source(
+        &mut self,
+        deck_idx: usize,
+        rx: ringbuf::HeapCons<f32>,
+    ) -> Result<(), ringbuf::HeapCons<f32>> {
+        match self.thru_sources.get_mut(deck_idx) {
+            Some(Some(source)) => {
+                source.reconnect(rx);
+                Ok(())
+            }
+            _ => Err(rx),
+        }
+    }
+
+    /// Where a deck's Thru source counts what its record tap loses, if it
+    /// has one. The input opened for [`Self::reconnect_thru_source`] counts
+    /// on in it.
+    #[must_use]
+    pub fn thru_loss_count(
+        &self,
+        deck_idx: usize,
+    ) -> Option<std::sync::Arc<std::sync::atomic::AtomicU64>> {
+        self.thru_sources
+            .get(deck_idx)
+            .and_then(Option::as_ref)
+            .and_then(ThruSource::loss_count)
+    }
+
     /// Number of input samples buffered on a deck's Thru source.
     /// Off-RT diagnostic ("is the IOProc keeping up?"). `None` if no
     /// Thru source is attached.
@@ -7846,6 +7883,53 @@ mod tests {
                 "frame {i}: record tap must carry the raw interleaved input"
             );
         }
+    }
+
+    /// The interface is opened again in the middle of a side: the recording
+    /// goes on with the new stream, in the same ring and the same count.
+    #[test]
+    fn a_recording_goes_on_when_the_record_comes_in_on_a_new_stream() {
+        use ringbuf::traits::Consumer as _;
+        let sr = 48_000.0;
+        let (mut engine, mut handle) = Engine::new_with_handle(sr, 256);
+        let stream = |value: f32| {
+            let (mut tx, rx) = HeapRb::<f32>::new(4096).split();
+            for _ in 0..512 {
+                tx.try_push(value).unwrap();
+            }
+            (tx, rx)
+        };
+        let lost = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (tx, rx) = stream(0.25);
+        let taps = ThruTaps {
+            record: Some(std::sync::Arc::clone(&lost)),
+            ..ThruTaps::default()
+        };
+        let mut handles = handle
+            .attach_thru_source_with_taps(0, rx, thru_cfg(sr), taps)
+            .expect("attach with record tap");
+        let mut record_rx = handles.record_rx.take().expect("record consumer");
+        let mut rt = RealtimeContext::new();
+        pump_one_block(&mut engine, &mut rt);
+        let mut captured = vec![0.0_f32; 4096];
+        let n = record_rx.pop_slice(&mut captured);
+        assert!(captured[..n].contains(&0.25));
+
+        drop(tx);
+        let (_tx, rx) = stream(0.75);
+        assert!(
+            engine.reconnect_thru_source(0, rx).is_ok(),
+            "deck 0 is live"
+        );
+        let count = engine.thru_loss_count(0).expect("a tapped deck counts");
+        assert!(std::sync::Arc::ptr_eq(&count, &lost));
+        pump_one_block(&mut engine, &mut rt);
+        let n = record_rx.pop_slice(&mut captured);
+        assert!(captured[..n].contains(&0.75), "the recording ended");
+
+        let (_tx, rx) = stream(0.0);
+        assert!(engine.reconnect_thru_source(1, rx).is_err(), "nothing on B");
+        assert!(engine.thru_loss_count(1).is_none());
     }
 
     #[test]

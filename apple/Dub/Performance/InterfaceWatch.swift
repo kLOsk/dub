@@ -165,6 +165,50 @@ struct SoundHoleWatch {
     }
 }
 
+/// Between "the Mac goes to sleep" and "it is awake". The interface drops out
+/// and comes back several times on the way down, and one opened then plays a
+/// second of music into the night (rig, 2026-12-29).
+struct SleepWatch {
+
+    /// Awake this long and nobody said so: the word got lost.
+    static let limitSecs: TimeInterval = 30
+
+    private var since: TimeInterval?
+
+    /// `now` must not count time asleep (`systemUptime`).
+    mutating func fallsAsleep(now: TimeInterval) { since = now }
+
+    mutating func wakes() { since = nil }
+
+    func isFallingAsleep(now: TimeInterval) -> Bool {
+        since.map { now - $0 < Self.limitSecs } ?? false
+    }
+}
+
+/// macOS's word that the Mac goes to sleep, and that it is awake, for as long
+/// as this lives.
+final class MacSleepListener {
+
+    private var tokens: [NSObjectProtocol] = []
+
+    init(fallsAsleep: @escaping @MainActor () -> Void, wakes: @escaping @MainActor () -> Void) {
+        let center = NSWorkspace.shared.notificationCenter
+        // The Mac waits for this one to return before it goes on to sleep.
+        tokens = [
+            center.addObserver(
+                forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+            ) { _ in MainActor.assumeIsolated { fallsAsleep() } },
+            center.addObserver(
+                forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            ) { _ in MainActor.assumeIsolated { wakes() } },
+        ]
+    }
+
+    deinit {
+        tokens.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+    }
+}
+
 /// Audio drivers that run in the kernel, as they all did once. The SL 3 has
 /// one, and keeps its own place in the ring it shares with the Mac.
 enum OldAudioDriver {

@@ -1998,7 +1998,7 @@ struct LibraryView: View {
                 .font(DubFont.micro)
                 .monospacedDigit()
                 .foregroundStyle(DubColor.textSecondary)
-                .help("Keys within \(window.keySteps) step\(window.keySteps == 1 ? "" : "s") round the Camelot wheel and tempos within ±\(Self.bpmFormat(window.bpm)) BPM of the playing track (\(ref.key.notation), \(String(format: "%.1f", ref.bpm)) BPM). Preferences ▸ Library sets both.")
+                .help("Keys within \(window.keySteps) step\(window.keySteps == 1 ? "" : "s") round the Camelot wheel and tempos within ±\(Self.bpmFormat(window.bpm)) BPM of the playing track (\(ref.key.notation), \(String(format: "%.1f", ref.bpm)) BPM). Preferences ▸ Browsing sets both.")
         }
         .padding(.horizontal, DubSpacing.lg)
         .padding(.vertical, DubSpacing.xs)
@@ -2041,7 +2041,7 @@ struct LibraryView: View {
             // what to do rather than doing it.
             return model.vinylRecordingEnabled
                 ? "Switch to PREP to re-split a side."
-                : "Turn on Preferences ▸ Vinyl ▸ Vinyl recording to re-split a side."
+                : "Turn on Preferences ▸ Recording ▸ Vinyl recording to re-split a side."
         }
         return nil
     }
@@ -4112,7 +4112,7 @@ struct LibraryView: View {
         }
         switch selectedSource {
         case .allTracks:
-            return "Use the Import menu (or Preferences ▸ Libraries) to add tracks."
+            return "Use the Import menu (or Preferences ▸ Library) to add tracks."
         case .recentlyPlayed:
             return "Tracks you load on a deck show up here."
         case .sessionHistory:
@@ -4122,11 +4122,11 @@ struct LibraryView: View {
         case .missing:
             return "Every track's file is where Dub expects it."
         case .matching:
-            return "Its key and tempo window is in Preferences ▸ Library. Tracks with no BPM or key yet don't show."
+            return "Its key and tempo window is in Preferences ▸ Browsing. Tracks with no BPM or key yet don't show."
         case .dubCrate:
             return "Drag tracks onto the crate in the sidebar to add them."
         case .importedSource(let kind):
-            return "Enable and scan \(kind.label) in Preferences ▸ Libraries."
+            return "Enable and scan \(kind.label) in Preferences ▸ Library."
         case .importedCrate:
             return nil
         default:
@@ -4517,7 +4517,7 @@ struct LibraryView: View {
 
     /// Manual picker for an external source. Serato is a folder (the
     /// `_Serato_` directory); Traktor / rekordbox / iTunes are single files
-    /// (`collection.nml` / `rekordbox.xml` / `Library.xml`). The Preferences ▸ Libraries
+    /// (`collection.nml` / `rekordbox.xml` / `Library.xml`). The Preferences ▸ Library
     /// toggles are the primary, auto-scanning path — this is the
     /// pick-it-anywhere fallback (e.g. a library on an external drive).
     private func presentImportedSourcePicker(_ kind: ImportedSourceKind) {
@@ -4619,7 +4619,7 @@ enum LibraryRowLayout {
     static let playedAlpha: CGFloat = 0.4
 
     /// The size of the browser's text — track rows and the sidebar's
-    /// nodes — is the DJ's to set (Preferences ▸ Library ▸ Text size).
+    /// nodes — is the DJ's to set (Preferences ▸ Browsing ▸ Text size).
     /// It was a fixed 14 pt, which read "much smaller than in Traktor"
     /// on the rig (Daniel, 2026-11-20). Traktor's own "14" and "21" are
     /// in its scaled units, not points, so the numbers do not carry

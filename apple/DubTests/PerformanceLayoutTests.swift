@@ -52,7 +52,7 @@ final class PerformanceLayoutTests: XCTestCase {
                 mark: CueMark(positionSecs: Double($0) * 30, name: "MARK", color: "aqua"))
         },
         activeLoopBeats: 2, loopEngaged: true,
-        echoEnabled: true, echoEngaged: false,
+        echoEngaged: false,
         hasTrack: true, isPlaying: true)
 
     /// The regression test for the reported bug. The column's height
@@ -223,7 +223,6 @@ final class PerformanceLayoutTests: XCTestCase {
         let loaded = height { _ in }
         XCTAssertEqual(loaded, 424, accuracy: 0.5)
         XCTAssertEqual(height { $0.isThru = true; $0.hasTrack = false }, loaded, accuracy: 0.5)
-        XCTAssertEqual(height { $0.echoEnabled = false }, loaded, accuracy: 0.5)
         XCTAssertEqual(
             height {
                 $0.hasTrack = false

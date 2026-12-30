@@ -62,9 +62,10 @@ extension WaveformAppModel {
     /// plays, or an interface nobody knows that might be one.
     func lookAtPicture() {
         let uid = openInterface?.uid ?? activeInterface?.uid
-        let box = mapMode && engineMode == .timecode && interfaceLost == nil ? uid.flatMap { standIns.boxes[$0] } : nil
-        if pictured != box { pictured = box }
-        mapper.show(box)
+        let box = engineMode == .timecode && interfaceLost == nil ? uid.flatMap { standIns.boxes[$0] } : nil
+        let underTheDecks = mapMode ? box : nil
+        if pictured != underTheDecks { pictured = underTheDecks }
+        mapper.show(mapMode || guideShowsController ? box : nil)
     }
 
     /// MAP is off: whoever has a deck now plays, and one that got none goes.

@@ -57,7 +57,7 @@ final class AudioRoutingTests: XCTestCase {
             output_channels = 8
             deck_a_first_channel = 3
             deck_b_first_channel = 5
-            verified = true
+            verified = false
 
             """)
         let apart = AudioRouting(twoDeck: true, deckAIn: 1, deckBIn: 3, deckAOut: 3, deckBOut: 5)

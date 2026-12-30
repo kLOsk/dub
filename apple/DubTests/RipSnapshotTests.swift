@@ -2,8 +2,8 @@
 //  RipSnapshotTests.swift
 //  DubTests
 //
-//  M26a — snapshot coverage for the vinyl-rip chrome: the Prep rip
-//  bar states, the review/encode panel, the per-segment card, and
+//  M26a — snapshot coverage for the vinyl-rip chrome: the recording
+//  panel, the review/encode panel, the per-segment card, and
 //  the split-marker overlay over a synthetic bucket field. All the
 //  rip views are pure functions of value structs (no FFI), so the
 //  suite renders them without the engine.
@@ -52,55 +52,44 @@ final class RipSnapshotTests: XCTestCase {
         v.padding(DubSpacing.md).background(DubColor.surface0)
     }
 
-    // MARK: - PrepRipBar
+    // MARK: - RipRecordPanel
 
-    func test_prepRipBar_idle() {
-        snap(deckBg(PrepRipBar(state: PrepRipBarState(phase: .idle))),
-             width: 720, height: 64, named: "idle")
+    private func snapPanel(_ state: RipRecordState, named name: String, testName: String = #function) {
+        snap(deckBg(RipRecordPanel(state: state)),
+             width: 1_280, height: RipRecordPanel.height + 24, named: name, testName: testName)
     }
 
-    /// M26b: armed and waiting for the needle. The meter is live so a
-    /// silent input is visibly silent before the trigger ever fires.
-    func test_prepRipBar_armed() {
-        let state = PrepRipBarState(phase: .armed, levelPeak: 0.02, levelRms: 0.01)
-        snap(deckBg(PrepRipBar(state: state)),
-             width: 720, height: 64, named: "armed")
+    /// Waiting for the needle. The meter is live, so a silent input is
+    /// visibly silent before anything has started.
+    func test_ripRecordPanel_armed() {
+        snapPanel(RipRecordState(armed: true, levelPeak: 0.02, levelRms: 0.01), named: "armed")
     }
 
-    func test_prepRipBar_recording() {
-        let state = PrepRipBarState(
-            phase: .recording, elapsedSecs: 754, levelPeak: 0.72, levelRms: 0.41)
-        snap(deckBg(PrepRipBar(state: state)),
-             width: 720, height: 64, named: "recording")
+    func test_ripRecordPanel_recording() {
+        snapPanel(
+            RipRecordState(elapsedSecs: 754, levelPeak: 0.62, levelRms: 0.21), named: "recording")
     }
 
-    func test_prepRipBar_recording_clipping() {
-        // Clipping is latched off "when did it last hit full scale",
-        // not off this poll's peak.
-        let state = PrepRipBarState(
-            phase: .recording, elapsedSecs: 61, levelPeak: 0.995, levelRms: 0.78,
-            clippedSecsAgo: 0.4)
-        snap(deckBg(PrepRipBar(state: state)),
-             width: 720, height: 64, named: "recording-clip")
+    /// Latched off when it last hit full scale, not off this poll's peak.
+    func test_ripRecordPanel_clipping() {
+        snapPanel(
+            RipRecordState(
+                elapsedSecs: 61, levelPeak: 0.995, levelRms: 0.55, clippedSecsAgo: 0.4),
+            named: "clipping")
     }
 
     /// The Mac did not keep up twice: said while the record still turns,
     /// and it stays until the side is over.
-    func test_prepRipBar_recording_dropouts() {
-        var state = PrepRipBarState(
-            phase: .recording, elapsedSecs: 754, levelPeak: 0.72, levelRms: 0.41,
-            dropoutSecs: [461.2])
+    func test_ripRecordPanel_dropouts() {
+        var state = RipRecordState(
+            elapsedSecs: 2_399, levelPeak: 0.5, levelRms: 0.18, dropoutSecs: [461.2])
         XCTAssertEqual(state.dropoutText, "DROPOUT 7:41")
         state.dropoutSecs.append(700)
-        snap(deckBg(PrepRipBar(state: state)),
-             width: 720, height: 64, named: "recording-dropouts")
+        snapPanel(state, named: "dropouts")
     }
 
-    func test_prepRipBar_failed() {
-        let state = PrepRipBarState(
-            phase: .failed,
-            errorMessage: "Input lost — the interface was disconnected.")
-        snap(deckBg(PrepRipBar(state: state)),
+    func test_ripFailedBar() {
+        snap(deckBg(RipFailedBar(message: "Input lost — the interface was disconnected.")),
              width: 720, height: 64, named: "failed")
     }
 

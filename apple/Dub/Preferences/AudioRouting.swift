@@ -74,8 +74,10 @@ struct AudioRouting: Codable, Equatable {
     /// list of interfaces Dub ships a map for — so a routing proven on a
     /// rig can be sent in and the next DJ with that box sets nothing up
     /// (Daniel, 2026-11-20: "save the soundcards i connect so we can adapt
-    /// them as preconfigured soundcards"). `nil` for one deck: the list
-    /// holds two-deck interfaces.
+    /// them as preconfigured soundcards"; sent in with a click since
+    /// 2026-12-30, `InterfaceReport`). `nil` for one deck: the list holds
+    /// two-deck interfaces. Not `verified`, which locks the pickers: that is
+    /// for a box one of us has played on, or several DJs agree about.
     func registryEntry(deviceName: String, outputChannels: UInt32) -> String? {
         guard twoDeck else { return nil }
         let name = deviceName.replacingOccurrences(of: "\\", with: "\\\\")
@@ -93,7 +95,7 @@ struct AudioRouting: Codable, Equatable {
             lines.append("deck_a_input_first_channel = \(deckAIn)")
             lines.append("deck_b_input_first_channel = \(deckBIn)")
         }
-        lines.append("verified = true")
+        lines.append("verified = false")
         return lines.joined(separator: "\n") + "\n"
     }
 

@@ -21,8 +21,16 @@ a universal Release `Dub.app`, signs it, has Apple check it and zips it with
 `ditto` plus a SHA-256 (`ADHOC=1` leaves Apple out). Version lives in two
 places, kept in step by hand: `[workspace.package] version` and
 `CFBundleShortVersionString` in `apple/project.yml`. The rig checklist is
-**not** signed off: of 58 `hands` items 23 are ticked and 35 open. `make rig-short`
-reads the 15 that a main release waits for; Traktor vinyl (2.3) comes on top.
+**not** signed off: of 69 `hands` items 39 are ticked and 30 open. `make rig-short`
+reads what a main release still waits for: a clean rip, the following grid, and
+Traktor MK1 vinyl on both decks. Traktor MK2 holds nothing up (Daniel,
+2026-12-29): no record of it here yet, and README and manual say so. The record
+does carry its position, unlike what these docs said until 2026-12-30 ("no public
+position code"): Mixxx has described it, a 110-bit code at one bit per cycle
+(https://mixxx.org/news/2025-08-27-dvs-internals-pt3/). Dub reads speed only until
+we have a side recorded to work it out from. MWM Phase has three rig items
+(`hands 17` to `19`) in the short round since the same day; 1.0 goes without them if
+they fail (beta, off by default).
 Pushing is a deliberate act: `.githooks/pre-push` runs fmt-check + clippy +
 docs-check + the Rust suite + the Swift snapshot suite first, and that last
 gate is local-only because GitHub CI has no macOS app job.
@@ -147,6 +155,44 @@ gate is local-only because GitHub CI has no macOS app job.
   the other deck's own platter, so ▶, wheel and fader there have it.
   An **instant double** lands in the first deck's loop with its key lock too
   (2026-12-29); the deck has its own lock back with the next track.
+- **The rig evening of 2026-12-29: 16 items passed, 3 of the short list are left**
+  (`docs/rig-runs/2026-12-29-*`): a side ripped without a dropout (7.3), the
+  following grid on live-band tracks (3.9), and Traktor MK1 vinyl in the app (2.3). `make rig-walk WALK=--open` read them
+  with no keyboard; its take holds both decks for all 17 steps. Found and fixed:
+  no sound after sleep (`SleepWatch`, LESSONS). Found and open: the screen stands
+  still for 0.25 to 0.5 s at a Quick Scratch press and an Instant Double, once
+  0.9 s, all in a Debug build — measure a Release build first. Not ours: the SL 3
+  crackles for a few milliseconds whenever it starts up (Daniel).
+- **REC reworked after the first side ripped that evening (FFI 113, 2026-12-29;
+  not on the rig yet).** The side stumbled twice and what was heard stayed broken.
+  The running clock was published on the big model, so the whole window was drawn
+  again ten times a second, 80 to 150 ms each in a Debug build: it lives in
+  `RipLive` now, which only the recording panel watches. A stumble opens an SL 3
+  again in REC too, with the side still running (`reconnect_rip`, about two
+  seconds of the record lost, in the track that is spoilt already). One stumble is
+  one mark, just before the damage. And by Daniel's wish the hot cues and samples
+  make room for `RipRecordPanel` (time, level in dB, STOP, for reading at two
+  metres), and the play line stands at the right edge while recording. Samples no
+  longer say UNREADABLE when the interface closes while they load.
+- **Preferences and the first-run guide gone through (2026-12-30; not on the rig
+  yet).** Daniel found pages slow and the keys one long list. Every page is a file
+  of its own now and draws only the rows in sight (Library 0.36 s to 0.11 s, Keys
+  0.28 s to 0.20 s, a Debug build); settings nobody needed are gone, the switch for
+  the alpha is on the Alpha page. Keys reads in sections (`KeySection`), deck A and
+  B side by side, and any cap there can be clicked and mapped. The guide asked a
+  controller's DJ to drop a needle, told Prep about the decks, let macOS ask for
+  the microphone before it said why, and an app switched on in it was not read
+  until the next start: all four fixed (`OnboardingRig`).
+- **The welcome guide has pictures, and an unknown interface can be sent in
+  (2026-12-30, Daniel; not on the rig yet).** Drawn first and gone over three times
+  (canvas *Dub setup wizard*): four steps, two turntables that drop their needle and
+  light up when timecode arrives, a crate with a bin for every app, a Mac keyboard
+  with the map as it stands. Its words are values (`GuideRig`, `GuideMusic`, …) and
+  tested; the pictures come out of `tools/guide-art`. On a box nobody has tried the
+  first step sets the channels, and once a control record has been recognised on
+  both decks Dub offers to send the map to its makers (`Interfaces/`, PRD §2.2.7),
+  over the crash reports' way and as anonymous. No unknown box has been on it: the
+  SL 3 is the only one here.
 - **Any controller stands in for the rig, mapped in a picture (FFI 112,
   2026-12-29; after rc.1, not in it; no real one but the FLX2 has been on it).**
   Daniel noticed that wheels, faders, crossfader, PLAY and CUE had nothing to
@@ -204,8 +250,8 @@ gate is local-only because GitHub CI has no macOS app job.
   within 0.03 ms of it. SHIFT + PLAY makes one, SHIFT + headphones is key lock.
 - **The app icon is the launch screen's sticker** (2026-12-28): round, DUB at
   the bottom, the marker into the white and short of the spindle. Drawn by the
-  launch screen's own code (`tools/launch-art/icon.js`), in four versions by
-  size; `scripts/generate-app-icon.sh` writes them all.
+  launch screen's own code (`tools/launch-art/icon.js`), the same at
+  every size since 2026-12-29 (Daniel); `scripts/generate-app-icon.sh` writes them.
 - **The launch screen is a white label** (2026-12-28, one of four drawn for
   Daniel): the Quick Scratch record up close, let go at three o'clock once the
   window is full screen, at twelve 1.66 s later, 0.6 s of rest, then the decks.
@@ -2097,6 +2143,10 @@ before trusted-DJ hands is polish, carrying real deferred work:
   (F-36).
 - Calibration UX, preferences, dark-mode polish, and the manual rig
   checklist.
+
+Post-1.0: **M29 — editing tags in the library** (PRD §12.2; agreed with Daniel
+2026-12-30): the DJ's own layer first, then into the file, then taking over a whole
+source, after which Dub writes into its files too. Draw the panel before building.
 
 Post-1.0: **M27 — UI themes** (PRD §12.2). Until then, keep every colour
 in `DubColor`.

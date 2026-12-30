@@ -42,6 +42,42 @@ final class InterfaceWatchTests: XCTestCase {
         AudioHeartbeat(output: output, input: input, lostSecs: lost, openings: 1)
     }
 
+    func testNothingIsOpenedWhileTheMacFallsAsleep() {
+        var watch = SleepWatch()
+        XCTAssertFalse(watch.isFallingAsleep(now: 0))
+        watch.fallsAsleep(now: 10)
+        XCTAssertTrue(watch.isFallingAsleep(now: 10.5))
+        XCTAssertTrue(watch.isFallingAsleep(now: 25), "a driver may take this long to go down")
+        watch.wakes()
+        XCTAssertFalse(watch.isFallingAsleep(now: 25.5))
+    }
+
+    /// Nobody promises that the word of waking arrives.
+    func testAMacThatNeverSaidItWokeIsNotWaitedForForever() {
+        var watch = SleepWatch()
+        watch.fallsAsleep(now: 10)
+        XCTAssertFalse(watch.isFallingAsleep(now: 10 + SleepWatch.limitSecs))
+    }
+
+    func testTheListenerHearsBothAndStopsWithItsOwner() {
+        var heard: [String] = []
+        var listener: MacSleepListener? = MacSleepListener(
+            fallsAsleep: { heard.append("asleep") }, wakes: { heard.append("awake") })
+        XCTAssertNotNil(listener)
+        let center = NSWorkspace.shared.notificationCenter
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        listener = nil
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertEqual(heard, ["asleep", "awake"])
+    }
+
+    /// What waking does with an interface that is there and seems to run: an
+    /// SL 3 took the needles in and gave nothing out (2026-12-29).
+    func testAfterWakingTheSameInterfaceIsOpenedAgain() {
+        XCTAssertEqual(next(lost: true, sl3), .reconnect(sl3))
+    }
+
     /// Twice a second, as the app asks: how much was lost by then.
     private func repairs(_ lost: [Double]) -> [Double?] {
         var watch = SoundHoleWatch()

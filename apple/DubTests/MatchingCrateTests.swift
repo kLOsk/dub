@@ -96,7 +96,7 @@ final class MatchingCrateTests: XCTestCase {
         XCTAssertEqual(TrackMatching.rank(bpm: 174, key: "8A", id: "x", against: dub, window: both)?.bpmDelta, 0)
         XCTAssertNotNil(TrackMatching.rank(bpm: 44, key: "8A", id: "x", against: dub, window: both), "88 at double")
         XCTAssertNil(TrackMatching.rank(bpm: 120, key: "8A", id: "x", against: dub, window: both))
-        XCTAssertFalse(MatchWindow().followPitch, "the track's own BPM by default")
+        XCTAssertTrue(MatchWindow().followPitch, "the tempo the deck plays at, pitch and all")
     }
 
     private func track(

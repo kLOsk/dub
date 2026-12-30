@@ -37,8 +37,6 @@ struct PerformancePadsState: Equatable {
     /// A manual Loop In is armed, waiting for OUT.
     var loopInArmed: Bool = false
 
-    /// Preferences gate; when off the ECHO OUT button is not rendered.
-    var echoEnabled: Bool = true
     var echoEngaged: Bool = false
 
     // The siren is not here. It is one instrument with one keymap

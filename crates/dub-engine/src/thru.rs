@@ -310,6 +310,21 @@ impl ThruSource {
         self
     }
 
+    /// The count [`Self::with_loss_count`] wired, for the input that takes
+    /// over from this one's.
+    #[must_use]
+    pub fn loss_count(&self) -> Option<Arc<AtomicU64>> {
+        self.lost.clone()
+    }
+
+    /// Read from `rx` instead: the stream before it went with its
+    /// interface. The taps stay, so a recording goes on where it was. See
+    /// [`crate::Engine::reconnect_thru_source`]. Off-RT — frees the old
+    /// ring.
+    pub(crate) fn reconnect(&mut self, rx: HeapCons<f32>) {
+        self.rx = rx;
+    }
+
     /// Whether a record tap was attached at construction. Diagnostic /
     /// test-only observability.
     #[must_use]

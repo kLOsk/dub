@@ -427,6 +427,9 @@ struct RendererAppearance {
     /// Performance does; Prep has no platter and passes 1.0.
     var platterRate: Double? = 1.0
     var beatGridEnabled: Bool = true
+    /// How far in the play line lies, `0...1`. A side being recorded has
+    /// nothing to come, so its line is at the far end.
+    var playheadFraction: Double = WaveformRenderer.pastRegionFraction
 
     /// A gain folded into the drawn amplitude — the deck's load gain,
     /// so the picture matches the sound.
@@ -520,6 +523,15 @@ final class WaveformRenderer: NSObject, MetalLayerRenderer, @unchecked Sendable 
     /// Fraction of the deck column reserved for the *past* region
     /// (above the playhead per PRD §9.1).
     static let pastRegionFraction: Double = 0.25
+
+    /// The moment to draw a quarter of the way in, where `StripAxis` and
+    /// the shader have the play line, so that `playhead` comes to lie at
+    /// `playheadFraction` instead.
+    static func chunkAQuarterIn(
+        playhead: Double, playheadFraction: Double, chunksAcross: Double
+    ) -> Double {
+        playhead - (playheadFraction - pastRegionFraction) * chunksAcross
+    }
 
     /// Raw chunks aggregated into one drawn column. Set equal to
     /// `chunksPerPixel` so the geometry emits one trapezoidal
@@ -1316,6 +1328,10 @@ final class WaveformRenderer: NSObject, MetalLayerRenderer, @unchecked Sendable 
         appearance.withLock { $0.timeAxisZoom = value }
     }
 
+    func setPlayheadFraction(_ value: Double) {
+        appearance.withLock { $0.playheadFraction = value }
+    }
+
     func setDisplayGain(_ value: Float) {
         appearance.withLock { $0.displayGain = value }
     }
@@ -1613,7 +1629,10 @@ final class WaveformRenderer: NSObject, MetalLayerRenderer, @unchecked Sendable 
             ? pos.playheadSecsUnclamped / peakChunkDurationSecs
             : Double(peaksLenGlobal)
         let axis = StripAxis(
-            playheadChunk: playheadChunk, chunksPerPixel: axisZoom,
+            playheadChunk: Self.chunkAQuarterIn(
+                playhead: playheadChunk, playheadFraction: appearance.playheadFraction,
+                chunksAcross: Double(timeAxisPixels) * axisZoom),
+            chunksPerPixel: axisZoom,
             timeAxisPixels: timeAxisPixels, chunksPerColumn: agg)
         ingestNewChunks(axis: axis, liveEdge: !pos.hasTrack, bufferIndex: uniformIndex)
         ingestNewBandChunks(axis: axis, liveEdge: !pos.hasTrack, bufferIndex: uniformIndex)

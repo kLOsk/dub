@@ -228,7 +228,6 @@ final class PerformanceSnapshotTests: XCTestCase {
             loopLegends: side == .a
                 ? LoopEngine.Legends(toggle: "W", half: "E", double: "R")
                 : LoopEngine.Legends(toggle: "O", half: "U", double: "I"),
-            echoEnabled: true,
             echoEngaged: echoEngaged,
             hasTrack: true,
             isPlaying: true,

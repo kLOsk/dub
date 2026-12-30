@@ -711,6 +711,11 @@ final class WaveformAppModel: ObservableObject {
     /// answered (every rebuilt Debug app asks again; rig, 2026-11-27).
     @Published private(set) var awaitingInputPermission = false
 
+    /// On the very first start macOS's question waits for the welcome guide,
+    /// which says why an app with no microphone in it asks for one. It used
+    /// to come up over the launch screen, and a no there leaves the decks deaf.
+    var guideAsksForInput = false
+
     /// Engine mode the next Start call will use. **Derived state**:
     /// set only by `applyAutoDetect()` (launch + hot-plug) and, in
     /// DEBUG builds, by `debugRig` below. There is no
@@ -853,7 +858,7 @@ final class WaveformAppModel: ObservableObject {
     let scratchPresses = DispatchQueue(label: "dub.scratch.press", qos: .userInitiated)
 
     /// The playing deck names a song that goes with its own
-    /// (`matchSuggestion`). On by default; Preferences ▸ Decks turns it off.
+    /// (`matchSuggestion`). On by default; Preferences ▸ Browsing turns it off.
     @Published var matchSuggestionEnabled: Bool {
         didSet {
             UserDefaults.standard.set(matchSuggestionEnabled, forKey: Self.kMatchSuggestion)
@@ -1084,19 +1089,6 @@ final class WaveformAppModel: ObservableObject {
         applyConfig()
     }
 
-    /// M15 echo-out feature toggle (Preferences ▸ FX). When on, each deck's
-    /// pads show a single ECHO OUT button (1-beat, 100 % wet, PRD §6.3). When
-    /// off, the button is hidden and any engaged echo is dropped. Default on.
-    /// Persisted in `UserDefaults` under `dub.echoOutEnabled`.
-    @Published var echoOutEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(echoOutEnabled, forKey: Self.kEchoOutEnabled)
-            if !echoOutEnabled { disengageAllEcho() }
-        }
-    }
-
-    private static let kEchoOutEnabled = "dub.echoOutEnabled"
-
     /// M16 dub-siren feature toggle (Preferences ▸ FX). When on, each deck's
     /// siren box is on the rack bar (PRD §6.3). Off hides it and drops any
     /// held siren. Default on. Persisted under `dub.sirenEnabled`.
@@ -1133,62 +1125,38 @@ final class WaveformAppModel: ObservableObject {
     private static let kSirenSnare = "dub.sirenSnare"
     static let sirenSnareDefault = "Fat"
 
-    /// Preferences ▸ Alpha: the master switch for features that work but
-    /// are not finished. Off by default, and off it hides every one of them
-    /// whatever its own switch says, so a DJ who turned one on before it was
-    /// gated does not find it on a gig (Daniel, 2026-11-12: DUB FX waits
-    /// until the rest of 1.0 is done). Persisted under `dub.alphaFeatures`.
-    @Published var alphaFeaturesEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(alphaFeaturesEnabled, forKey: Self.kAlphaFeatures)
-            if !alphaFeaturesEnabled { leaveDubFxEverywhere() }
-            syncFollowingGrid()
-        }
-    }
-
-    private static let kAlphaFeatures = "dub.alphaFeatures"
-
     /// DUB FX's own switch (Preferences ▸ Alpha, F-38). When on, each deck's
     /// source switch grows a fourth position, `DUB FX`: the deck stops being
     /// a turntable and becomes a table of effects working on the other
     /// deck's record. Default off — it is the dub DJ's feature, and a fourth segment
     /// on the switch is chrome a scratch set never uses. Turning it off puts
-    /// any FX deck back on its internal clock. Persisted under
-    /// `dub.dubFxEnabled`. Read `dubFxAvailable`, not this.
+    /// any FX deck back on its internal clock. Kept by `AlphaFeature`.
     @Published var dubFxEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(dubFxEnabled, forKey: Self.kDubFxEnabled)
+            AlphaFeature.dubFx.store(dubFxEnabled)
             if !dubFxEnabled { leaveDubFxEverywhere() }
         }
     }
-
-    private static let kDubFxEnabled = "dub.dubFxEnabled"
 
     /// Preferences ▸ Alpha: a beat grid that follows the band. On, a
     /// track whose band wanders off any even grid — live reggae, soul,
     /// rock — gets a line on each beat it played, worked out when the
     /// track loads; a steady track keeps its even grid. Off, every grid
     /// is even, as before. Nothing is stored, so it is undone by turning
-    /// it off and loading the track again. Persisted under
-    /// `dub.followingGrid`.
+    /// it off and loading the track again. Kept by `AlphaFeature`.
     @Published var followingGridEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(followingGridEnabled, forKey: Self.kFollowingGrid)
+            AlphaFeature.followingGrid.store(followingGridEnabled)
             syncFollowingGrid()
         }
     }
 
-    private static let kFollowingGrid = "dub.followingGrid"
-
     /// Tell the engine whether the next load may follow the band, and the
     /// library whether to show moving grids.
     private func syncFollowingGrid() {
-        engine.setFollowingGrid(on: alphaFeaturesEnabled && followingGridEnabled)
-        libraryModel.movingGridsShown = alphaFeaturesEnabled && followingGridEnabled
+        engine.setFollowingGrid(on: followingGridEnabled)
+        libraryModel.movingGridsShown = followingGridEnabled
     }
-
-    /// DUB FX is on the surface: its own switch, behind the alpha one.
-    var dubFxAvailable: Bool { alphaFeaturesEnabled && dubFxEnabled }
 
     /// Preferences ▸ Beta: follow MWM Phase by counting its signal. A TC
     /// deck whose calibration recognises Phase — a flat tone with no
@@ -1341,7 +1309,7 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
-    /// Per-source library-import enables (Preferences ▸ Libraries). When a
+    /// Per-source library-import enables (Preferences ▸ Library). When a
     /// source is on, Dub scans its default folder (`~/Music/_Serato_`,
     /// `~/Documents/Native Instruments/Traktor*/collection.nml`, the iTunes
     /// `Library.xml`) on launch and the moment it's toggled on. Default off:
@@ -1404,7 +1372,7 @@ final class WaveformAppModel: ObservableObject {
     /// Low end of the DJ's tempo range (FFI 91): a song whose genre says
     /// nothing about tempo is read in `[low, 2 × low)` BPM, so half and
     /// double never trade places. Kept in the library, read when it opens;
-    /// Preferences ▸ Library sets it.
+    /// Preferences ▸ Browsing sets it.
     @Published private(set) var tempoRangeLow: Double = WaveformAppModel.tempoRangeChoices[2]
 
     /// The ranges on offer, by their low end: 60–120 … 100–200.
@@ -1466,6 +1434,13 @@ final class WaveformAppModel: ObservableObject {
                 surfaceError("Couldn't switch \(kind.label): \(err.localizedDescription)")
             }
         }
+    }
+
+    /// The order as Preferences shows it: the apps that are on.
+    var importOrderShown: ImportOrder {
+        ImportOrder(
+            all: importOrder,
+            on: Set(ImportedSourceKind.allCases.filter(isSourceEnabled).map(\.sourceTag)))
     }
 
     /// Set the order. Every track the DJ hasn't locked, tapped or keyed by
@@ -1568,7 +1543,7 @@ final class WaveformAppModel: ObservableObject {
     // touched on the main actor.
 
     /// UI-facing rip lifecycle phase. `.none` when no rip flow is
-    /// active; drives which of PrepRipBar / RipLiveOverview /
+    /// active; drives which of RipRecordPanel / RipLiveOverview /
     /// RipSplitMarkerOverlay / RipReviewPanel are mounted.
     @Published var ripPhase: RipUiPhase = .none
 
@@ -1584,9 +1559,22 @@ final class WaveformAppModel: ObservableObject {
     /// fields and must not rebuild at the poll's rate.
     @Published var ripPlayingSegment: UInt32? = nil
 
-    /// 10 Hz value snapshot of `ripSession.status()` (phase, elapsed,
-    /// level, stop reason, error). `nil` while no session exists.
+    /// Value snapshot of `ripSession.status()`. `nil` while no session
+    /// exists. While a side is being recorded it only changes when
+    /// something happens (`RipUiStatus.sameButForTheClock`); the clock and
+    /// the meter run on `ripLive`.
     @Published var ripStatus: RipUiStatus? = nil
+
+    /// The recording's clock and meter. Its own object, not published
+    /// here: every change of this model draws the whole window again, and
+    /// ten of those a second kept the Mac so busy that the recording lost
+    /// sound (rig, 2026-12-29).
+    let ripLive = RipLive()
+
+    /// What the recording was opened on, to open it again.
+    var ripRoute: RipCaptureRoute? = nil
+    var ripHoleWatch = SoundHoleWatch()
+    var ripWatchedAt: TimeInterval = 0
 
     /// Split markers / derived segments, refetched whenever the
     /// session's generation counter moves (or immediately after a
@@ -1656,6 +1644,15 @@ final class WaveformAppModel: ObservableObject {
     /// and import progress survive transient view churn (sidebar
     /// switches, window resize, etc.).
     let library: DubLibrary = DubLibrary()
+
+    /// Which turntables have been recognised on the open interface, and what
+    /// there is to tell Dub's makers about a box they do not know.
+    let interfaces = InterfaceDesk()
+    private var interfaceListenedAt: TimeInterval = 0
+    /// The welcome guide shows the controller that stands in for the rig.
+    var guideShowsController = false {
+        didSet { if guideShowsController != oldValue { lookAtPicture() } }
+    }
 
     /// M11d.7 per-deck tap-to-grid controllers.
     private let tapToGridA = TapToGridController()
@@ -1925,22 +1922,18 @@ final class WaveformAppModel: ObservableObject {
             defaults: .standard,
             store: Self.secrets)
         UserDefaults.standard.removeObject(forKey: Self.kRetiredModeOverride)
-        self.echoOutEnabled =
-            UserDefaults.standard.object(forKey: Self.kEchoOutEnabled) as? Bool ?? true
         self.sirenEnabled =
             UserDefaults.standard.object(forKey: Self.kSirenEnabled) as? Bool ?? true
         self.sirenDelaySync =
             UserDefaults.standard.object(forKey: Self.kSirenDelaySync) as? Bool ?? true
         self.sirenSnare =
             UserDefaults.standard.string(forKey: Self.kSirenSnare) ?? Self.sirenSnareDefault
-        self.alphaFeaturesEnabled = UserDefaults.standard.bool(forKey: Self.kAlphaFeatures)
-        self.dubFxEnabled =
-            UserDefaults.standard.object(forKey: Self.kDubFxEnabled) as? Bool ?? false
-        let followGrid = UserDefaults.standard.bool(forKey: Self.kFollowingGrid)
+        AlphaFeature.retireMasterSwitch()
+        self.dubFxEnabled = AlphaFeature.dubFx.stored()
+        let followGrid = AlphaFeature.followingGrid.stored()
         self.followingGridEnabled = followGrid
         // `didSet` does not run in `init`: hand the engine the stored choice.
-        engine.setFollowingGrid(
-            on: followGrid && UserDefaults.standard.bool(forKey: Self.kAlphaFeatures))
+        engine.setFollowingGrid(on: followGrid)
         let phaseCounting = UserDefaults.standard.bool(forKey: Self.kPhaseCounting)
         self.phaseCountingEnabled = phaseCounting
         engine.setPhaseCounting(on: phaseCounting)
@@ -1967,7 +1960,7 @@ final class WaveformAppModel: ObservableObject {
         self.selectedInputUID = storedInputUID
         self.selectedOutputUID = storedOutputUID
         wireTapToGridControllers()
-        libraryModel.movingGridsShown = alphaFeaturesEnabled && followingGridEnabled
+        libraryModel.movingGridsShown = followingGridEnabled
         applyAutoDetect()
         // `refreshDevices()` is now TCC-safe in every mode (it goes
         // through `listOutputDevices()`, which never reads an
@@ -1977,6 +1970,9 @@ final class WaveformAppModel: ObservableObject {
         // when Performance mode actually opens input capture.
         refreshDevices()
         installDeviceChangeListener()
+        sleepListener = MacSleepListener(
+            fallsAsleep: { [weak self] in self?.macFallsAsleep() },
+            wakes: { [weak self] in self?.macWakes() })
         watchBoxes()
     }
 
@@ -2174,6 +2170,7 @@ final class WaveformAppModel: ObservableObject {
 
     func start() {
         surfaceError(nil)
+        awaitingInputPermission = false
         // Each path manages its own `startPolling()`: Prep starts
         // synchronously, while Timecode defers behind the async
         // microphone-permission request and starts polling from its
@@ -2243,6 +2240,14 @@ final class WaveformAppModel: ObservableObject {
         @unknown default:
             completion(false)
         }
+    }
+
+    /// The guide has said its piece, or was skipped: let macOS ask, and open
+    /// the interface with the answer.
+    func stopWaitingForGuide() {
+        guard guideAsksForInput else { return }
+        guideAsksForInput = false
+        if awaitingInputPermission { applyConfig() }
     }
 
     // MARK: Device hot-plug (auto mode switching)
@@ -2337,6 +2342,8 @@ final class WaveformAppModel: ObservableObject {
         // Always re-probe the (TCC-safe) device lists so the picker and
         // first-interface default reflect what's now attached.
         applyDeviceList(all)
+        // What drops out on the way to sleep is no reason to leave a set.
+        guard !sleepWatch.isFallingAsleep(now: ProcessInfo.processInfo.systemUptime) else { return }
         let hasInterface = hasInterface || !standIns.controllers.isEmpty
 
         // Told what to play on, this build stays on it. The lists above are
@@ -2394,6 +2401,8 @@ final class WaveformAppModel: ObservableObject {
     }
     private var stallWatch = AudioStallWatch()
     private var holeWatch = SoundHoleWatch()
+    private var sleepWatch = SleepWatch()
+    private var sleepListener: MacSleepListener?
     private var interfaceAskedAt: TimeInterval = 0
     private var deviceProbesInFlight = 0
 
@@ -2403,6 +2412,25 @@ final class WaveformAppModel: ObservableObject {
         guard interfaceLost == nil, let open = openInterface else { return }
         interfaceLost = open.name
         dubLog.error("interface lost: \(open.name, privacy: .public); the decks are held")
+    }
+
+    func macFallsAsleep() {
+        sleepWatch.fallsAsleep(now: ProcessInfo.processInfo.systemUptime)
+        if engineMode == .timecode { holdDecks() }
+    }
+
+    /// The interface is always opened again, however well it seems to run: an
+    /// SL 3 that woke with the Mac took the needles in and gave nothing out,
+    /// with every number Dub can read in order (rig, 2026-12-29).
+    func macWakes() {
+        sleepWatch.wakes()
+        guard engineMode == .timecode, openInterface != nil else {
+            scheduleDeviceChangeReevaluation()
+            return
+        }
+        holdDecks()
+        // `watchInterface` opens it, once its driver has had a moment.
+        interfaceAskedAt = ProcessInfo.processInfo.systemUptime
     }
 
     /// Twice a second from the poll: is the audio alive, and while it is
@@ -2524,6 +2552,10 @@ final class WaveformAppModel: ObservableObject {
         // Nothing comes in from a controller, so there is nothing to ask.
         guard !isController(inputDevice) else {
             openController(inputDevice)
+            return
+        }
+        guard !(guideAsksForInput && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined) else {
+            awaitingInputPermission = true
             return
         }
         // Serato-style permission: request microphone access right
@@ -2885,6 +2917,13 @@ final class WaveformAppModel: ObservableObject {
         }
     }
 
+    private func listenNowAndThen() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - interfaceListenedAt >= 0.5 else { return }
+        interfaceListenedAt = now
+        listenToInterface()
+    }
+
     private var interfaceRateAskedAt: TimeInterval = 0
 
     /// Another app that shares the interface can change its sample rate,
@@ -2916,6 +2955,7 @@ final class WaveformAppModel: ObservableObject {
         tallyPlayed()
         watchInterface()
         watchInterfaceRate()
+        listenNowAndThen()
         followRig()
         recomputeMaster()
         followWithEchoes()
@@ -3082,7 +3122,7 @@ final class WaveformAppModel: ObservableObject {
     /// load compares with. A load that played a saved map finds it current
     /// and writes nothing.
     private func saveTempoMapIfNeeded(side: DeckSide, deck: DeckState) {
-        guard alphaFeaturesEnabled, followingGridEnabled, libraryModel.libraryIsOpen,
+        guard followingGridEnabled, libraryModel.libraryIsOpen,
               deck.hasTrack, !deck.isThru, let trackId = deck.loadedLibraryTrackId
         else { return }
         let gridGen = engine.beatGridGeneration(deckIdx: side.ffiDeckIdx)
@@ -3128,7 +3168,7 @@ final class WaveformAppModel: ObservableObject {
     /// the engine lock. Cleared with the track, and when the switch is
     /// off so an even grid is never asked.
     private func readLocalBpm(side: DeckSide, into next: inout DeckState) {
-        guard next.hasTrack, !next.isThru, alphaFeaturesEnabled, followingGridEnabled else {
+        guard next.hasTrack, !next.isThru, followingGridEnabled else {
             if next.localBpm != nil { next.localBpm = nil }
             return
         }
@@ -4401,7 +4441,7 @@ final class WaveformAppModel: ObservableObject {
     }
 
     /// Scan + import every *enabled* external source from its default
-    /// location (Preferences ▸ Libraries). Called on library open and after
+    /// location (Preferences ▸ Library). Called on library open and after
     /// a source is toggled on. Sources import one after another; an app
     /// that isn't installed (location absent) is skipped silently.
     func scanEnabledSources() {
@@ -4906,7 +4946,7 @@ final class WaveformAppModel: ObservableObject {
 
     /// Whether the DJ may say, per track, that its grid follows its band
     /// (the following grid is on).
-    var followChoiceOffered: Bool { alphaFeaturesEnabled && followingGridEnabled }
+    var followChoiceOffered: Bool { followingGridEnabled }
 
     /// Take the DJ's word on whether a track's grid follows its band
     /// (`nil`: leave it to Dub), and lay the grid again on any deck that
@@ -5981,7 +6021,7 @@ final class WaveformAppModel: ObservableObject {
     /// `followRig` sets the table up once the engine says the deck has
     /// switched.
     func setDeckDubFx() {
-        guard dubFxAvailable else { return }
+        guard dubFxEnabled else { return }
         let side = Self.dubFxSide
         try? engine.setDeckControlMode(deckIdx: side.ffiDeckIdx, mode: .fx)
         disengageEchoIfEngaged(side)
@@ -6502,6 +6542,10 @@ final class WaveformAppModel: ObservableObject {
                         self.sampleWaves[index] = wave
                         self.pressSample(index)
                     }
+                } catch EngineError.NotRunning {
+                    // The interface was closed meanwhile, for a recording
+                    // or another surface. Nothing is wrong with the file,
+                    // and the next start loads the rack again.
                 } catch {
                     let fault = SampleFault.unreadable(url.lastPathComponent)
                     let detail = error.localizedDescription
@@ -7075,7 +7119,7 @@ final class WaveformAppModel: ObservableObject {
     /// feedback decay while the deck slips forward underneath. Tapping the lit
     /// division turns it off and the dry returns at the (slipped) position.
     func toggleEcho(_ side: DeckSide, divisionBeats: Double) {
-        guard isRunning, echoOutEnabled else { return }
+        guard isRunning else { return }
         var deck = state(for: side)
         let engaging = deck.echoDivision != divisionBeats
         // Paint first, then do the engine work — the same optimistic
@@ -7114,13 +7158,6 @@ final class WaveformAppModel: ObservableObject {
         masterRule.isGone(side)
         deck.echoDivision = nil
         setState(deck, for: side)
-    }
-
-    /// Drop any engaged echo on both decks — called when the echo-out feature
-    /// is switched off in Preferences so a muted deck never gets stuck.
-    private func disengageAllEcho() {
-        disengageEchoIfEngaged(.a)
-        disengageEchoIfEngaged(.b)
     }
 
     func engageEcho(_ side: DeckSide, divisionBeats: Double) {
@@ -8026,6 +8063,9 @@ struct MainView: View {
     @State private var crashShown: CrashReport?
     @StateObject private var updates = UpdateDesk()
     @State private var showingUpdate = false
+    /// The interface the strip asks about, and its report on the screen.
+    @State private var interfaceAsked: String?
+    @State private var interfaceShown: InterfaceReport?
     @ObservedObject private var quitGuard = QuitGuard.shared
 
     /// U-23 — once the user finishes or skips the first-run guide we
@@ -8044,7 +8084,10 @@ struct MainView: View {
                 openPreferences: { showingPreferences = true },
                 openAbout: { showingAbout = true },
                 openCrashReport: crashes.report == nil ? nil : { crashShown = crashes.report },
-                openUpdate: updates.offered == nil ? nil : { showingUpdate = true })
+                openUpdate: updates.offered == nil ? nil : { showingUpdate = true },
+                interfaceOffer: interfaceAsked.map { name in
+                    InterfaceOfferLine(name: name) { interfaceShown = model.interfaces.report }
+                })
                 .frame(
                     minWidth: DubLayout.mainWindowMinWidth,
                     minHeight: DubLayout.mainWindowMinHeight)
@@ -8073,6 +8116,10 @@ struct MainView: View {
             .sheet(item: $crashShown) { report in
                 CrashReportSheet(desk: crashes, report: report)
             }
+            .sheet(item: $interfaceShown) { report in
+                InterfaceReportSheet(desk: model.interfaces, report: report)
+            }
+            .onReceive(model.interfaces.$asksAbout) { interfaceAsked = $0 }
             .sheet(isPresented: $showingUpdate) {
                 UpdateSheet(desk: updates, model: model)
             }
@@ -8080,6 +8127,7 @@ struct MainView: View {
                 OnboardingSheet(model: model) {
                     hasCompletedOnboarding = true
                     showingOnboarding = false
+                    model.stopWaitingForGuide()
                 }
             }
             .background(
@@ -8134,6 +8182,7 @@ struct MainView: View {
     private func runColdBoot() async {
         // A test is not to depend on what is plugged into this Mac.
         if !QuitGuard.underTest {
+            model.guideAsksForInput = !hasCompletedOnboarding
             if !model.isRunning { model.applyConfig() }
             model.midi.start()
             crashes.start()

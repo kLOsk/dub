@@ -764,6 +764,38 @@ impl DubEngine {
         Ok(())
     }
 
+    /// Open the interface again while a side is being recorded, and go on
+    /// with it: a Mac that did not keep up can leave the interface out of
+    /// step with what it plays, and only opening it again cures that. The
+    /// recording goes on in the same session, less what the record played
+    /// meanwhile (about two seconds on an SL 3), which counts as a dropout.
+    ///
+    /// Blocks on the interface's driver, like a start.
+    ///
+    /// # Errors
+    ///
+    /// * [`EngineError::NotRunning`] when nothing is being recorded.
+    /// * Anything [`Self::start_thru_for_rip`] can fail with.
+    ///
+    /// FFI 113.
+    pub fn reconnect_rip(
+        &self,
+        device_name: String,
+        channels: Vec<u32>,
+        output_device_uid: Option<String>,
+    ) -> Result<(), EngineError> {
+        self.reconnect_with(|engine| {
+            crate::reconnect_rip_audio(
+                engine,
+                &device_name,
+                &self.routing_info(&device_name),
+                &channels,
+                output_device_uid,
+            )
+            .map(|(output, input)| (output, Some(input)))
+        })
+    }
+
     /// Unfinished rips sitting in the rips directory (M26b).
     ///
     /// Offered on entering Prep so a crashed or force-quit session can

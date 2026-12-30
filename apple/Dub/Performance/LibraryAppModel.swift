@@ -209,7 +209,7 @@ struct MatchReference: Equatable {
     let onDecks: Set<String>
 }
 
-/// How wide the Matching smart crate looks — Preferences ▸ Library
+/// How wide the Matching smart crate looks — Preferences ▸ Browsing
 /// (Daniel, 2026-11-17: "prefs should allow the user to decide on bpm
 /// distance and on key distance").
 struct MatchWindow: Equatable {
@@ -222,9 +222,9 @@ struct MatchWindow: Equatable {
     /// 174 drum'n'bass one. Off by default (Daniel, 2026-11-17).
     var halfDouble: Bool = false
     /// Match the tempo the playing deck runs at now — its track BPM with
-    /// the platter's pitch on it — rather than the track's own BPM. Off
-    /// by default (Daniel, 2026-11-17).
-    var followPitch: Bool = false
+    /// the platter's pitch on it — rather than the track's own BPM. On
+    /// by default since 2026-12-30: it is the tempo the DJ mixes at.
+    var followPitch: Bool = true
 
     static let bpmRange: ClosedRange<Double> = 1...10
     static let keyStepsRange: ClosedRange<Int> = 0...3
@@ -351,7 +351,7 @@ final class LibraryAppModel: ObservableObject {
     /// decks stop, so the crate doesn't empty between two tracks.
     @Published var matchReference: MatchReference? = nil
 
-    /// How wide the Matching crate looks, from Preferences ▸ Library.
+    /// How wide the Matching crate looks, from Preferences ▸ Browsing.
     @Published var matchWindow: MatchWindow = LibraryAppModel.loadMatchWindow() {
         didSet {
             UserDefaults.standard.set(matchWindow.bpm, forKey: "dub.matchingBpm")
@@ -373,7 +373,7 @@ final class LibraryAppModel: ObservableObject {
                              MatchWindow.keyStepsRange.upperBound)
         }
         w.halfDouble = d.bool(forKey: "dub.matchingHalfDouble")
-        w.followPitch = d.bool(forKey: "dub.matchingFollowPitch")
+        w.followPitch = d.object(forKey: "dub.matchingFollowPitch") as? Bool ?? w.followPitch
         return w
     }
 

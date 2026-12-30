@@ -165,6 +165,14 @@ final class DubKeymapStore: ObservableObject {
         Set(midiMap.values.map(\.action)).sorted { $0.id < $1.id }
     }
 
+    /// What Preferences ▸ Keys lists: all that Dub has a key for or no button
+    /// for, and whatever else is mapped to a key or a controller.
+    var listed: [DubAction] {
+        var seen = Set<DubAction>()
+        return (DubKeymap.defaults.map(\.action) + DubKeymap.buttonless + resolved.map(\.action) + midiActions)
+            .filter { $0.isRemappable && seen.insert($0).inserted }
+    }
+
     /// Bind `action` to a control on a controller, taking it away from
     /// whatever it played before.
     func bind(_ action: DubAction, to binding: MidiBinding) {

@@ -16,7 +16,9 @@ The tabs run down the left, in this order.
 Where each deck comes in and goes out. With a DJ interface plugged in, this
 tab shows the interface and each deck's input and output pair: read-only for
 an interface Dub knows, set by you for one it doesn't. See
-[Setting up your interface](/hardware#setting-up-your-interface).
+[Setting up your interface](/hardware#setting-up-your-interface). Once both your
+records arrive on one Dub doesn't know, you can
+[send its map in](/hardware#send-your-interface-in).
 
 With no interface connected, it shows the **Mode** and **Device** Dub is
 running on: Track Preparation through the built-in output.
@@ -25,21 +27,19 @@ running on: Track Preparation through the built-in output.
 
 What a deck shows, and what it does when a track lands on it.
 
-**Over the waveform** isn't a setting: it shows the two buttons above each
-waveform, off and on, and says what they do. **Key lock** is the key itself, and
-**Steady** is the wave beside a blue BPM. See
-[the deck](/performance/decks#key-lock).
-
 | Setting | What it does |
 | --- | --- |
 | **Quick Scratch: Show the record** | On to start. While a Quick Scratch sample is on, the deck becomes [the record you scratch](/performance/samples-and-siren#the-deck-becomes-the-record). Off, the deck stays as it is and the sample plays once, like a track. |
 | **Quick Scratch: Draw your scratch** | On to start. Your hand, written down against the tune's beat, beside the record. Needs **Show the record** on. |
-| **Browse mode** | In Performance, clicking the library slides it up over the deck controls so you see more of the crate. Loading a track, or clicking outside the library, slides it back down. |
 | **Keep the menu bar away in full screen** | On to start. The menu bar and Dock stay hidden even when the pointer reaches the edge of the screen, as in Serato. The keys still work: **⌘,** for Preferences, **⌃⌘F** to leave full screen, **⌘Q** to quit (Dub asks first: click **Quit** to quit, **esc** goes back to the decks). Off, macOS shows them at the edge. In full screen, three dots at the left of the top bar stand in for the window buttons: the left one quits (Dub asks first), the right one goes to window mode. |
 | **Allow loading onto a playing deck** | In Performance. Off, a drop or **Space** load onto a running deck is refused and the deck flashes red; lift the needle or pause first. Prep always allows the load. |
 | **Auto-match loudness on load** | A track with a measured loudness loads at a gain that matches the others, so you don't ride the trim. Off, tracks load untouched and you set level at the mixer. |
 | **Snap cue points to the beat grid** | A hot cue you set lands on the nearest beat line. Off, it lands exactly at the playhead. |
-| **Suggest a matching track** | In Performance, the playing deck names a track in key and tempo with its own, from the [Matching](/library/organize#matching) crate: the same genre first, and none you've played tonight. Click it to find that track in the library. |
+
+**The two signs over the waveform**, at the bottom, aren't a setting: Dub shows the two buttons above each
+waveform, off and on, and says what they do. **Key lock** is the key itself, and
+**Steady** is the wave beside a blue BPM. See
+[the deck](/performance/decks#key-lock).
 
 ## FX
 
@@ -47,7 +47,6 @@ The dub instruments on the surface.
 
 | Setting | What it does |
 | --- | --- |
-| **Echo out** | One **ECHO OUT** button per deck. Tap it and the tune cuts to 100 % wet while the deck plays on underneath; tap again and it picks up where it has got to. |
 | **Dub siren** | The siren box on the rack bar: five tones you hold, a snare, a laser and one **DUB** knob. Keys come from [map mode](/map-mode). |
 | **The siren's snare** | What the **SNARE** key plays: **Roots** (tight, the most spring), **Fat** (deep and squashed, the default) or **Heavy** (deep, with a clap on it). Pick one to hear it; while a deck plays, it changes without a sound. Needs **Dub siren** on. |
 | **Keep the siren on the beat** | On by default. The tones sweep, the held laser fires and the echo repeats at the nearest pace that fits the deck's beat, counted from when you press the key. Off, or with no tempo on the deck, they run at their own pace. Needs **Dub siren** on. |
@@ -69,6 +68,23 @@ usual one. See
 **Copies** shows when Dub last copied your library, and takes you back to an
 earlier copy. See [Copies of your library](/library/organize#copies-of-your-library).
 
+**Which app comes first** shows once two of Serato, rekordbox and Traktor are
+on. It sets whose beat grid, key and hot cues a track gets when it is in more
+than one of them: move an app up with its arrow (Serato first to start with).
+Your own fixes in Dub always come first. Changing it updates every track you haven't locked or
+set yourself. See
+[A track in more than one app](/library/import#a-track-in-more-than-one-app).
+
+## Browsing
+
+How the library looks, and what Dub offers you to play next.
+
+| Setting | What it does |
+| --- | --- |
+| **Text size** | How big track and playlist names are in the library (18 pt to start). The rows grow with it. |
+| **Browse mode** | In Performance, clicking the library slides it up over the deck controls so you see more of the crate. Loading a track, or clicking outside the library, slides it back down. |
+| **Suggest a matching track** | In Performance, the playing deck names a track in key and tempo with its own, from the [Matching](/library/organize#matching) crate: the same genre first, and none you've played tonight. Click it to find that track in the library. |
+
 **Matching** sets how wide the [Matching](/library/organize#matching) smart
 crate looks: **Tempo**, how many BPM either side of the playing track (3 to
 start), and **Key**, how many steps round the Camelot wheel (1 to start: a
@@ -76,7 +92,7 @@ step either way and the relative major or minor; 0 is the same key only).
 **Half and double time** also matches a track at half or double the tempo,
 an 87 BPM track beside a 174 one. **Match the pitched tempo** matches the
 tempo the deck plays at now, with your platter's pitch on it, instead of the
-track's own BPM. Both start off.
+track's own BPM; it starts on, half and double time off.
 
 **Tempo range** is the range Dub reads a track's tempo in. A beat can be
 counted at half or double speed (70 or 140, 87 or 174), so Dub keeps every
@@ -88,14 +104,7 @@ A track whose genre settles it uses that genre's range instead: drum & bass
 on. A track that already has a grid keeps it: right-click its **BPM** on the
 deck for **2×** or **½**, or **Re-analyze** it in the library.
 
-**When a track is in more than one app** sets whose beat grid, key and hot
-cues a track gets. Your own fixes in Dub always come first; under **Which app
-comes first**, move Serato, rekordbox or Traktor up with its arrow (Serato
-first to start with). Changing it updates every track you haven't locked or
-set yourself. See
-[A track in more than one app](/library/import#a-track-in-more-than-one-app).
-
-## Vinyl
+## Recording
 
 Recording records into the library, and naming what you ripped.
 
@@ -108,14 +117,17 @@ Recording records into the library, and naming what you ripped.
 
 ## Keys
 
-What the keyboard and a [MIDI controller](/map-mode#midi) fire. Controls on the surface are mapped there; see
-[Map mode](/map-mode). This tab maps the actions that have no button to
-click: loading into a deck, instant doubles and the library keys. See
-[Actions with no button](/map-mode#actions-with-no-button).
+Everything a key does, in sections: library, loading, hot cues, tempo with
+loops and echo, Quick Scratch, samples, siren and DUB FX. What belongs to a
+deck stands on one line with a cap for deck A and one for deck B.
 
-It also names the MIDI controllers that are connected, explains the modifiers,
-lists every control bound on the surface with its key and MIDI button, and has **Reset all bindings…**, which puts back
-[Dub's own keys](/map-mode#dubs-own-keys).
+Click a cap, then press the key you want there, or a button on a
+[MIDI controller](/map-mode#midi). Escape backs out, ⌫ leaves it without a
+key. Controls that come without a key show up here once you gave them one in
+[Map mode](/map-mode).
+
+At the end the tab names the MIDI controllers that are connected, and
+**Reset all bindings…** puts back [Dub's own keys](/map-mode#dubs-own-keys).
 
 ## Beta
 
@@ -135,6 +147,5 @@ setup steps beside it.
 
 | Setting | What it does |
 | --- | --- |
-| **Alpha features** | The master switch. Off, every feature below is gone from the surface, whatever its own switch says. |
 | **DUB FX** | Dub with one turntable: a **DUB FX** position on deck B's source switch that turns the deck into a table of effects. See [DUB FX](/dub-fx). |
 | **Following beat grid** | For records played by a band. A track whose beats wander off any even grid gets a line on each beat where the band played it, saved to the track and shown in cyan. Lock it to accept it. Off, every track plays its even grid again. See [DUB FX](/dub-fx#following-beat-grid). |

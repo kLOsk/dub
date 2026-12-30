@@ -122,6 +122,8 @@ crates/
 
 apple/               SwiftUI + AppKit shell (M0.5+).
 tools/rt-audit/      RT-thread allocation auditor (binary tool).
+tools/guide-art/     Draws the welcome guide's pictures (turntables, mixer, crate, record, laptop) into
+                     apple/Dub/Resources/Guide.
 tools/launch-art/    Draws the launch screen's record into apple/Dub/Resources/Launch, and the app icon
                      out of the same sticker (`scripts/generate-app-icon.sh`).
 tools/rig-art/       Draws the DUB FX table's pictures into apple/Dub/Resources/Rig (its README says how).

@@ -30,7 +30,7 @@ struct PlayheadMarker: View {
 
             switch orientation {
             case .vertical:
-                let y = canvasSize.height * axisFraction
+                let y = min(canvasSize.height * axisFraction, canvasSize.height - haloW * 0.5)
                 let halo = CGRect(
                     x: 0, y: y - haloW * 0.5,
                     width: canvasSize.width, height: haloW)
@@ -44,7 +44,7 @@ struct PlayheadMarker: View {
                 ctx.fill(rightChevronVertical(y: y, size: chevron, width: canvasSize.width),
                          with: .color(accent))
             case .horizontal:
-                let x = canvasSize.width * axisFraction
+                let x = min(canvasSize.width * axisFraction, canvasSize.width - haloW * 0.5)
                 let halo = CGRect(
                     x: x - haloW * 0.5, y: 0,
                     width: haloW, height: canvasSize.height)

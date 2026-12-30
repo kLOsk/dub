@@ -32,7 +32,7 @@ import DubCore
 /// Everything `startThruForRip` needs, resolved up front so the
 /// interface and dev-fallback paths share one open/create/start
 /// sequence.
-private struct RipCaptureRoute {
+struct RipCaptureRoute {
     let deviceName: String
     let channels: [UInt32]
     let outputUid: String?
@@ -53,9 +53,9 @@ enum RipUiPhase: Equatable {
     case failed
 }
 
-/// Value snapshot of `DubRipSession.status()` for the chrome —
-/// published at 10 Hz while a session exists. Pure value type so the
-/// rip views stay snapshot-testable without FFI calls.
+/// Value snapshot of `DubRipSession.status()` for the chrome, polled at
+/// 10 Hz while a session exists. Pure value type so the rip views stay
+/// snapshot-testable without FFI calls.
 struct RipUiStatus: Equatable {
     var phase: RipPhase
     var stopReason: RipStopReason
@@ -86,6 +86,17 @@ struct RipUiStatus: Equatable {
         error = status.error
         sideStartSecs = status.sideStartSecs
         sideEndSecs = status.sideEndSecs
+    }
+
+    /// Nothing has happened since `other` but time going by and the level
+    /// moving.
+    func sameButForTheClock(as other: RipUiStatus) -> Bool {
+        var then = other
+        then.elapsedSecs = elapsedSecs
+        then.levelPeak = levelPeak
+        then.levelRms = levelRms
+        then.clippedSecsAgo = clippedSecsAgo
+        return self == then
     }
 }
 
@@ -196,6 +207,7 @@ extension WaveformAppModel {
     /// 2026-11-27). A stop or another start overtaking it wins.
     private func openRipCapture(route: RipCaptureRoute) {
         stop()
+        ripRoute = route
         startOnDeviceQueue(device: route.deviceName, { engine in
             try engine.startThruForRip(
                 deviceName: route.deviceName,
@@ -209,6 +221,7 @@ extension WaveformAppModel {
     private func commitRipCapture(_ opened: Result<Void, Error>) {
         do {
             try opened.get()
+            ripHoleWatch = SoundHoleWatch()
             markEngineStartedForRipCapture()
             let session = try engine.createRipSession(
                 deckIdx: 0,
@@ -226,7 +239,9 @@ extension WaveformAppModel {
             ripSplits = []
             ripSegments = []
             ripJobs = nil
-            ripStatus = RipUiStatus(session.status())
+            let status = RipUiStatus(session.status())
+            ripStatus = status
+            ripLive.status = status
             ripPhase = .capture
             startRipPolling()
         } catch {
@@ -384,6 +399,7 @@ extension WaveformAppModel {
         ripAuditionTask?.cancel()
         ripAuditionTask = nil
         ripSession = nil
+        ripRoute = nil
         ripStatus = nil
         ripSplits = []
         ripSegments = []
@@ -423,7 +439,13 @@ extension WaveformAppModel {
         }
         let status = session.status()
         let ui = RipUiStatus(status)
-        if ripStatus != ui { ripStatus = ui }
+        if ripPhase == .capture {
+            ripLive.status = ui
+            if ripStatus?.sameButForTheClock(as: ui) != true { ripStatus = ui }
+            watchRipSound()
+        } else if ripStatus != ui {
+            ripStatus = ui
+        }
 
         // M26c: only poll while a pass is live, so an untouched review
         // panel makes no extra FFI calls at 10 Hz.
@@ -453,7 +475,9 @@ extension WaveformAppModel {
             // (interface unplug / mode switch), and the M26b run-out
             // auto-stop — the spill up to the stop is intact in all
             // of them.
-            if ripPhase == .capture {
+            // Not while the interface is being opened again: closing it
+            // would hold the app until that is through.
+            if ripPhase == .capture, !engineStarts.inFlight {
                 if status.recordedFrames == 0 {
                     // Cancelled while armed: the needle never landed,
                     // so there is nothing to review. Discarding beats
@@ -473,6 +497,46 @@ extension WaveformAppModel {
         case .failed:
             ripJobs = session.jobProgress()
             if ripPhase != .failed { handleRipFailure() }
+        }
+    }
+
+    /// Twice a second: did the Mac leave a hole in the sound that an
+    /// interface with an old driver does not get over by itself
+    /// (`SoundHoleWatch`)? Opening it again costs the side about two
+    /// seconds, in the track that has to be recorded again anyway, and
+    /// everything after it is heard right.
+    private func watchRipSound() {
+        guard let route = ripRoute, !engineStarts.inFlight else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - ripWatchedAt >= 0.5 else { return }
+        ripWatchedAt = now
+        guard let hole = ripHoleWatch.hole(engine.audioHeartbeat(), now: now) else { return }
+        let oldDriver = OldAudioDriver.drives(route.outputUid ?? "")
+        dubLog.error("the Mac was too busy for \(hole * 1_000, format: .fixed(precision: 0), privacy: .public) ms of the recording; old driver \(oldDriver, privacy: .public)")
+        guard SoundHoleWatch.needsRepair(hole, oldDriver: oldDriver) else { return }
+        ripHoleWatch.repairing(now: now)
+        startOnDeviceQueue(device: route.deviceName, { engine in
+            try engine.reconnectRip(
+                deviceName: route.deviceName,
+                channels: route.channels,
+                outputDeviceUid: route.outputUid)
+        }, commit: { [weak self] result in
+            self?.commitRipReconnect(result, device: route.deviceName)
+        })
+    }
+
+    private func commitRipReconnect(_ result: Result<Void, Error>, device: String) {
+        ripHoleWatch.streamOpened()
+        switch result {
+        case .success:
+            dubLog.notice("interface back for the recording: \(device, privacy: .public)")
+        case .failure(let error):
+            // Nothing more can be recorded. What is on disk becomes the
+            // side, by the way a lost interface takes.
+            try? ripSession?.stop()
+            surfaceError(
+                "The recording stopped: \(device) did not come back (\(error.localizedDescription)). "
+                    + "Everything up to there is kept.")
         }
     }
 

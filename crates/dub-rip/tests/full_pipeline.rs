@@ -676,18 +676,21 @@ fn sound_that_went_missing_is_marked_where_it_did() {
         lost.fetch_add(n, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(20));
     };
-    play(1, &session);
+    play(2, &session);
     assert_eq!(session.status().dropout_frames, Vec::<u64>::new());
     // Silence put in, then the backlog skipped: one dropout to the ear.
     lose(256);
     lose(512);
-    play(2, &session);
+    play(4, &session);
     lose(64);
     play(1, &session);
     session.stop().unwrap();
     let status = session.wait_stopped(Duration::from_secs(10)).unwrap();
 
-    let marks = vec![u64::from(SR), 3 * u64::from(SR)];
+    // Each 1.2 s before the count moved: where to listen from.
+    let marks =
+        [2.0, 6.0].map(|secs| ((secs * f64::from(SR)) as u64) - (1.2 * f64::from(SR)) as u64);
+    let marks = marks.to_vec();
     assert_eq!(status.dropout_frames, marks);
     assert_eq!(session.manifest().dropout_frames, marks);
     drop(session);

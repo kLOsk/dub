@@ -144,26 +144,34 @@ pub(crate) struct CaptureConfig {
 
 /// Losses this close together are one dropout to the ear, and usually one
 /// cause: a stall shows as silence put in and, a moment later, as the
-/// backlog skipped.
-const ONE_DROPOUT_SECS: f64 = 0.25;
+/// backlog skipped. An SL 3 stumbles three or four times a third of a second
+/// apart, and is then opened again, which costs the recording a moment more.
+const ONE_DROPOUT_SECS: f64 = 3.0;
+
+/// How long the sound may have been bad before anything said so. An SL 3's
+/// driver plays the last third of a second again before it reports the
+/// loss: 0.9 and 1.1 s in the recording of 2026-12-29. A mark is where to
+/// listen from, so it sits before the damage and never in the middle of it.
+const HEARD_BEFORE_SECS: f64 = 1.2;
 
 /// Turns the audio threads' running count of lost frames into places in
-/// the recording. The count moves within a poll of the loss, so a mark
-/// sits at most a few hundredths of a second off.
+/// the recording.
 struct LossMarks {
     seen: u64,
     last: Option<u64>,
     apart: u64,
+    before: u64,
 }
 
 impl LossMarks {
     fn new(sample_rate: u32) -> Self {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let apart = (ONE_DROPOUT_SECS * f64::from(sample_rate)) as u64;
+        let frames = |secs: f64| (secs * f64::from(sample_rate)) as u64;
         Self {
             seen: 0,
             last: None,
-            apart,
+            apart: frames(ONE_DROPOUT_SECS),
+            before: frames(HEARD_BEFORE_SECS),
         }
     }
 
@@ -183,7 +191,7 @@ impl LossMarks {
             dropouts
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(at);
+                .push(at.saturating_sub(self.before));
         }
     }
 }
@@ -786,6 +794,42 @@ mod tests {
         );
         publish_meter(&shared, 1.0, 0.4, 512, SR, 20_000);
         assert_eq!(shared.clipped_at_frames.load(Ordering::Acquire), 20_000);
+    }
+
+    /// The two stumbles of the side recorded on 2026-12-29, where the count
+    /// moved: seven times, for two places in the music. The sound was bad
+    /// from 123.49 s and from 162.43 s on.
+    #[test]
+    fn a_stumble_is_one_mark_just_before_the_sound_goes_bad() {
+        const SL3: u32 = 48_000;
+        let counted = [
+            5_970_304_u64,
+            5_986_176,
+            6_001_536,
+            7_851_904,
+            7_867_264,
+            7_882_624,
+            7_897_984,
+        ];
+        let marks = Mutex::new(Vec::new());
+        let mut losses = LossMarks::new(SL3);
+        for (lost, at) in (1..).zip(counted) {
+            losses.poll(lost, Some(at), &marks);
+            losses.poll(lost, Some(at + 480), &marks);
+        }
+        let secs: Vec<f64> = marks
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .map(|at| at as f64 / f64::from(SL3))
+            .collect();
+        assert_eq!(secs.len(), 2, "{secs:?}");
+        for (mark, bad_from) in secs.iter().zip([123.49, 162.43]) {
+            assert!(
+                (0.0..0.5).contains(&(bad_from - mark)),
+                "marked at {mark}, bad from {bad_from}"
+            );
+        }
     }
 
     fn push(out: &mut Vec<f32>, secs: f64, amp: f32) {

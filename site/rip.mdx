@@ -15,7 +15,7 @@ needs no internet connection.
   Mac's built-in input, so the rip sounds like your rig. It records the
   turntable on **deck A**'s input.
 - **Vinyl recording on.** Turn on **Vinyl recording** in
-  **Preferences ▸ Vinyl**. The top bar then shows the
+  **Preferences ▸ Recording**. The top bar then shows the
   **PREP · REC · PERF** switch.
 - **Microphone access.** macOS asks once. If you said no, enable Dub under
   **System Settings > Privacy & Security > Microphone**.
@@ -26,24 +26,29 @@ Ripping happens in [Prep](/prep). You can't rip from Performance.
 
 <Steps>
   <Step title="Press REC">
-    Click **REC** in the top bar. Dub switches to Prep and arms: the bar
-    says **ARMED** and **drop the needle**, and the level meter is already
-    live. **CANCEL** backs out; nothing has been recorded yet.
+    Click **REC** in the top bar. Dub switches to Prep and arms. A large
+    recording panel takes the place of the hot cues and samples, made to be
+    read from the turntable. It says **DROP THE NEEDLE**, and the level meter
+    is already live. **CANCEL** backs out; nothing has been recorded yet.
   </Step>
   <Step title="Drop the needle">
     Recording starts by itself when the music starts. The second before
-    the trigger is kept, so the drop is in the rip. The bar shows **REC**,
+    the trigger is kept, so the drop is in the rip. The panel shows **REC**,
     the running time and the meter.
   </Step>
   <Step title="Watch the level">
-    The bar is the average level; the thin marker is the peak. If the take
-    hits full scale, the meter turns red and **CLIP** shows for a moment.
+    The row of lamps is the average level in decibels; the single lamp ahead
+    of it is the peak. If the take hits full scale, the meter turns red and
+    says **TOO LOUD** for a moment.
   </Step>
   <Step title="If it says DROPOUT">
     The Mac was too busy to keep up for a moment, and a little sound is
-    missing there. The bar shows when it happened. Let the side play on: the
-    review names the track, so you can listen to that spot and rip that
-    track again if you hear it. Closing other apps, a browser first, helps.
+    missing there. The panel shows when it happened. Let the side play on:
+    the review names the track, so you can listen to that spot and rip that
+    track again if you hear it. An older interface such as the SL 3 can sound
+    broken after that; Dub then opens it again by itself. You hear nothing
+    for about two seconds, those two seconds are missing from the same track,
+    and the recording goes on. Closing other apps, a browser first, helps.
   </Step>
   <Step title="Let the side end">
     Dub stops by itself in the run-out groove and says
@@ -52,12 +57,9 @@ Ripping happens in [Prep](/prep). You can't rip from Performance.
   </Step>
 </Steps>
 
-While you record, the overview band shows the side's shape growing.
-
-<Note>
-  The playing waveform stays empty while a rip records. Only the overview
-  shows the signal. This is a known issue.
-</Note>
+While you record, the overview band shows the side's shape growing, and the
+waveform under it fills up to the line at its right edge: the line is what
+the needle plays now, and to its left is what it has just played.
 
 ## Review the side
 
@@ -173,7 +175,7 @@ Prep, and only when no other rip is open.
 
 **Identify** asks AcoustID for the artist and title of each track. It's
 the only part of ripping that uses the internet, and you have to set it up
-in **Preferences ▸ Vinyl** first:
+in **Preferences ▸ Recording** first:
 
 | Setting | What it does |
 | --- | --- |

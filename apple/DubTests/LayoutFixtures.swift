@@ -20,14 +20,13 @@ import SwiftUI
 
 extension PerformancePadsState {
     /// What the model produces at the shipping Preferences defaults:
-    /// echo-out on, two cues set and a 2-bar loop running.
+    /// two cues set and a 2-bar loop running.
     static var shippingDefault: PerformancePadsState {
         PerformancePadsState(
             cues: [12.0, nil, 48.5, nil],
             activeLoopBars: 2,
             loopEngaged: true,
             loopInArmed: false,
-            echoEnabled: true,
             echoEngaged: false)
     }
 }
@@ -53,7 +52,7 @@ extension DeckColumnState {
             loopLegends: side == .a
                 ? LoopEngine.Legends(toggle: "W", half: "E", double: "R")
                 : LoopEngine.Legends(toggle: "O", half: "U", double: "I"),
-            echoEnabled: true, echoEngaged: false,
+            echoEngaged: false,
             hasTrack: true, isPlaying: true,
             scratch: scratchFixture(side: side),
             echoLegend: side == .a ? "T" : "Y")

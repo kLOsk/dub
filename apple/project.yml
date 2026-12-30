@@ -65,10 +65,16 @@ targets:
         excludes:
           - "Info.plist"
           - "Dub.entitlements"
+          - "Resources/Guide"
           - "Resources/Launch"
           - "Resources/Rig"
           - "Resources/Samples"
           - "Resources/Tunes"
+      # The welcome guide's pictures (`tools/guide-art`), as a folder: the app
+      # finds them by their names.
+      - path: Dub/Resources/Guide
+        type: folder
+        buildPhase: resources
       # The launch screen's record (`tools/launch-art`).
       - path: Dub/Resources/Launch
         type: folder

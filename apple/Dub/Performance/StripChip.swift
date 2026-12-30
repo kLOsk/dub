@@ -3,8 +3,8 @@
 //  Dub
 //
 //  A line in the status strip with a page behind it: a crash report that
-//  waits, a new version. Quiet, since neither is about the set, and gone
-//  while there is music.
+//  waits, a new version, an interface Dub could learn. Quiet, since none is
+//  about the set, and gone while there is music.
 //
 
 import SwiftUI
@@ -41,5 +41,11 @@ extension StripChip {
         StripChip(
             text: "A NEW DUB IS HERE",
             help: "What is new, and the button that installs it", open: open)
+    }
+
+    static func interface(_ name: String, open: @escaping () -> Void) -> StripChip {
+        StripChip(
+            text: "NEW TO DUB: \(name.uppercased()) · SEND IT IN?",
+            help: "Both your records arrive on it. Tell Dub's makers its map, and a later Dub knows it", open: open)
     }
 }

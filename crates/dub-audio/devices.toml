@@ -35,6 +35,13 @@
 #      false` if the routing has not been validated on real hardware yet
 #      so the CLI surfaces a "double-check this" warning.
 #
+# A DJ can send one in with a click once both their records arrive
+# (`apple/Dub/Interfaces/`, 2026-12-30). It comes to Sentry as "Interface:
+# <name>", one issue for one interface, and `entry` in it is the block to paste
+# here. It says `verified = false`: the next DJ with the box starts from these
+# channels and can still change them. Make it `true`, which locks them, once one
+# of us has played on it or several DJs have sent the same channels.
+#
 # Channels in this file are **1-based** for user ergonomics (matches the
 # CLI's `--deck-a-out-ch` flags and the labels on every interface's back
 # panel). The classifier converts to 0-based at the API boundary.

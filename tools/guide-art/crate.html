@@ -1,0 +1,107 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0;background:#222">
+<script id="fs" type="x">#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+uniform sampler2D uPrev,uBox,uText; uniform vec2 uRes; uniform int uN; uniform int uFrame; uniform vec3 uEye,uAt; uniform float uHalfW;
+out vec4 o;
+uint st; float rnd(){ st=st*747796405u+2891336453u; uint w=((st>>((st>>28u)+4u))^st)*277803737u; w=(w>>22u)^w; return float(w)/4294967296.; }
+float h1(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+float vn(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h1(i),h1(i+vec2(1,0)),f.x),mix(h1(i+vec2(0,1)),h1(i+vec2(1,1)),f.x),f.y); }
+float fbm(vec2 p){ float a=.5,s=0.; for(int i=0;i<5;i++){ s+=a*vn(p); p=p*2.03+17.1; a*=.5; } return s; }
+vec3 sky(vec3 d){
+  vec3 c=mix(vec3(.07,.07,.08),vec3(.34,.35,.39),clamp(d.y*.8+.3,0.,1.));
+  c+=smoothstep(.80,.90,dot(d,normalize(vec3(-.55,.80,.42))))*vec3(1.,.93,.84)*7.5;
+  c+=smoothstep(.86,.94,dot(d,normalize(vec3(.80,.45,-.30))))*vec3(.62,.78,1.)*3.;
+  return c; }
+struct Hit{ float t; vec3 n; vec3 q; vec3 ln; int id; };
+vec3 inv(vec3 v,vec4 r){ // roll about z, then lean about x
+  v=vec3(v.x,r.x*v.y+r.y*v.z,-r.y*v.y+r.x*v.z); return vec3(r.z*v.x+r.w*v.y,-r.w*v.x+r.z*v.y,v.z); }
+vec3 fwd(vec3 v,vec4 r){ v=vec3(r.z*v.x-r.w*v.y,r.w*v.x+r.z*v.y,v.z); return vec3(v.x,r.x*v.y-r.y*v.z,r.y*v.y+r.x*v.z); }
+Hit trace(vec3 ro,vec3 rd){ Hit h; h.t=1e9; h.id=-1;
+  if(rd.y<0.){ float t=-ro.y/rd.y; if(t>1e-3){ h.t=t; h.n=vec3(0,1,0); h.id=-2; h.q=ro+rd*t; } }
+  for(int i=0;i<uN;i++){ vec4 a=texelFetch(uBox,ivec2(0,i),0),b=texelFetch(uBox,ivec2(1,i),0),r=texelFetch(uBox,ivec2(3,i),0);
+    vec3 p=inv(ro-a.xyz,r),d=inv(rd,r); vec3 m=1./d,n=m*p,k=abs(m)*b.xyz; vec3 t1=-n-k,t2=-n+k; float tn=max(max(t1.x,t1.y),t1.z),tf=min(min(t2.x,t2.y),t2.z);
+    if(tn<tf&&tn>1e-3&&tn<h.t){ h.t=tn; h.id=i; vec3 ln=-sign(d)*step(t1.yzx,t1.xyz)*step(t1.zxy,t1.xyz); h.ln=ln; h.n=fwd(ln,r); h.q=p+d*tn; } }
+  return h; }
+// what a surface is: colour, and how much of a clear coat it has
+vec3 paint(Hit h,out float coat,out float rough){ coat=.0; rough=.5;
+  if(h.id==-2){ return vec3(.022,.024,.029); }
+  vec4 a=texelFetch(uBox,ivec2(0,h.id),0),b=texelFetch(uBox,ivec2(1,h.id),0),c=texelFetch(uBox,ivec2(2,h.id),0); int kind=int(a.w); vec3 q=h.q,hs=b.xyz,ln=abs(h.ln); float id=float(h.id);
+  if(kind==0){ // plywood: grain along the board, plies on the cut edge
+    bool longX=hs.x>hs.z; vec2 g=longX?vec2(q.x,ln.y>.5?q.z:q.y):vec2(q.z,ln.y>.5?q.x:q.y);
+    float thin=min(hs.x,min(hs.y,hs.z)); bool edge=ln.y>.5&&(hs.y>thin+.01);
+    if(edge){ float across=longX?q.z/hs.z:q.x/hs.x; float ply=smoothstep(.25,.55,abs(fract(across*2.5+.25)-.5)*2.); return mix(vec3(.66,.45,.26),vec3(.36,.20,.10),ply)*(.85+.3*vn(g*vec2(.8,9.))); }
+    vec2 w=vec2(g.x*.045+id*7.3,g.y*.55+id*3.1); w.y+=.9*fbm(w*vec2(1.,.6)); float f=fbm(w*vec2(1.,3.2)); float ring=.5+.5*sin(26.*(f+.12*w.y));
+    vec3 col=mix(vec3(.36,.175,.075),vec3(.52,.29,.135),ring*.55+.45*fbm(g*vec2(.35,7.)+id)); col*=.82+.28*fbm(g*vec2(.05,.09)+id*2.); coat=.35; rough=.38;
+    float worn=smoothstep(.55,.0,hs.y-abs(q.y))*step(.5,ln.z); return mix(col,vec3(.60,.38,.20),worn*.5); }
+  if(kind==1){ // a sleeve with its record
+    if(ln.y>.5){ float s=abs(q.z)/hs.z; return s>.52?mix(c.rgb,vec3(.75,.70,.62),.35):vec3(.012); }
+    vec3 col=c.rgb; float n=fbm(q.xy*.5+id*5.); col*=.86+.24*n; float r=length(q.xy); 
+    col=mix(col,col*1.25+.02,.35*smoothstep(.9,.0,abs(r-15.))*vn(q.xy*1.7+id)); // where the record has rubbed
+    float e=min(hs.x-abs(q.x),hs.y-abs(q.y)); col=mix(col,vec3(.62,.56,.47),.34*smoothstep(.38,.0,e)*smoothstep(.25,.75,vn(q.xy*.55+id)));
+    if(c.a>0.&&ln.z>.5){ vec3 lab=c.a<1.5?vec3(.66,.36,.12):c.a<2.5?vec3(.10,.27,.31):vec3(.75,.73,.68);
+      if(r<5.1){ col=lab*(.9+.2*n); if(abs(r-3.4)<.06) col*=.75; if(r<.36) col=vec3(.01); if(q.y>1.2&&q.y<2.4&&abs(q.x)<2.2) col=mix(col,vec3(.05),.8); if(q.y<-1.6&&q.y>-1.9&&abs(q.x)<2.6) col=mix(col,vec3(.05),.6); if(q.y<-2.3&&q.y>-2.55&&abs(q.x)<1.8) col=mix(col,vec3(.05),.6); }
+      if(r>=5.1&&r<5.75){ col=vec3(.012); coat=1.; rough=.2; } if(r>=5.75&&r<5.95) col*=.55; }
+    else coat=max(coat,.25); rough=min(rough,.4); return col; }
+  if(kind==2){ // the divider card
+    float on=step(5.,c.a); float row=mod(c.a,5.); vec3 col=vec3(.030,.031,.034)*(.9+.2*fbm(q.xy*.7+id)); if(h.ln.z>.5){ vec2 uv=vec2(q.x/hs.x*.5+.5,(hs.y-q.y)/10.); if(uv.y<1.&&uv.y>0.) col=mix(col,mix(vec3(.26),vec3(.86,.84,.79),on),texture(uText,vec2(uv.x,(row+uv.y)/5.)).r); }
+    coat=.8; rough=.35; return col; }
+  if(kind==3){ float d=max(abs(q.x)-hs.x,abs(q.y)-hs.y); coat=1.; rough=.3; return mix(vec3(.028,.029,.032),vec3(.46,.33,.16),step(-.32,d)); }
+  return c.rgb; }
+vec3 cosine(vec3 n){ float z=1.-2.*rnd(),a=6.2831853*rnd(),r=sqrt(max(0.,1.-z*z)); return normalize(n+vec3(r*cos(a),r*sin(a),z)*.9999); }
+void main(){ ivec2 px=ivec2(gl_FragCoord.xy); st=uint(px.x)*1973u+uint(px.y)*9277u+uint(uFrame)*26699u+1u; rnd();
+  vec3 f=normalize(uAt-uEye),r=normalize(cross(f,vec3(0,1,0))),u=cross(r,f); float dist=length(uAt-uEye); vec3 sum=vec3(0);
+  for(int s=0;s<SPP;s++){ vec2 p=(gl_FragCoord.xy+vec2(rnd(),rnd())-.5-uRes*.5)/(uRes.x*.5)*uHalfW; vec3 ro=uEye,rd=normalize(f*dist+r*p.x+u*p.y),thr=vec3(1),c=vec3(0);
+    for(int b=0;b<5;b++){ Hit h=trace(ro,rd); if(h.id==-1){ c+=thr*(b==0?vec3(.02):sky(rd)); break; }
+      vec3 hp=ro+rd*h.t; float coat,rough; vec3 col=paint(h,coat,rough); vec3 n=h.n; float F=(.04+.96*pow(1.-max(0.,dot(n,-rd)),5.))*coat;
+      if(rnd()<F){ vec3 m=normalize(reflect(rd,n)); rd=normalize(m+rough*rough*(vec3(rnd(),rnd(),rnd())*2.-1.)*1.4); if(dot(rd,n)<0.) rd=reflect(rd,n); } else { thr*=col; rd=cosine(n); }
+      ro=hp+n*2e-3; if(b>1){ float k=max(thr.x,max(thr.y,thr.z)); if(rnd()>k) break; thr/=k; } }
+    sum+=min(c,vec3(12.)); }
+  o=vec4(sum,float(SPP))+texelFetch(uPrev,px,0); }
+</script>
+<script id="show" type="x">#version 300 es
+precision highp float; uniform sampler2D uPrev; out vec4 o;
+void main(){ vec4 a=texelFetch(uPrev,ivec2(gl_FragCoord.xy),0); vec3 c=a.rgb/a.a*.40; c=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14); o=vec4(pow(clamp(c,0.,1.),vec3(1./2.2)),1.); }
+</script>
+<script>
+const q=new URLSearchParams(location.search), W=+q.get('w')||1720, H=+q.get('h')||660, FRAMES=+q.get('n')||40, FULL=(q.get('full')||'11000');
+window.done=false; window.err='';
+const cv=document.createElement('canvas'); cv.width=W; cv.height=H; document.body.append(cv);
+const NAMES=['Serato','Traktor','rekordbox','Apple Music','A folder'];
+const PITCH=35.2, X0=-2*PITCH, FB=20.5, BB=31, D=13.5;
+let seed=11; const R=()=>{ seed=(seed*16807)%2147483647; return seed/2147483647; };
+const box=[]; const add=(c,h,kind,col=[.5,.5,.5],lean=0,roll=0,x=0)=>box.push(...c,kind,...h,0,...col,x,Math.cos(lean),Math.sin(lean),Math.cos(roll),Math.sin(roll));
+const wide=2.5*PITCH+.9;
+add([0,FB/2,D],[wide,FB/2,.75],0); add([0,BB/2,-D],[wide,BB/2,.75],0); add([0,.9,0],[wide,.7,D-.8],0);
+for(let i=0;i<=5;i++){ const end=i===0||i===5; add([X0+(i-.5)*PITCH,(end?FB+3:FB-1.5)/2,0],[.75,(end?FB+3:FB-1.5)/2,D-.76],0); }
+const COL=[[.055,.05,.05],[.47,.33,.20],[.60,.56,.48],[.36,.06,.05],[.05,.09,.18],[.09,.17,.13],[.50,.32,.07],[.10,.21,.25],[.24,.10,.16],[.30,.30,.29]];
+for(let i=0;i<5;i++){ const x=X0+i*PITCH, on=FULL[i]==='1';
+  const cl=-.17, ch=41; add([x,1.7+ch/2*Math.cos(cl),-D+7.6+ch/2*Math.sin(cl)],[15.9,ch/2,.14],2,[.7,.7,.7],cl,0,on?i+5:i);
+  add([x,FB/2+.1,D+.85],[13.2,6.9,.16],3);
+  if(!on) continue;
+  const n=20; for(let k=0;k<n;k++){ const z=D-2.1-k*.86, lean=-(.40-k*.0113)+(R()-.5)*.006, up=R()*1.0+(R()<.14?2.2:0), front=k===0;
+    const h=15.6, c=front?(i===0?COL[0]:COL[1]):COL[Math.floor(R()*COL.length)];
+    add([x+(R()-.5)*1.3,1.7+up+h*Math.cos(lean),z+h*Math.sin(lean)],[15.6,h,.19],1,c,lean,front?.004:(R()-.5)*.016,front?(i===0?1:2):0); } }
+const N=box.length/16;
+const EL=31*Math.PI/180, DIST=640, AT=[0,18.6,0], HALF=93.5;
+const EYE=[0,AT[1]+DIST*Math.sin(EL),DIST*Math.cos(EL)];
+// where a point of the crate is in the picture, 0…1
+function project(p){ const f=AT.map((a,i)=>(a-EYE[i])/DIST), u=[0,f[2]*-1,f[1]], v=p.map((a,i)=>a-EYE[i]); const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; const z=dot(v,f)/DIST; return [ (v[0]/z/HALF+1)/2, .5-dot(v,u)/z/HALF*(W/H)/2 ]; }
+window.places=[0,1,2,3,4].map(i=>({name:NAMES[i],board:project([X0+i*PITCH,FB/2,D+.75]),top:project([X0+i*PITCH,FB,D+.75]),bottom:project([X0+i*PITCH,0,D+.75])}));
+try{
+const g=cv.getContext('webgl2',{preserveDrawingBuffer:true,powerPreference:'high-performance'}); if(!g.getExtension('EXT_color_buffer_float')) throw 'no float';
+const sh=(t,s)=>{ const x=g.createShader(t); g.shaderSource(x,s); g.compileShader(x); if(!g.getShaderParameter(x,g.COMPILE_STATUS)) throw g.getShaderInfoLog(x); return x; };
+const prog=fs=>{ const p=g.createProgram(); g.attachShader(p,sh(g.VERTEX_SHADER,'#version 300 es\nvoid main(){ vec2 p=vec2(gl_VertexID%2*4-1,gl_VertexID/2*4-1); gl_Position=vec4(p,0,1); }')); g.attachShader(p,sh(g.FRAGMENT_SHADER,fs)); g.linkProgram(p); if(!g.getProgramParameter(p,g.LINK_STATUS)) throw g.getProgramInfoLog(p); return p; };
+const SPP=8, P=prog(document.getElementById('fs').textContent.replaceAll('SPP',SPP)), Q=prog(document.getElementById('show').textContent);
+const tex=(i,w,h,int,fmt,type,data,lin)=>{ const t=g.createTexture(); g.activeTexture(g.TEXTURE0+i); g.bindTexture(g.TEXTURE_2D,t); if(data&&data.width) g.texImage2D(g.TEXTURE_2D,0,int,fmt,type,data); else g.texImage2D(g.TEXTURE_2D,0,int,w,h,0,fmt,type,data); for(const k of [g.TEXTURE_MIN_FILTER,g.TEXTURE_MAG_FILTER]) g.texParameteri(g.TEXTURE_2D,k,lin?g.LINEAR:g.NEAREST); g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE); g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE); return t; };
+const T=document.createElement('canvas'); T.width=1024; T.height=5*322; const c=T.getContext('2d'); c.fillStyle='#000'; c.fillRect(0,0,T.width,T.height); c.fillStyle='#fff'; c.textAlign='center'; c.textBaseline='middle'; c.font='800 142px -apple-system, "SF Pro Display", sans-serif'; NAMES.forEach((n,i)=>c.fillText(n,512,i*322+138,960));
+tex(4,4,N,g.RGBA32F,g.RGBA,g.FLOAT,new Float32Array(box)); tex(5,0,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,T,true);
+const two=[0,1].map(i=>{ const t=tex(i,W,H,g.RGBA32F,g.RGBA,g.FLOAT,null), f=g.createFramebuffer(); g.bindFramebuffer(g.FRAMEBUFFER,f); g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,t,0); return f; });
+g.bindVertexArray(g.createVertexArray()); g.viewport(0,0,W,H); g.enable(g.SCISSOR_TEST);
+const U=(p,n)=>g.getUniformLocation(p,n); g.useProgram(P); g.uniform1i(U(P,'uBox'),4); g.uniform1i(U(P,'uText'),5); g.uniform2f(U(P,'uRes'),W,H); g.uniform1i(U(P,'uN'),N); g.uniform3fv(U(P,'uEye'),EYE); g.uniform3fv(U(P,'uAt'),AT); g.uniform1f(U(P,'uHalfW'),HALF);
+let n=0; const px=new Uint8Array(4);
+// a strip at a time, so the Mac's screen never waits for this
+async function go(){ for(;n<FRAMES;n++){ g.useProgram(P); g.uniform1i(U(P,'uPrev'),n%2); g.uniform1i(U(P,'uFrame'),n); g.bindFramebuffer(g.FRAMEBUFFER,two[1-n%2]); for(let y=0;y<H;y+=110){ g.scissor(0,y,W,110); g.drawArrays(g.TRIANGLES,0,3); g.flush(); } g.scissor(0,0,1,1); const f=new Float32Array(4); g.readPixels(0,0,1,1,g.RGBA,g.FLOAT,f); await new Promise(r=>setTimeout(r,4)); }
+  g.bindFramebuffer(g.FRAMEBUFFER,null); g.scissor(0,0,W,H); g.useProgram(Q); g.uniform1i(U(Q,'uPrev'),n%2); g.drawArrays(g.TRIANGLES,0,3); window.picture=cv.toDataURL('image/webp',.92).split(',')[1]; window.done=true; }
+go().catch(e=>window.err=String(e));
+}catch(e){ window.err=String(e); }
+</script>

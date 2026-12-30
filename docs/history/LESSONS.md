@@ -19,6 +19,30 @@
   stopped, so the first round is reported early, the Mac runs ahead (42.7 ×
   real time, once) and drops every block until real time catches up. Compare a
   new stream's clock with real time before trusting it.
+- **An SL 3 says it lost sound a second after it did.** Its driver keeps a ring of
+  a third of a second (16 384 frames). When the Mac chokes, Dub is handed the
+  ring's old round once more, sample for sample, and only then a gap in the time
+  stamps: in the side of 2026-12-29 the repeat starts 0.9 and 1.1 s before the
+  first loss was counted, and each stumble counted three or four. So a rip's mark
+  is set 1.2 s back and losses within 3 s are one (`LossMarks`). To find such a
+  place in a file, look for samples equal to those 16 384 frames before; silence
+  there is none.
+- **What moves all the time never goes on `WaveformAppModel`.** Any published
+  change of it draws the whole window again, 80 to 150 ms with a real library in a
+  Debug build. The pitch (2026-11), the input level (2026-09-26) and the rip's
+  clock (2026-12-29) each had to be taken off it, the last after it had starved the
+  recording it was counting. A clock or a meter gets an object of its own that one
+  small view watches (`RipLive`), or reads the engine on its own layer. A test
+  window with an empty library hides it: 10 ms there.
+- **After sleep the interface is opened again, whatever the numbers say.**
+  2026-12-29, SL 3: macOS resets it while waking, the stream Dub had goes on,
+  the needles are read as always, and nothing comes out. Neither watch could
+  see it: both streams were calling, and the hole fell into the first second of
+  a stream, which is not counted. On the way down it drops out and comes back
+  several times, and each reopening played a second of music into the night. So
+  nothing is opened between `willSleep` and `didWake`, and always after
+  (`SleepWatch`). It hid behind the measuring: `sample` holds the process for
+  seconds, Dub took that for a hole and repaired itself.
 - **Never drop an `Arc<Track>` or `Box<TimecodeInput>` on the audio thread.**
   Transport changes and mid-stream re-cals bounce the displaced value back
   through a *trash channel* for main-thread disposal (`pending_disposal` +

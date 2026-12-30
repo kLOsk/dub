@@ -61,10 +61,8 @@ struct PerformancePadsView: View {
                 onLoopIn: callbacks.onLoopIn,
                 onLoopOut: callbacks.onLoopOut,
                 onExit: callbacks.onExit)
-            if state.echoEnabled {
-                EchoPadSection(
-                    engaged: state.echoEngaged, onToggle: callbacks.onEchoToggle)
-            }
+            EchoPadSection(
+                engaged: state.echoEngaged, onToggle: callbacks.onEchoToggle)
         }
     }
 
@@ -113,7 +111,7 @@ struct SirenExpertPanel: View {
     /// on them. It never read the model — only `deck` drives the render —
     /// but holding it made the panel unconstructible in a test, which is
     /// why Prep had no snapshot coverage at all. Same pattern as
-    /// `PrepRipBarState`: values in, closures out.
+    /// `RipRecordState`: values in, closures out.
     struct Callbacks {
         var onToggleExpert: () -> Void = {}
         var onDelay: (Double) -> Void = { _ in }

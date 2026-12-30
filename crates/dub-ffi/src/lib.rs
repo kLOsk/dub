@@ -716,7 +716,11 @@ pub use rip::{
 ///       [`DubEngine::controller_midi`] and [`DubEngine::controller_lights`]
 ///       take the controller's name, and a session says which outputs the
 ///       room and the headphones get ([`ControllerOuts`]).
-pub const FFI_VERSION: u32 = 112;
+///  113. **A recording survives the interface being opened again.**
+///       [`DubEngine::reconnect_rip`] does it with the side still running.
+///       `RipSessionStatus::dropout_secs` names one place for one stumble,
+///       and where the sound goes bad instead of where the driver said so.
+pub const FFI_VERSION: u32 = 113;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -8008,6 +8012,7 @@ fn open_deck_inputs(
     channels_a: &[u32],
     channels_b: Option<&[u32]>,
     sample_rate: Option<f32>,
+    lost_frames: Option<Arc<AtomicU64>>,
 ) -> Result<AudioInput, EngineError> {
     // Convert 1-based user-facing channel indices to 0-based
     // CoreAudio channel_map. Validation in `start_thru` /
@@ -8036,6 +8041,7 @@ fn open_deck_inputs(
         channel_map: Some(channel_map),
         output_pairs,
         sample_rate,
+        lost_frames,
         at_most_frames: Some(LARGEST_BUFFER_FRAMES),
         ..InputOptions::default()
     };
@@ -8067,7 +8073,8 @@ fn reconnect_audio(
     }
     let deck_b = (!channels_b.is_empty()).then_some(channels_b);
     // The decks were built at this rate, so the interface runs at it.
-    let opened = open_deck_inputs(device_name, channels_a, deck_b, Some(engine.sample_rate()));
+    let rate = Some(engine.sample_rate());
+    let opened = open_deck_inputs(device_name, channels_a, deck_b, rate, None);
     let mut input = match opened {
         Ok(input) => input,
         Err(e) => return Err((e, Some(engine))),
@@ -8085,6 +8092,56 @@ fn reconnect_audio(
         let e = "the session has a deck this connection has no channels for".to_owned();
         return Err((EngineError::AudioStartFailed(e), Some(engine)));
     }
+    restart_output(engine, device_name, routing, output_device_uid).map(|output| (output, input))
+}
+
+/// [`reconnect_audio`] for a side being recorded
+/// ([`DubEngine::reconnect_rip`]): deck A's live record on a new stream,
+/// with whatever writes it down still attached.
+fn reconnect_rip_audio(
+    mut engine: Box<Engine>,
+    device_name: &str,
+    routing: &dub_audio::PerformanceRouting,
+    channels: &[u32],
+    output_device_uid: Option<String>,
+) -> Result<(AudioOutput, AudioInput), ReconnectError> {
+    let silent_from = std::time::Instant::now();
+    if channels.len() != 2 || channels.contains(&0) {
+        return Err((
+            EngineError::InvalidChannels(channels.to_vec()),
+            Some(engine),
+        ));
+    }
+    let rate = engine.sample_rate();
+    let lost = engine.thru_loss_count(0);
+    let mut input = match open_deck_inputs(device_name, channels, None, Some(rate), lost.clone()) {
+        Ok(input) => input,
+        Err(e) => return Err((e, Some(engine))),
+    };
+    let on_deck_a = input
+        .take_consumer_pair(0)
+        .is_some_and(|rx| engine.reconnect_thru_source(0, rx).is_ok());
+    if !on_deck_a {
+        let e = "no record is being recorded to go on with".to_owned();
+        return Err((EngineError::AudioStartFailed(e), Some(engine)));
+    }
+    let output = restart_output(engine, device_name, routing, output_device_uid)?;
+    if let Some(lost) = lost {
+        // The record went on turning, so this is missing from the side too.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let missed =
+            ((DRIVER_LETS_GO + silent_from.elapsed()).as_secs_f64() * f64::from(rate)) as u64;
+        lost.fetch_add(missed, Ordering::Relaxed);
+    }
+    Ok((output, input))
+}
+
+fn restart_output(
+    engine: Box<Engine>,
+    device_name: &str,
+    routing: &dub_audio::PerformanceRouting,
+    output_device_uid: Option<String>,
+) -> Result<AudioOutput, ReconnectError> {
     let (output_channels, output_routing) = session_output_routing(routing);
     let output_opts = OutputOptions {
         channels: output_channels,
@@ -8095,13 +8152,12 @@ fn reconnect_audio(
         at_most_frames: Some(LARGEST_BUFFER_FRAMES),
         ..OutputOptions::default()
     };
-    match AudioOutput::restart(engine, &output_opts, output_routing) {
-        Ok(output) => Ok((output, input)),
-        Err((e, engine)) => Err((
+    AudioOutput::restart(engine, &output_opts, output_routing).map_err(|(e, engine)| {
+        (
             EngineError::AudioStartFailed(format!("starting output: {e}")),
             engine,
-        )),
-    }
+        )
+    })
 }
 
 /// Open the input device, build the engine, and attach the chosen
@@ -8125,7 +8181,7 @@ fn start_thru_inner(
     rip_record_tap: bool,
 ) -> Result<RunningState, EngineError> {
     // ----- 1 + 2. Open the input ------------------------------------
-    let mut input = open_deck_inputs(device_name, channels_a, channels_b, None)?;
+    let mut input = open_deck_inputs(device_name, channels_a, channels_b, None, None)?;
     let input_sr_f32 = input.sample_rate();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let input_sr = input_sr_f32 as u32;
@@ -9013,7 +9069,8 @@ mod tests {
         // takes `pressed`, `quick_scratch_record`, `peaks_repeat_secs`.
         // 111→112: `controller_learn` and the calls around it,
         // `ControllerOuts`, the device in `controller_midi` / `_lights`.
-        assert_eq!(FFI_VERSION, 112);
+        // 112→113: `reconnect_rip`.
+        assert_eq!(FFI_VERSION, 113);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {
@@ -13290,6 +13347,10 @@ mod library_ffi_tests {
         assert!(engine.audio_heartbeat().is_none());
         let err = engine
             .reconnect_performance("SL 3".into(), vec![3, 4], vec![5, 6], None)
+            .unwrap_err();
+        assert!(matches!(err, EngineError::NotRunning), "got {err:?}");
+        let err = engine
+            .reconnect_rip("SL 3".into(), vec![3, 4], None)
             .unwrap_err();
         assert!(matches!(err, EngineError::NotRunning), "got {err:?}");
     }

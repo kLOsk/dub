@@ -154,6 +154,8 @@ struct StatusStrip: View {
     var openCrashReport: (() -> Void)? = nil
     /// There is a new version (`UpdateDesk`); `nil` when there is none.
     var openUpdate: (() -> Void)? = nil
+    /// An interface Dub does not know has both its records (`InterfaceDesk`).
+    var interfaceOffer: InterfaceOfferLine? = nil
     /// The full-screen window dots (`WindowDots`). Only the live strip
     /// shows them: the snapshot suite runs inside a Dub that is itself full
     /// screen, and a picture of the strip must not depend on that.
@@ -177,6 +179,9 @@ struct StatusStrip: View {
             }
             if let openUpdate {
                 StripChip.update(open: openUpdate)
+            }
+            if let interfaceOffer {
+                StripChip.interface(interfaceOffer.name, open: interfaceOffer.open)
             }
             Spacer(minLength: 0)
             if let modeSwitch = state.modeSwitch {
@@ -462,6 +467,7 @@ struct StatusStripContainer: View {
     var showsMap: Bool = true
     var openCrashReport: (() -> Void)? = nil
     var openUpdate: (() -> Void)? = nil
+    var interfaceOffer: InterfaceOfferLine? = nil
     let openPreferences: () -> Void
     let openAbout: () -> Void
 
@@ -497,6 +503,7 @@ struct StatusStripContainer: View {
             onToggleMap: onToggleMap,
             openCrashReport: openCrashReport,
             openUpdate: openUpdate,
+            interfaceOffer: interfaceOffer,
             showsWindowDots: true)
             .onAppear(perform: refresh)
             .onReceive(tick) { _ in refresh() }
