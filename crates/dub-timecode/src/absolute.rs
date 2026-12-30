@@ -330,7 +330,7 @@ impl AbsoluteTracker {
     /// pressings. Serato builds 2a/2b/cd validators (both vinyl sides +
     /// the Control CD), Traktor MK1 both sides of Traktor Scratch, and
     /// the tracker locks whichever the signal matches. Returns `None` for
-    /// Traktor MK2, whose bitstream is not public.
+    /// Traktor MK2, whose bitstream Dub does not read yet.
     ///
     /// Traktor MK1 (2026-11-24) needed nothing format-specific: the bit
     /// is read off the whole phasor's magnitude, so xwax's channel and

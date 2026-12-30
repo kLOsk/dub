@@ -108,6 +108,16 @@ impl Open {
     }
 }
 
+/// Every output of an interface we know: the decks are not on its first pair
+/// (an SL 3 has them on 3 to 6), and a tone on that one is heard by nobody.
+fn output_channels(device: Option<&str>) -> u32 {
+    device
+        .and_then(crate::device_profiles::match_device)
+        .map_or(OutputOptions::default().channels, |known| {
+            known.output_channels
+        })
+}
+
 /// Input first, as Dub does: the output runs on the clock it settled.
 fn open(args: &Args) -> Result<Open> {
     let input = args
@@ -131,6 +141,7 @@ fn open(args: &Args) -> Result<Open> {
         args.rate,
         &OutputOptions {
             device_name: args.device.clone(),
+            channels: output_channels(args.device.as_deref()),
             at_most_frames: Some(512),
             ..OutputOptions::default()
         },
@@ -223,6 +234,13 @@ fn once(args: &Args) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tone_reaches_the_decks_of_an_interface() {
+        assert_eq!(output_channels(Some("SL 3")), 6);
+        assert_eq!(output_channels(Some("MacBook Pro Speakers")), 2);
+        assert_eq!(output_channels(None), 2);
+    }
 
     #[test]
     fn the_defaults_are_the_stalls_that_broke_the_sl3() {

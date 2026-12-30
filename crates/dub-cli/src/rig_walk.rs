@@ -26,7 +26,9 @@ use crate::rig_coach::{
 };
 use crate::rig_listen::{Platter, Reading, BLOCK};
 
-const USAGE: &str = "usage: dub rig-walk [--device NAME] [--from STEP] [--list] [--mute]\n\
+const USAGE: &str =
+    "usage: dub rig-walk [--open] [--device NAME] [--from STEP] [--list] [--mute]\n\
+     --open              only what the first walk left open\n\
      [--take FILE.wav]   run it on a recording of both decks instead of the interface";
 
 const CHECKLIST: &str = "docs/RIG-CHECKLIST.md";
@@ -38,6 +40,9 @@ const TAKES: &str = "testdata/rig-takes";
 enum Goal {
     /// Nothing the record could tell: the question comes with the step.
     Asked,
+    /// The same, answered on this record only: the other is being worked on,
+    /// or it is a real one that says nothing.
+    AskedOf(Deck),
     /// The record plays this long without a break.
     Plays(f64),
     /// It falls silent, a lift or a hand, and plays on.
@@ -61,6 +66,17 @@ enum Deck {
     Left,
     Right,
     Both,
+}
+
+impl Deck {
+    /// Whether the left (0) or right (1) turntable is meant.
+    fn is(self, deck: usize) -> bool {
+        match self {
+            Self::Left => deck == 0,
+            Self::Right => deck == 1,
+            Self::Both => true,
+        }
+    }
 }
 
 struct Step {
@@ -91,6 +107,30 @@ const fn step(
         covers,
     }
 }
+
+/// One talk from hello to thank you.
+struct Round {
+    hello: &'static str,
+    steps: &'static [Step],
+    /// Seconds before a step is said again, and at last left out.
+    patience: f64,
+}
+
+static WHOLE: Round = Round {
+    hello: HELLO,
+    steps: STEPS,
+    patience: 50.0,
+};
+
+/// What the first walk left open (2026-12-28), needle on record. The rest of
+/// the short list has Dub closed, the Mac asleep or a side being ripped, and
+/// stays with `make rig-short`.
+static OPEN: Round = Round {
+    hello: "The tests that are still open. Both decks on T C, a track with a steady beat on each. \
+         Hold the record still for yes, pull it back for no.",
+    steps: OPEN_STEPS,
+    patience: 90.0,
+};
 
 const HELLO: &str = "Dub timecode test. About fifteen minutes, and you only need the records. \
      Both decks on T C, key lock on, and a track with a steady beat on each.";
@@ -282,6 +322,145 @@ const STEPS: &[Step] = &[
     ),
 ];
 
+const OPEN_STEPS: &[Step] = &[
+    step(
+        "needle down",
+        Deck::Left,
+        Goal::Plays(4.0),
+        "Put the needle on the left record, and let it play. The right record stands still.",
+        None,
+        &[],
+    ),
+    step(
+        "quick scratch, tune playing",
+        Deck::Left,
+        Goal::Turns(8),
+        "Left deck playing, right one standing. Press a quick scratch pad on the left deck, and scratch it. Then let it play.",
+        Some("Did the song play on from the right deck, by itself, on INT?"),
+        &["A Quick Scratch pad on a playing deck"],
+    ),
+    step(
+        "quick scratch off",
+        Deck::Left,
+        Goal::AskedOf(Deck::Left),
+        "Press the same pad again.",
+        Some("Is the song back on the left deck, and the right deck as it was before?"),
+        &["A Quick Scratch pad on a playing deck"],
+    ),
+    step(
+        "quick scratch, tune stopped",
+        Deck::Left,
+        Goal::Breaks,
+        "Now hold the left record still for three seconds. Press the pad while it stands. Look at the right deck, then let go.",
+        Some("Did the song go over standing still, with the right deck still on T C?"),
+        &["a deck that has stood for three seconds"],
+    ),
+    step(
+        "the other record starts it",
+        Deck::Right,
+        Goal::Plays(4.0),
+        "Needle on the right record, and let it play.",
+        Some("Did the song start with the record?"),
+        &["a deck that has stood for three seconds"],
+    ),
+    step(
+        "instant double",
+        Deck::Both,
+        Goal::AskedOf(Deck::Left),
+        "Quick scratch off. On the left deck, switch a loop and key lock on. Then make an instant double on the right.",
+        Some("Do both decks play the same, in the same loop, with key lock on both? Answer on the left record."),
+        &["Instant double with a loop and key lock on"],
+    ),
+    step(
+        "master stays",
+        Deck::Right,
+        Goal::Turns(8),
+        "Loops off. The left tune plays. Start another one on the right, in the headphones. Push it, brake it and scratch it. Then let it play.",
+        Some("Did master stay on the left deck?"),
+        &["One tune plays, start the next in the headphones"],
+    ),
+    step(
+        "master moves",
+        Deck::Left,
+        Goal::Breaks,
+        "Hold the left record for three seconds, and let go.",
+        Some("Did master move to the right deck?"),
+        &["One tune plays, start the next in the headphones"],
+    ),
+    step(
+        "siren and another app",
+        Deck::Left,
+        Goal::Asked,
+        "Hold a siren key, and switch to another app with command tab while you hold it. Then come back to Dub.",
+        Some("Did the siren stop when you switched?"),
+        &["Hold a siren key and switch to another app"],
+    ),
+    step(
+        "snares",
+        Deck::Left,
+        Goal::Asked,
+        "Preferences, F X. Try each of the three snares over the tune, with the dub knob from dry to full.",
+        Some("Are they fat, with no metal in the tail, and not too loud against the tune?"),
+        &["Snare over a tune"],
+    ),
+    step(
+        "laser",
+        Deck::Left,
+        Goal::Asked,
+        "Hold the laser over the tune.",
+        Some("Does it fire on the beat until you let go?"),
+        &["Snare over a tune"],
+    ),
+    step(
+        "plugs swapped",
+        Deck::Left,
+        Goal::AskedOf(Deck::Right),
+        "Left channel down on the mixer. Swap the two phono plugs of the left turntable, left for right. Play it, and press calibrate. The right record plays too, it takes your answer.",
+        Some("Does the left deck play forward, and does the signal panel say in amber that the plugs are swapped? Answer on the right record."),
+        &["Swap the left and right phono plugs"],
+    ),
+    step(
+        "plugs back",
+        Deck::Left,
+        Goal::AskedOf(Deck::Right),
+        "Put the two plugs back, play it, and press calibrate again.",
+        Some("Is the amber line gone? Answer on the right record."),
+        &["Swap the left and right phono plugs"],
+    ),
+    step(
+        "cable, and wait",
+        Deck::Both,
+        Goal::Replugged,
+        "Left deck on T C, right deck on INT, both playing. Pull the U S B cable of the interface. Wait until Dub says it is gone. Then plug it back in.",
+        Some("Did a message say so, and did both decks keep their track and play on by themselves?"),
+        &["One deck on INT, one on TC, both playing"],
+    ),
+    step(
+        "cable, another port",
+        Deck::Both,
+        Goal::Replugged,
+        "Pull it again while both play, and plug it into another U S B port.",
+        Some("Did both decks play on by themselves again?"),
+        &["plug it back into another"],
+    ),
+    step(
+        "real record",
+        Deck::Right,
+        Goal::AskedOf(Deck::Left),
+        "Last two. Put a real record on the right deck, set it to through, and drop the needle. The left record plays on, it takes your answer.",
+        Some("Is the sound there with the needle, with no delay? Answer on the left record."),
+        &["Drop a real record"],
+    ),
+    step(
+        "lines on a real record",
+        Deck::Right,
+        Goal::AskedOf(Deck::Left),
+        "Let it play until the tempo is solid. Then watch its beat lines for a while.",
+        Some("Do the lines sit on the kicks and hold still, and does the tempo lamp flash on the beat? Answer on the left record."),
+        &["Once the BPM is solid"],
+    ),
+];
+
 /// What the records did since the step came up.
 #[derive(Debug, Clone, Copy, Default)]
 struct Hands {
@@ -341,7 +520,7 @@ impl Hands {
 
     fn did(&self, goal: Goal) -> bool {
         match goal {
-            Goal::Asked => true,
+            Goal::Asked | Goal::AskedOf(_) => true,
             Goal::Plays(secs) => self.steady >= secs,
             Goal::Breaks => self.broke && self.steady >= 2.0,
             Goal::Turns(times) => self.turns >= times && self.steady >= 2.0,
@@ -446,6 +625,7 @@ struct Line {
 
 /// The walk itself: no device, no voice, no clock of its own.
 struct Walk {
+    round: &'static Round,
     at: usize,
     stage: Stage,
     begun: bool,
@@ -459,15 +639,14 @@ struct Walk {
     answers: Vec<(usize, Verdict)>,
 }
 
-/// Before a step is said again, and before it is left out.
-const PATIENCE: f64 = 50.0;
 /// The first step waits for someone to walk over to the decks.
 const PATIENCE_AT_FIRST: f64 = 120.0;
 const REMINDERS: u32 = 3;
 
 impl Walk {
-    fn new(from: usize) -> Self {
+    fn new(round: &'static Round, from: usize) -> Self {
         Self {
+            round,
             at: from,
             stage: Stage::Doing,
             begun: false,
@@ -482,15 +661,18 @@ impl Walk {
     }
 
     fn step(&self) -> Option<&'static Step> {
-        STEPS.get(self.at)
+        self.round.steps.get(self.at)
     }
 
     /// One reading of the left (0) or right (1) record.
     fn hear(&mut self, deck: usize, reading: Reading) {
         let Some(step) = self.step() else { return };
         self.hands[deck].feel(reading, step.goal);
-        let listens =
-            self.stage == Stage::Asking || matches!(step.goal, Goal::HeldStill | Goal::PulledBack);
+        let listens = match (self.stage, step.goal) {
+            (_, Goal::AskedOf(own)) => own.is(deck),
+            (_, Goal::HeldStill | Goal::PulledBack) | (Stage::Asking, _) => true,
+            _ => false,
+        };
         if self.begun && listens {
             if let Some(said) = self.signs[deck].feel(reading) {
                 self.said = Some(said);
@@ -516,7 +698,7 @@ impl Walk {
         let step = self.step()?;
         if !self.begun {
             self.begun = true;
-            let hello = if self.at == 0 { HELLO } else { "" };
+            let hello = if self.at == 0 { self.round.hello } else { "" };
             return Some(self.come_up(hello));
         }
         self.was_gone |= !plugged;
@@ -551,7 +733,7 @@ impl Walk {
         let patience = if self.at == 0 {
             PATIENCE_AT_FIRST
         } else {
-            PATIENCE
+            self.round.patience
         };
         if now - since < patience {
             return None;
@@ -581,7 +763,7 @@ impl Walk {
             };
         };
         let mut says = format!("{lead} {}", step.says).trim().to_string();
-        if let (Goal::Asked, Some(asks)) = (step.goal, step.asks) {
+        if let (Goal::Asked | Goal::AskedOf(_), Some(asks)) = (step.goal, step.asks) {
             self.stage = Stage::Asking;
             let _ = write!(says, " Take your time. Then tell me. {asks}");
         }
@@ -629,10 +811,10 @@ impl Walk {
 }
 
 /// The steps that ask about an item.
-fn steps_for(item: &Item) -> Vec<usize> {
-    (0..STEPS.len())
+fn steps_for(round: &Round, item: &Item) -> Vec<usize> {
+    (0..round.steps.len())
         .filter(|&s| {
-            STEPS[s]
+            round.steps[s]
                 .covers
                 .iter()
                 .any(|words| item.text.contains(words))
@@ -642,10 +824,14 @@ fn steps_for(item: &Item) -> Vec<usize> {
 
 /// The checklist items a walk settles: failed if any of its steps failed,
 /// passed if all of them passed, and otherwise left for `make rig`.
-fn settle(items: &[Item], answers: &[(usize, Verdict)]) -> BTreeMap<String, (Verdict, String)> {
+fn settle(
+    round: &Round,
+    items: &[Item],
+    answers: &[(usize, Verdict)],
+) -> BTreeMap<String, (Verdict, String)> {
     let mut out = BTreeMap::new();
     for item in items {
-        let steps = steps_for(item);
+        let steps = steps_for(round, item);
         if steps.is_empty() {
             continue;
         }
@@ -659,7 +845,7 @@ fn settle(items: &[Item], answers: &[(usize, Verdict)]) -> BTreeMap<String, (Ver
         let failed: Vec<&str> = steps
             .iter()
             .filter(|s| given(s) == Some(Verdict::Fail))
-            .map(|&s| STEPS[s].name)
+            .map(|&s| round.steps[s].name)
             .collect();
         if !failed.is_empty() {
             let note = format!("walk: no at {}", failed.join(", "));
@@ -798,6 +984,7 @@ impl Tape {
 }
 
 struct Args {
+    round: &'static Round,
     device: Option<String>,
     from: usize,
     list: bool,
@@ -807,6 +994,7 @@ struct Args {
 
 fn parse_args(args: &[String]) -> Result<Args> {
     let mut out = Args {
+        round: &WHOLE,
         device: None,
         from: 0,
         list: false,
@@ -821,19 +1009,22 @@ fn parse_args(args: &[String]) -> Result<Args> {
                 .ok_or_else(|| anyhow!("{flag} expects a value"))
         };
         match flag.as_str() {
+            "--open" => out.round = &OPEN,
             "--list" => out.list = true,
             "--mute" => out.mute = true,
             "--device" => out.device = Some(value()?),
             "--take" => out.take = Some(PathBuf::from(value()?)),
             "--from" => {
                 let step: usize = value()?.parse().context("--from not a number")?;
-                if !(1..=STEPS.len()).contains(&step) {
-                    bail!("--from is a step from 1 to {}", STEPS.len());
-                }
-                out.from = step - 1;
+                out.from = step.checked_sub(1).context("--from counts from 1")?;
             }
             other => bail!("unknown rig-walk argument: {other}\n{USAGE}"),
         }
+    }
+    // After the loop: which round it is may come behind it.
+    let steps = out.round.steps.len();
+    if out.from >= steps {
+        bail!("--from is a step from 1 to {steps}");
     }
     Ok(out)
 }
@@ -846,7 +1037,7 @@ fn parse_args(args: &[String]) -> Result<Args> {
 pub(crate) fn run(args: &[String]) -> Result<()> {
     let args = parse_args(args)?;
     if args.list {
-        for (n, step) in STEPS.iter().enumerate() {
+        for (n, step) in args.round.steps.iter().enumerate() {
             println!("{:>3}  {}", n + 1, step.says);
             if let Some(asks) = step.asks {
                 println!("     {asks}");
@@ -861,7 +1052,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         .filter(|i| i.tag == "hands")
         .collect();
     if let Some(take) = &args.take {
-        return replay(take, &items, args.from);
+        return replay(take, &items, args.round, args.from);
     }
 
     let (device, _) = recording_device(args.device.as_deref())
@@ -891,7 +1082,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
 
     let mut platters = [Platter::new(rate), Platter::new(rate)];
     let mut blocks = [vec![0.0; BLOCK * 2], vec![0.0; BLOCK * 2]];
-    let mut walk = Walk::new(args.from);
+    let mut walk = Walk::new(args.round, args.from);
     let clock = Instant::now();
     println!("listening to {device}; recording {}", tape_path.display());
     while walk.step().is_some() {
@@ -906,7 +1097,10 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         if let Some(line) = walk.tick(clock.elapsed().as_secs_f64(), voice.speaking(), plugged) {
             let now = stall_dumps(stalls_in.as_deref());
             for stall in now.difference(&stalls_seen) {
-                tape.note(&format!("stall during {}: {stall}", STEPS[step].name))?;
+                tape.note(&format!(
+                    "stall during {}: {stall}",
+                    args.round.steps[step].name
+                ))?;
                 stalls.push((step, stall.clone()));
             }
             stalls_seen = now;
@@ -930,7 +1124,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         };
         tape.note(&format!("{side}: {record}{plugs}"))?;
     }
-    let summary = summary(&walk.answers);
+    let summary = summary(&walk);
     tape.note(&summary)?;
     println!("{summary}\nwritten to {}", run_file.display());
     voice.say(&format!("That was it. {summary} Thank you."));
@@ -938,12 +1132,12 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn summary(answers: &[(usize, Verdict)]) -> String {
+fn summary(walk: &Walk) -> String {
     let named = |v: Verdict| -> Vec<&str> {
-        answers
+        walk.answers
             .iter()
             .filter(|(_, a)| *a == v)
-            .map(|(s, _)| STEPS[*s].name)
+            .map(|(s, _)| walk.round.steps[*s].name)
             .collect()
     };
     let mut out = format!("{} good.", named(Verdict::Pass).len());
@@ -965,12 +1159,15 @@ fn write_run(
     take: &Path,
     stalls: &[(usize, String)],
 ) -> Result<()> {
-    let settled = settle(items, &walk.answers);
+    let settled = settle(walk.round, items, &walk.answers);
     if settled.is_empty() {
         return Ok(());
     }
     let during = |id: &str| -> Vec<String> {
-        let steps = items.iter().find(|i| i.id == id).map(steps_for);
+        let steps = items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|item| steps_for(walk.round, item));
         let steps = steps.unwrap_or_default();
         let own = stalls.iter().filter(|(at, _)| steps.contains(at));
         own.map(|(_, name)| name.clone()).collect()
@@ -1000,7 +1197,7 @@ fn speech_secs(line: &str) -> f64 {
 }
 
 /// The walk over a recording of both decks: nothing is spoken or written.
-fn replay(take: &Path, items: &[Item], from: usize) -> Result<()> {
+fn replay(take: &Path, items: &[Item], round: &'static Round, from: usize) -> Result<()> {
     let mut reader =
         hound::WavReader::open(take).with_context(|| format!("opening {}", take.display()))?;
     let spec = reader.spec();
@@ -1021,18 +1218,18 @@ fn replay(take: &Path, items: &[Item], from: usize) -> Result<()> {
                 .collect::<Result<_, _>>()?
         }
     };
-    let walk = walk_through(&samples, spec.sample_rate as f32, from, |secs, says| {
+    let walk = Walk::new(round, from);
+    let walk = walk_through(&samples, spec.sample_rate as f32, walk, |secs, says| {
         println!("{secs:>7.1} s  {says}");
     });
-    println!("{}", summary(&walk.answers));
-    for (id, (verdict, note)) in settle(items, &walk.answers) {
+    println!("{}", summary(&walk));
+    for (id, (verdict, note)) in settle(round, items, &walk.answers) {
         println!("{} {id} {note}", verdict.word());
     }
     Ok(())
 }
 
-fn walk_through(both: &[f32], rate: f32, from: usize, mut said: impl FnMut(f64, &str)) -> Walk {
-    let mut walk = Walk::new(from);
+fn walk_through(both: &[f32], rate: f32, mut walk: Walk, mut said: impl FnMut(f64, &str)) -> Walk {
     let mut platters = [Platter::new(rate), Platter::new(rate)];
     let mut quiet_from = 0.0;
     for (n, frames) in both.chunks_exact(BLOCK * 4).enumerate() {
@@ -1081,13 +1278,17 @@ mod tests {
 
     impl Dj {
         fn new(from: usize) -> Self {
+            Self::on(&WHOLE, from)
+        }
+
+        fn on(round: &'static Round, from: usize) -> Self {
             Self {
                 records: [
                     Generator::new(Format::SeratoCv02, SR),
                     Generator::new(Format::TraktorMk2, SR),
                 ],
                 platters: [Platter::new(SR), Platter::new(SR)],
-                walk: Walk::new(from),
+                walk: Walk::new(round, from),
                 now: 0.0,
                 quiet_from: 0.0,
                 plugged: true,
@@ -1136,7 +1337,7 @@ mod tests {
         fn does(&mut self, step: &Step) {
             let deck = usize::from(step.deck == Deck::Right);
             match step.goal {
-                Goal::Asked => {}
+                Goal::Asked | Goal::AskedOf(_) => {}
                 Goal::Plays(secs) => self.play(self.quiet_from - self.now + secs + 0.5),
                 Goal::Breaks | Goal::HeldStill => self.moves(deck, 1.0, |_| 0.0),
                 Goal::PulledBack => self.moves(deck, 0.8, |_| -0.9),
@@ -1159,20 +1360,25 @@ mod tests {
         }
 
         fn says(&mut self, yes: bool) {
+            self.says_on(0, yes);
+        }
+
+        fn says_on(&mut self, deck: usize, yes: bool) {
             let speed = if yes { 0.0 } else { -0.8 };
-            self.moves(0, 0.8, |_| speed);
+            self.moves(deck, 0.8, |_| speed);
         }
     }
 
     /// Does every step, and answers no to the ones named.
-    fn walk_with(no: &[&str]) -> Dj {
-        let mut dj = Dj::new(0);
+    fn walk_with(round: &'static Round, no: &[&str]) -> Dj {
+        let mut dj = Dj::on(round, 0);
         dj.play(0.1);
-        for (n, step) in STEPS.iter().enumerate() {
+        for (n, step) in round.steps.iter().enumerate() {
             assert_eq!(dj.walk.at, n, "{}: {:?}", step.name, dj.heard.last());
             dj.does(step);
             if step.asks.is_some() {
-                dj.says(!no.contains(&step.name));
+                let on = usize::from(step.goal == Goal::AskedOf(Deck::Right));
+                dj.says_on(on, !no.contains(&step.name));
             }
         }
         dj
@@ -1180,14 +1386,14 @@ mod tests {
 
     #[test]
     fn a_whole_walk_without_a_key() {
-        let dj = walk_with(&["right lift", "siren let go"]);
+        let dj = walk_with(&WHOLE, &["right lift", "siren let go"]);
         assert!(dj.walk.step().is_none());
         for (at, verdict) in &dj.walk.answers {
             let no = ["right lift", "siren let go"].contains(&STEPS[*at].name);
             let want = if no { Verdict::Fail } else { Verdict::Pass };
             assert_eq!(*verdict, want, "{}", STEPS[*at].name);
         }
-        let settled = settle(&hands_items(), &dj.walk.answers);
+        let settled = settle(&WHOLE, &hands_items(), &dj.walk.answers);
         let (verdict, note) = settled
             .iter()
             .find(|(id, _)| {
@@ -1201,6 +1407,41 @@ mod tests {
             (verdict, note.as_str()),
             (Verdict::Fail, "walk: no at right lift")
         );
+    }
+
+    #[test]
+    fn the_open_ones_without_a_key() {
+        let dj = walk_with(&OPEN, &["plugs back"]);
+        assert!(dj.walk.step().is_none());
+        let settled = settle(&OPEN, &hands_items(), &dj.walk.answers);
+        let failed: Vec<&str> = settled
+            .values()
+            .filter(|(verdict, _)| *verdict == Verdict::Fail)
+            .map(|(_, note)| note.as_str())
+            .collect();
+        assert_eq!(failed, ["walk: no at plugs back"]);
+        assert_eq!(settled.len(), 11);
+    }
+
+    /// The left turntable with its plugs swapped runs backwards, and stands
+    /// still while they are changed: neither is the answer asked of the right.
+    #[test]
+    fn the_deck_being_worked_on_does_not_answer() {
+        let at = OPEN_STEPS
+            .iter()
+            .position(|s| s.name == "plugs swapped")
+            .expect("in the list");
+        let mut dj = Dj::on(&OPEN, at - 1);
+        dj.play(8.0);
+        dj.says(true);
+        assert_eq!(dj.walk.at, at);
+        dj.turn(4.0, |_| [0.0, 1.0]);
+        dj.turn(4.0, |_| [-1.0, 1.0]);
+        dj.turn(1.0, |_| [0.0, 1.0]);
+        dj.play(3.0);
+        assert_eq!(dj.walk.at, at, "{:?}", dj.walk.answers);
+        dj.says_on(1, true);
+        assert_eq!(dj.walk.answers.last(), Some(&(at, Verdict::Pass)));
     }
 
     #[test]
@@ -1259,7 +1500,7 @@ mod tests {
                 .count()
                 >= 3
         );
-        let settled = settle(&hands_items(), &dj.walk.answers);
+        let settled = settle(&WHOLE, &hands_items(), &dj.walk.answers);
         assert!(
             settled.is_empty(),
             "a step left out settles nothing: {settled:?}"
@@ -1269,7 +1510,7 @@ mod tests {
     #[test]
     fn every_step_answers_an_item_of_the_checklist() {
         let items = hands_items();
-        for step in STEPS {
+        for step in STEPS.iter().chain(OPEN_STEPS) {
             assert_eq!(step.asks.is_none(), step.covers.is_empty(), "{}", step.name);
             for words in step.covers {
                 let found = items.iter().filter(|i| i.text.contains(words)).count();
@@ -1287,6 +1528,9 @@ mod tests {
             (args.device.as_deref(), args.from, args.mute),
             (Some("SL 3"), 3, true)
         );
+        let open = parse(&["--from", "17", "--open"]).expect("valid");
+        assert_eq!((open.round.steps.len(), open.from), (17, 16));
+        assert!(parse(&["--from", "18", "--open"]).is_err());
         assert!(parse(&["--from", "0"]).is_err());
         assert!(parse(&["--from", "99"]).is_err());
         assert!(parse(&["--loud"]).is_err());

@@ -112,7 +112,7 @@ rig-short:
 
 # The timecode items of that list with no key to press: a voice says what to
 # do, the records say when it is done, and hold / pull back answers yes / no.
-# make rig-walk WALK='--from 9', WALK=--list.
+# make rig-walk WALK='--from 9', WALK=--list; WALK=--open is what the first walk left.
 rig-walk:
 	cargo run -q -p dub-cli -- rig-walk $(WALK)
 

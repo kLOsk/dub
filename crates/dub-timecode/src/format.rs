@@ -57,8 +57,12 @@ pub enum Format {
     /// bug 923389): the MK2 carrier is functionally a 2.5 kHz sine,
     /// quadrature stereo, and decodes through the standard CV02-
     /// style algorithm once the carrier frequency is right.
-    /// Absolute-mode would need reverse-engineering of the offset-
-    /// bitstream — out of scope for v1.
+    /// The record does carry its position (Traktor's absolute mode runs
+    /// on it); Dub does not read it yet. Mixxx describes it: a 110-bit
+    /// LFSR, one bit per cycle, read off the slope between cycles
+    /// because the pickup lets the offset sag
+    /// (<https://mixxx.org/news/2025-08-27-dvs-internals-pt3/>). Reading
+    /// it needs a recording of the real record, which we do not have.
     TraktorMk2,
 }
 
@@ -94,10 +98,9 @@ impl Format {
     /// seconds. v1 doesn't use this (relative mode only) but exposing
     /// it keeps the type honest about future absolute-mode work.
     ///
-    /// MK1 uses a 23-bit code (xwax `traktor_a.bits`); MK2's bit count
-    /// is unknown publicly — the offset modulation hasn't been fully
-    /// reverse-engineered. Pinned to 23 here as a placeholder that
-    /// matches MK1 until someone validates MK2's bitstream.
+    /// MK1 uses a 23-bit code (xwax `traktor_a.bits`); MK2's is
+    /// 110 bits, which does not fit the trackers here. Pinned to 23 as a
+    /// placeholder until its bitstream is read ([`Self::TraktorMk2`]).
     #[must_use]
     pub fn position_bits(self) -> u32 {
         match self {
@@ -123,9 +126,9 @@ impl Format {
     /// - Traktor MK1 (`traktor_a`): 23-bit, taps `0x41040`, seed
     ///   `0x134503` (decoded since 2026-11-24; the tracker also tries
     ///   side B).
-    /// - Traktor MK2: offset modulation, bitstream not publicly
-    ///   reverse-engineered → `None` (absolute auto-disabled; relative
-    ///   decode still works).
+    /// - Traktor MK2: offset modulation, bitstream not read by
+    ///   Dub yet → `None` (absolute auto-disabled; relative decode still
+    ///   works).
     #[must_use]
     pub fn lfsr_taps(self) -> Option<u32> {
         match self {

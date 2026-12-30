@@ -153,7 +153,9 @@ the items without the voice.
 items with a number behind their tag, by their numbers and not by their
 sections. `n` is a pass with a line of text to it, for the items that say
 *note*, and `g` runs the command an item brings with it. Ticked items are left
-out of both; `RIG=--all` reads them too.
+out of both; `RIG=--all` reads them too. The three MWM Phase
+items are in it because Daniel wants them in the round (2026-12-30); 1.0 goes out
+without them if they fail, since Phase is beta and off by default.
 
 Except for sections 7 and 9, each item is also recorded: every input of the
 interface, from the moment the item comes up to its answer, into
@@ -209,9 +211,9 @@ picks one when two are plugged in.
       loaded**.
 - [x] `hands` SL 3, control vinyl on inputs 1/2 and 3/4, both decks on TC →
       both lock from the records themselves.
-- [ ] `hands` Audio 6 with Traktor MK2 vinyl (and MK1 if you have it), both
-      decks on TC → both lock.
-- [ ] `hands 4` Swap the left and right phono plugs of deck A's turntable,
+- [ ] `hands 16` SL 3 or Audio 6 with Traktor MK1 vinyl, both decks on TC →
+      both lock, and the SIGNAL panel says TRAKTOR MK1.
+- [x] `hands 4` Swap the left and right phono plugs of deck A's turntable,
       press CALIBRATE with the record playing → the deck plays forward and
       the SIGNAL panel says in amber that the plugs are swapped. Put them
       back, press CALIBRATE again → the amber line is gone.
@@ -234,6 +236,18 @@ picks one when two are plugged in.
       steady play; the zoom holds through stop and scratch and follows the
       fader; the playhead traces the scratch strokes. Real vinyl's noise is
       not in it: the `hands` items above stay.
+- [ ] `hands` SL 3 or Audio 6 with Traktor MK2 vinyl, both decks on TC → both
+      lock, and the SIGNAL panel says TRAKTOR MK2, speed only. No release waits
+      for it: there is no MK2 record here yet (Daniel, 2026-12-29).
+- [ ] `hands 17` MWM Phase (beta), Phase Manager on Serato, the receiver's
+      outputs into inputs 1/2 and 3/4 switched to LINE, Preferences ▸ Beta ▸
+      *Count Phase's signal* on, both decks on TC, platters at 33 with the pitch
+      at 0 → the SIGNAL panel says PHASE · 33, Counted, and the BPM reads the
+      track's own.
+- [ ] `hands 18` MWM Phase: juggle, scratch and spin back for a few minutes → the
+      sample is still under the sticker.
+- [ ] `hands 19` MWM Phase: switch one remote off while its deck plays, wait, and
+      switch it on again → note what the deck does in between and after.
 
 ## 3. Playback, waveform, phase meter
 
@@ -250,11 +264,11 @@ picks one when two are plugged in.
       of it on the other.
 - [x] `hands` Key lock at a pitched platter, on music → no warble.
 - [ ] `robot` Drag the strip up → the track moves forward.
-- [ ] `robot` Preferences ▸ Alpha: *Alpha features* and *Following beat grid* on.
+- [ ] `robot` Preferences ▸ Alpha: *Following beat grid* on.
       Load a live-band track (roots reggae, soul) → the beat lines are unevenly
       spaced. Load a drum-machine track → an even grid. Switch it off, load the
       live track again → the even grid is back.
-- [ ] `hands 8` Preferences ▸ Alpha: *Alpha features* and *Following beat grid* on.
+- [ ] `hands 8` Preferences ▸ Alpha: *Following beat grid* on.
       Play a few of your own live-band tracks → the lines sit on the band's
       beats through the track. Note any track where they wobble or hop.
 
@@ -288,7 +302,7 @@ picks one when two are plugged in.
 - [x] `hands` Echo out the running tune, then drop the next one on a repeat, at
       another tempo → the echo bends once and goes on at the new tempo, in time;
       **MASTER** moves to the new deck while the old record still turns.
-- [ ] `hands 5` One tune plays, start the next in the headphones and push, brake and
+- [x] `hands 5` One tune plays, start the next in the headphones and push, brake and
       scratch both → **MASTER** stays with the first. Hold the first record for
       two seconds → it moves.
 - [ ] `loop` Echo Out on a THRU deck (a recorded side) → the record
@@ -304,8 +318,8 @@ picks one when two are plugged in.
 - [x] `hands` Siren, by ear over a tune: every stop of the DUB knob sounds
       right, the repeats fall on the beat, the top is a long tail and not a
       howl (2026-12-22).
-- [ ] `hands 6` Hold a siren key and switch to another app → the siren stops.
-- [ ] `hands 7` Snare over a tune, each of the three in Preferences ▸ FX, DUB from
+- [x] `hands 6` Hold a siren key and switch to another app → the siren stops.
+- [x] `hands 7` Snare over a tune, each of the three in Preferences ▸ FX, DUB from
       DRY to full → fat, no metal in the tail, not too loud against the tune.
       Hold Laser → it fires on the beat until the key comes up.
 - [ ] `suite` Samples sent to A, to B and to both → heard there and nowhere else,
@@ -315,6 +329,13 @@ picks one when two are plugged in.
       tune plays on from the other deck in its loop and its key, held at the press or
       not; from a stopped deck it goes over stopped, and the other record starts
       it. Release gives it back where it would be by then.
+- [x] `hands` A Quick Scratch pad on a playing deck, the other record standing →
+      the song plays on from the other deck, which goes to INT. The same pad
+      again → the song is back, and the other deck is as it was.
+- [x] `hands` The same from a deck that has stood for three seconds → the song
+      goes over standing still, the other deck stays on TC, and its record
+      starts the song.
+- [x] `hands` Instant double with a loop and key lock on → both go along.
 - [x] `hands` Quick Scratch with a record → it feels right under the hand.
 - [x] `hands` Quick Scratch a short word for a minute, letting the platter carry
       it round → the sound is back at the same place on the platter every turn,
@@ -424,10 +445,13 @@ and its import all stay inside the scratch folder.
 
 - [ ] `loop` PREP · REC · PERF: REC arms; the side starts → recording
       starts on the music (needle-drop auto-start); run-out → it stops.
-- [ ] `hands 11` REC armed, drop a real needle → recording starts on the
+- [x] `hands 11` REC armed, drop a real needle → recording starts on the
       music; run-out → it stops. Once per cut.
 - [ ] `hands 12` Look at the side you just ripped, with nothing else running
-      meanwhile → no **DROPOUT** in the bar or the review.
+      meanwhile → no **DROPOUT** in the panel or the review.
+- [ ] `hands` SL 3, while a side is recorded: open the Mac's search and type →
+      if it stumbles, one **DROPOUT** for it, the sound is right again within
+      five seconds, and the recording goes on.
 - [ ] `loop` While recording, dragging a library track onto a deck is refused.
 - [ ] `loop` Review: the tracklist splits sensibly; edit titles, artist, genre
       (suggestions from the library, a new genre accepted) → fields
@@ -451,11 +475,11 @@ and its import all stay inside the scratch folder.
       INPUT meters move (one dead meter = a dead channel), and the strip's
       waveform keeps building past the first ten seconds (the 2026-11-14
       bug: black after ~11 s).
-- [ ] `hands 9` Drop a real record → no latency you can hear against the
+- [x] `hands 9` Drop a real record → no latency you can hear against the
       needle.
 - [ ] `loop` *The side so far* grows left to right against minute marks;
       the side ends → it stays drawn; the next side → it starts over.
-- [ ] `hands 10` Once the BPM is solid → dashed beat lines below the playhead, faint
+- [x] `hands 10` Once the BPM is solid → dashed beat lines below the playhead, faint
       ones above sitting on the kicks; the TEMPO lamp flashes on the beat.
       Note if the lines sit early or late against the kicks. With the BPM
       solid the lines **hold still** — no hopping half a beat and
@@ -479,29 +503,29 @@ and its import all stay inside the scratch folder.
 
 - [ ] `suite` The interface gone and not back at the first three tries → the engine
       comes out whole, and the record carries on from where it was.
-- [ ] `hands 1` One deck on INT, one on TC, both playing. Pull the interface's
+- [x] `hands 1` One deck on INT, one on TC, both playing. Pull the interface's
       USB cable → a plate says it is gone, both tracks stay on their decks.
       Plug it back → the INT deck plays on from where it stopped, the TC deck
       as soon as the needle reads. Note how many seconds it took.
 - [x] `hands` The same with a quick slip: out and straight back in. The music is
       back by itself within a few seconds.
-- [ ] `hands 2` Pull it again while both decks play, and plug it back into another
+- [x] `hands 2` Pull it again while both decks play, and plug it back into another
       USB port → the same.
-- [ ] `hands 14` Dub closed, both decks' channels up on the mixer, not loud. Press G:
+- [x] `hands 14` Dub closed, both decks' channels up on the mixer, not loud. Press G:
       a tone plays and the Mac stumbles, a little longer each time, four times
       (`dub stall-check --with-input --tone --ladder`) → some seconds after each
       stumble the tone stops for a moment and comes back clean, and it is never gone
       longer than 3 seconds. Note from which length it was rough before that.
 - [x] `hands` A deck playing on the SL 3, then PREP and straight back to PERF,
       five times → sound within 3 s each time, never the long silence.
-- [ ] `hands 3` Sleep and wake the Mac with Dub running → both decks are still
+- [x] `hands 3` Sleep and wake the Mac with Dub running → both decks are still
       loaded and the sound comes back by itself without artefacts.
-- [ ] `hands 15` Quit Dub, unplug the SL 3, launch, plug it in → no long freeze; the
+- [x] `hands 15` Quit Dub, unplug the SL 3, launch, plug it in → no long freeze; the
       decks come up.
 - [ ] `loop` 60 minutes of the takes and scripted presses, then quit →
       no crash, no orphan processes (`pgrep -l Dub` is empty), no stall
       dumps.
-- [ ] `hands 13` After your own session, quit Dub → it closes at once, and macOS says
+- [x] `hands 13` After your own session, quit Dub → it closes at once, and macOS says
       nothing about a crash.
 
 ## 10. Prep mode (built-in output, no interface)
