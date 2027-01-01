@@ -86,6 +86,11 @@
     "global": {
       "anchors": [
         {
+          "anchor": "Website",
+          "href": "https://dubvinyl.com",
+          "icon": "record-vinyl"
+        },
+        {
           "anchor": "Download",
           "href": "https://github.com/kLOsk/dub/releases/latest",
           "icon": "download"
@@ -110,6 +115,11 @@
       "href": "https://github.com/kLOsk/dub"
     }
   },
+  "seo": {
+    "metatags": {
+      "canonical": "https://docs.dubvinyl.com"
+    }
+  },
   "contextual": {
     "options": [
       "copy",
@@ -120,6 +130,7 @@
   },
   "footer": {
     "socials": {
+      "website": "https://dubvinyl.com",
       "github": "https://github.com/kLOsk/dub"
     }
   }

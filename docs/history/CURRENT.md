@@ -129,7 +129,7 @@ gate is local-only because GitHub CI has no macOS app job.
 - **C-30, the poll's Swift-side allocations, have a baseline**
   (`PollAllocationTests`, numbers on C-30 in `UI-BACKLOG.md`).
 - **The DJ manual** (2026-11-16): `site/`, a Mintlify site published from
-  `main` at https://dub-3ccc829c.mintlify.site. Writing rules in
+  `main` at https://docs.dubvinyl.com. Writing rules in
   `site/AGENTS.md`; UI words are copied from `apple/Dub/`, so a renamed
   label means a manual edit in the same change.
 

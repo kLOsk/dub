@@ -9,7 +9,7 @@ Free and open source, for the Mac.
 
 <a href="https://github.com/kLOsk/dub/releases/latest/download/Dub-macOS-universal.zip"><img src="docs/images/download.svg" alt="Download Dub for Mac, the latest version" width="350"></a>
 
-[**Manual**](https://dub-3ccc829c.mintlify.site) &nbsp;·&nbsp; [**What's new**](https://github.com/kLOsk/dub/releases/latest) &nbsp;·&nbsp; [**Hardware**](#hardware) &nbsp;·&nbsp; [**Build it**](#build-it-yourself)
+[**Website**](https://dubvinyl.com) &nbsp;·&nbsp; [**Manual**](https://docs.dubvinyl.com) &nbsp;·&nbsp; [**What's new**](https://github.com/kLOsk/dub/releases/latest) &nbsp;·&nbsp; [**Hardware**](#hardware) &nbsp;·&nbsp; [**Build it**](#build-it-yourself)
 
 [![Latest version](https://img.shields.io/github/v/release/kLOsk/dub?label=latest&color=C49157&labelColor=14161B)](https://github.com/kLOsk/dub/releases/latest)
 [![macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-5A8088?labelColor=14161B)](#get-dub)
@@ -147,7 +147,7 @@ Press the red button to change the record. The echo holds the beat while you cue
 the next one in your headphones. Press it again and the record is in.
 
 It is new and off by default. Switch it on in **Preferences ▸ Alpha**, then read
-[the manual page](https://dub-3ccc829c.mintlify.site/dub-fx).
+[the manual page](https://docs.dubvinyl.com/dub-fx).
 
 <br clear="right">
 
@@ -196,7 +196,7 @@ vinyl on each turntable, and a mixer with line inputs.
 | **Other MIDI controllers** | Buttons and knobs, once mapped | Built, not yet tried with a real one |
 
 Other class-compliant interfaces should work: pick each deck's channels in
-**Preferences ▸ Audio** ([how to set one up](https://dub-3ccc829c.mintlify.site/hardware#setting-up-your-interface)).
+**Preferences ▸ Audio** ([how to set one up](https://docs.dubvinyl.com/hardware#setting-up-your-interface)).
 If yours is new to Dub, the guide offers to send its channels in, so the next
 version knows it.
 

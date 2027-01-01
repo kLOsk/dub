@@ -30,7 +30,7 @@ struct OnboardingSheet: View {
     @State private var step = GuideStep.rig
     @State private var hearing = Self.hearingNow
 
-    static let manualURL = URL(string: "https://dub-3ccc829c.mintlify.site/first-set")!
+    static let manualURL = URL(string: "https://docs.dubvinyl.com/first-set")!
     private static let microphoneSettings = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
 
