@@ -3,8 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+    # the launch page deploys on its own (pages.yml) and touches no code
+    paths-ignore: ['website/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['website/**']
 
 env:
   CARGO_TERM_COLOR: always

@@ -111,3 +111,5 @@ dist/
 skills-lock.json
 .claude/skills/design-taste-frontend
 .taste-skill/
+# the taste skill's screenshots of the launch page, made while checking it
+website/shots/

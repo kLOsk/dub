@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dub: the DJ app you play with vinyl</title>
+<meta name="description" content="Dub is a free DJ app for the Mac. Serato or Traktor timecode vinyl on your turntables plays the files on your Mac, and you mix on your own mixer.">
+<link rel="canonical" href="https://dubvinyl.com/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://dubvinyl.com/">
+<meta property="og:title" content="Dub: the DJ app you play with vinyl">
+<meta property="og:description" content="Timecode vinyl for scratch DJs and sound systems. Free and open source, for the Mac.">
+<meta property="og:image" content="https://dubvinyl.com/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#14161b">
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="name" href="#start">DUB</a><span class="run">1.0</span>
+  <nav aria-label="Main"><a href="#vinyl">Vinyl</a><a href="#keys">Try it</a><a href="#scratch">Scratch</a><a href="#match">Matching</a><a href="#siren">Siren</a><a href="#dubfx">DUB FX</a><a href="#records">Records</a><a href="#plug">Hardware</a><a href="https://dub-3ccc829c.mintlify.site">Manual</a><a href="https://github.com/kLOsk/dub">GitHub</a></nav>
+</header>
+<main>
+<section class="start" id="start">
+  <div class="words">
+    <h1>The DJ app you play with vinyl</h1>
+    <p class="lead">Put <strong>Serato or Traktor timecode vinyl</strong> on your turntables, and the tunes on your Mac do what the record does. Scratch it, spin it back, drop the needle. You mix on your own mixer.</p>
+    <p class="act"><a class="go" href="https://github.com/kLOsk/dub/releases/latest/download/Dub-macOS-universal.zip">Download for Mac</a><a class="also" href="https://dub-3ccc829c.mintlify.site">Read the manual</a></p>
+    <p class="small">Free and open source. macOS 13 or later, Apple Silicon and Intel.</p>
+  </div>
+  <div class="disc" id="disc" tabindex="0" role="application" aria-label="A record you can scratch. Drag it, or use the left and right arrow keys. Deck A in the app window follows.">
+    <div class="spin" id="spin"><i class="tape"></i><img src="img/label.webp" width="520" height="520" alt=""></div><i class="pin"></i>
+  </div>
+  <div class="ctl"><p>Grab the record</p><button class="sound" id="sound" type="button" aria-pressed="false">Turn the sound on</button><button id="stop" class="stop" type="button">Start / Stop</button></div>
+  <div class="win">
+    <div class="shown">
+      <img src="img/app.webp" srcset="img/app-800.webp 800w, img/app-1600.webp 1600w, img/app.webp 3120w" sizes="(max-width: 700px) 205vw, (max-width: 1456px) 94vw, 1360px" width="3120" height="1890" alt="The Dub window: Concrete Jungle on deck A and Dub 420 on deck B, both at 70 BPM, their waveforms side by side in the middle, hot cues, Quick Scratch records, loops and echo on each deck, sample pads, the dub siren and a crate of dub and roots tunes">
+      <canvas class="live a" role="img" aria-label="Deck A's waveform, moving with the record"></canvas><canvas class="live b" aria-hidden="true"></canvas><canvas class="live ph" aria-hidden="true"></canvas>
+    </div>
+  </div>
+</section>
+
+<section class="app" id="app">
+  <figure class="close"><img src="img/strips.webp" width="560" height="850" loading="lazy" alt="The middle of the Dub window: both decks at 70.0 BPM in 8A, their waveforms level, the phase meter between them in green"><b style="left:50%;top:19%">1</b><b style="left:100%;top:58%">2</b><b style="left:0;top:4%">3</b><b style="left:0;top:11.4%">4</b></figure>
+  <div>
+    <h2>Your mixer does the mixing</h2>
+    <p class="side">There’s no crossfader, EQ or gain on the screen. Each deck has its own output, and you mix with your hands. What the screen shows is what your hands need to know.</p>
+    <ol class="parts">
+      <li><h3>In time or not</h3><p>Two green marks on the line: the tunes are together. One drops below: that record is early.</p></li>
+      <li><h3>Colours you can read</h3><p>Kicks are red, snares green, hats violet. Two tunes at one tempo scroll at one speed.</p></li>
+      <li><h3>Tempo and the 1</h3><p>Every track gets a BPM and a beat grid. If the 1 is wrong, tap the number where you hear it.</p></li>
+      <li><h3>Key lock</h3><p>Click the key and it stays where it is while you move the pitch.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="vinyl" id="vinyl">
+  <h2>Keep the timecode vinyl you own</h2>
+  <p class="side">Serato or Traktor, at 33 or 45. Each deck hears which record is on it when you start, and the two don’t have to match. The lines are ten milliseconds of what the needle picks up.</p>
+  <div class="ctrl">
+    <div class="rec" style="--c:#c49157"><svg class="tone" viewBox="0 0 240 40" preserveAspectRatio="none" aria-hidden="true"><path d="M0 20.0L1 15.6L2 11.5L3 8.0L4 5.3L5 3.6L6 3.0L7 3.6L8 5.3L9 8.0L10 11.5L11 15.6L12 20.0L13 24.4L14 28.5L15 32.0L16 34.7L17 36.4L18 37.0L19 36.4L20 34.7L21 32.0L22 28.5L23 24.4L24 20.0L25 15.6L26 11.5L27 8.0L28 5.3L29 3.6L30 3.0L31 3.6L32 5.3L33 8.0L34 11.5L35 15.6L36 20.0L37 24.4L38 28.5L39 32.0L40 34.7L41 36.4L42 37.0L43 36.4L44 34.7L45 32.0L46 28.5L47 24.4L48 20.0L49 15.6L50 11.5L51 8.0L52 5.3L53 3.6L54 3.0L55 3.6L56 5.3L57 8.0L58 11.5L59 15.6L60 20.0L61 24.4L62 28.5L63 32.0L64 34.7L65 36.4L66 37.0L67 36.4L68 34.7L69 32.0L70 28.5L71 24.4L72 20.0L73 15.6L74 11.5L75 8.0L76 5.3L77 3.6L78 3.0L79 3.6L80 5.3L81 8.0L82 11.5L83 15.6L84 20.0L85 24.4L86 28.5L87 32.0L88 34.7L89 36.4L90 37.0L91 36.4L92 34.7L93 32.0L94 28.5L95 24.4L96 20.0L97 15.6L98 11.5L99 8.0L100 5.3L101 3.6L102 3.0L103 3.6L104 5.3L105 8.0L106 11.5L107 15.6L108 20.0L109 24.4L110 28.5L111 32.0L112 34.7L113 36.4L114 37.0L115 36.4L116 34.7L117 32.0L118 28.5L119 24.4L120 20.0L121 15.6L122 11.5L123 8.0L124 5.3L125 3.6L126 3.0L127 3.6L128 5.3L129 8.0L130 11.5L131 15.6L132 20.0L133 24.4L134 28.5L135 32.0L136 34.7L137 36.4L138 37.0L139 36.4L140 34.7L141 32.0L142 28.5L143 24.4L144 20.0L145 15.6L146 11.5L147 8.0L148 5.3L149 3.6L150 3.0L151 3.6L152 5.3L153 8.0L154 11.5L155 15.6L156 20.0L157 24.4L158 28.5L159 32.0L160 34.7L161 36.4L162 37.0L163 36.4L164 34.7L165 32.0L166 28.5L167 24.4L168 20.0L169 15.6L170 11.5L171 8.0L172 5.3L173 3.6L174 3.0L175 3.6L176 5.3L177 8.0L178 11.5L179 15.6L180 20.0L181 24.4L182 28.5L183 32.0L184 34.7L185 36.4L186 37.0L187 36.4L188 34.7L189 32.0L190 28.5L191 24.4L192 20.0L193 15.6L194 11.5L195 8.0L196 5.3L197 3.6L198 3.0L199 3.6L200 5.3L201 8.0L202 11.5L203 15.6L204 20.0L205 24.4L206 28.5L207 32.0L208 34.7L209 36.4L210 37.0L211 36.4L212 34.7L213 32.0L214 28.5L215 24.4L216 20.0L217 15.6L218 11.5L219 8.0L220 5.3L221 3.6L222 3.0L223 3.6L224 5.3L225 8.0L226 11.5L227 15.6L228 20.0L229 24.4L230 28.5L231 32.0L232 34.7L233 36.4L234 37.0L235 36.4L236 34.7L237 32.0L238 28.5L239 24.4L240 20.0"/></svg><h3>Serato CV02</h3><p>Position and speed, so your sticker stays put.</p><div class="half" aria-hidden="true"><i><span>Serato</span><b>CV02</b></i></div></div>
+    <div class="rec" style="--c:#5a8088"><svg class="tone" viewBox="0 0 240 40" preserveAspectRatio="none" aria-hidden="true"><path d="M0 20.0L1 11.5L2 5.3L3 3.0L4 5.3L5 11.5L6 20.0L7 28.5L8 34.7L9 37.0L10 34.7L11 28.5L12 20.0L13 11.5L14 5.3L15 3.0L16 5.3L17 11.5L18 20.0L19 28.5L20 34.7L21 37.0L22 34.7L23 28.5L24 20.0L25 11.5L26 5.3L27 3.0L28 5.3L29 11.5L30 20.0L31 28.5L32 34.7L33 37.0L34 34.7L35 28.5L36 20.0L37 11.5L38 5.3L39 3.0L40 5.3L41 11.5L42 20.0L43 28.5L44 34.7L45 37.0L46 34.7L47 28.5L48 20.0L49 11.5L50 5.3L51 3.0L52 5.3L53 11.5L54 20.0L55 28.5L56 34.7L57 37.0L58 34.7L59 28.5L60 20.0L61 11.5L62 5.3L63 3.0L64 5.3L65 11.5L66 20.0L67 28.5L68 34.7L69 37.0L70 34.7L71 28.5L72 20.0L73 11.5L74 5.3L75 3.0L76 5.3L77 11.5L78 20.0L79 28.5L80 34.7L81 37.0L82 34.7L83 28.5L84 20.0L85 11.5L86 5.3L87 3.0L88 5.3L89 11.5L90 20.0L91 28.5L92 34.7L93 37.0L94 34.7L95 28.5L96 20.0L97 11.5L98 5.3L99 3.0L100 5.3L101 11.5L102 20.0L103 28.5L104 34.7L105 37.0L106 34.7L107 28.5L108 20.0L109 11.5L110 5.3L111 3.0L112 5.3L113 11.5L114 20.0L115 28.5L116 34.7L117 37.0L118 34.7L119 28.5L120 20.0L121 11.5L122 5.3L123 3.0L124 5.3L125 11.5L126 20.0L127 28.5L128 34.7L129 37.0L130 34.7L131 28.5L132 20.0L133 11.5L134 5.3L135 3.0L136 5.3L137 11.5L138 20.0L139 28.5L140 34.7L141 37.0L142 34.7L143 28.5L144 20.0L145 11.5L146 5.3L147 3.0L148 5.3L149 11.5L150 20.0L151 28.5L152 34.7L153 37.0L154 34.7L155 28.5L156 20.0L157 11.5L158 5.3L159 3.0L160 5.3L161 11.5L162 20.0L163 28.5L164 34.7L165 37.0L166 34.7L167 28.5L168 20.0L169 11.5L170 5.3L171 3.0L172 5.3L173 11.5L174 20.0L175 28.5L176 34.7L177 37.0L178 34.7L179 28.5L180 20.0L181 11.5L182 5.3L183 3.0L184 5.3L185 11.5L186 20.0L187 28.5L188 34.7L189 37.0L190 34.7L191 28.5L192 20.0L193 11.5L194 5.3L195 3.0L196 5.3L197 11.5L198 20.0L199 28.5L200 34.7L201 37.0L202 34.7L203 28.5L204 20.0L205 11.5L206 5.3L207 3.0L208 5.3L209 11.5L210 20.0L211 28.5L212 34.7L213 37.0L214 34.7L215 28.5L216 20.0L217 11.5L218 5.3L219 3.0L220 5.3L221 11.5L222 20.0L223 28.5L224 34.7L225 37.0L226 34.7L227 28.5L228 20.0L229 11.5L230 5.3L231 3.0L232 5.3L233 11.5L234 20.0L235 28.5L236 34.7L237 37.0L238 34.7L239 28.5L240 20.0"/></svg><h3>Traktor MK1</h3><p>Position and speed, the same as Serato.</p><div class="half" aria-hidden="true"><i><span>Traktor</span><b>MK1</b></i></div></div>
+    <div class="rec" style="--c:#5a8088"><svg class="tone" viewBox="0 0 240 40" preserveAspectRatio="none" aria-hidden="true"><path d="M0 20.0L1 9.6L2 3.6L3 4.3L4 11.5L5 22.2L6 32.0L7 36.8L8 34.7L9 26.5L10 15.6L11 6.5L12 3.0L13 6.5L14 15.6L15 26.5L16 34.7L17 36.8L18 32.0L19 22.2L20 11.5L21 4.3L22 3.6L23 9.7L24 20.0L25 30.4L26 36.4L27 35.7L28 28.5L29 17.8L30 8.0L31 3.2L32 5.3L33 13.5L34 24.4L35 33.5L36 37.0L37 33.5L38 24.4L39 13.5L40 5.3L41 3.2L42 8.0L43 17.8L44 28.5L45 35.7L46 36.4L47 30.4L48 20.0L49 9.6L50 3.6L51 4.3L52 11.5L53 22.2L54 32.0L55 36.8L56 34.7L57 26.5L58 15.6L59 6.5L60 3.0L61 6.5L62 15.6L63 26.5L64 34.7L65 36.8L66 32.0L67 22.2L68 11.5L69 4.3L70 3.6L71 9.6L72 20.0L73 30.4L74 36.4L75 35.7L76 28.5L77 17.8L78 8.0L79 3.2L80 5.3L81 13.5L82 24.4L83 33.5L84 37.0L85 33.5L86 24.4L87 13.5L88 5.3L89 3.2L90 8.0L91 17.8L92 28.5L93 35.7L94 36.4L95 30.4L96 20.0L97 9.6L98 3.6L99 4.3L100 11.5L101 22.2L102 32.0L103 36.8L104 34.7L105 26.5L106 15.6L107 6.5L108 3.0L109 6.5L110 15.6L111 26.5L112 34.7L113 36.8L114 32.0L115 22.2L116 11.5L117 4.3L118 3.6L119 9.7L120 20.0L121 30.4L122 36.4L123 35.7L124 28.5L125 17.8L126 8.0L127 3.2L128 5.3L129 13.5L130 24.4L131 33.5L132 37.0L133 33.5L134 24.4L135 13.5L136 5.3L137 3.2L138 8.0L139 17.8L140 28.5L141 35.7L142 36.4L143 30.3L144 20.0L145 9.6L146 3.6L147 4.3L148 11.5L149 22.2L150 32.0L151 36.8L152 34.7L153 26.5L154 15.6L155 6.5L156 3.0L157 6.5L158 15.6L159 26.5L160 34.7L161 36.8L162 32.0L163 22.2L164 11.5L165 4.3L166 3.6L167 9.6L168 20.0L169 30.3L170 36.4L171 35.7L172 28.5L173 17.8L174 8.0L175 3.2L176 5.3L177 13.5L178 24.4L179 33.5L180 37.0L181 33.5L182 24.4L183 13.5L184 5.3L185 3.2L186 8.0L187 17.8L188 28.5L189 35.7L190 36.4L191 30.3L192 20.0L193 9.6L194 3.6L195 4.3L196 11.5L197 22.2L198 32.0L199 36.8L200 34.7L201 26.5L202 15.6L203 6.5L204 3.0L205 6.5L206 15.6L207 26.5L208 34.7L209 36.8L210 32.0L211 22.2L212 11.5L213 4.3L214 3.6L215 9.6L216 20.0L217 30.4L218 36.4L219 35.7L220 28.5L221 17.8L222 8.0L223 3.2L224 5.3L225 13.5L226 24.4L227 33.5L228 37.0L229 33.5L230 24.4L231 13.5L232 5.3L233 3.2L234 8.0L235 17.8L236 28.5L237 35.7L238 36.4L239 30.3L240 20.0"/></svg><h3>Traktor MK2</h3><p>Speed only for now, and not tried on a real pressing yet.</p><div class="half" aria-hidden="true"><i><span>Traktor</span><b>MK2</b></i></div></div>
+  </div>
+</section>
+
+<section class="wireless" id="wireless">
+  <div>
+    <h2>Or no needle at all</h2>
+    <p class="side">MWM Phase works too. The remote goes over the spindle, on any record you like, and Dub follows it. There’s no needle, so nothing can skip.</p>
+    <dl>
+      <dt>Your sticker stays put</dt><dd>Dub counts the signal instead of guessing from the speed, so a sample is still at your sticker after a juggle.</dd>
+      <dt>It plugs in where the turntables did</dt><dd>The receiver goes into the line inputs of your interface. Dub hears that it’s Phase and names it.</dd>
+      <dt>If the signal drops</dt><dd>Your tune plays on by itself at the same speed, and Dub tells you. Take it back when you’re ready.</dd>
+    </dl>
+    <p class="small">Tested with a Phase Essential on a Serato SL 3.</p>
+  </div>
+  <div class="air">
+    <img class="box2" src="img/phase-receiver.webp" width="552" height="860" loading="lazy" alt="The Phase receiver with docks A and B. Remote B is charging, remote A is on the record.">
+    <div class="plat" role="img" aria-label="A record with a Phase remote over the spindle, its blue light on. Drag it round."><div class="spin2"><img src="img/phase-label.webp" width="520" height="520" loading="lazy" alt=""></div></div>
+  </div>
+</section>
+
+<section class="keys" id="keys">
+  <div class="say">
+    <h2>Try a deck <span class="kb">with your keyboard</span><span class="tp">right here</span></h2>
+    <ol class="lessons">
+      <li data-g="cue"><button type="button" aria-expanded="false"><b>Hot cues</b><span class="kb"><kbd>1</kbd><i>to</i><kbd>5</kbd></span></button><p>Jump anywhere, as often as you like. Eight a track, with names, and the ones you set in Serato, Traktor or rekordbox are there already.</p></li>
+      <li data-g="loop"><button type="button" aria-expanded="false"><b>Loops</b><span class="kb"><kbd>W</kbd><kbd>E</kbd><kbd>R</kbd></span></button><p>LOOP repeats the beats you <strong>just heard</strong>. ÷2 and ×2 make it shorter and longer, and LOOP again lets go.</p></li>
+      <li data-g="echo"><button type="button" aria-expanded="false"><b>Echo out</b><span class="kb"><kbd>T</kbd></span></button><p>Takes the tune away and lets its next beat ring. Press it again and the tune is back.</p></li>
+    </ol>
+    <p class="kb">Your right hand has the same on <kbd>6</kbd> to <kbd>0</kbd>, <kbd>U</kbd> <kbd>I</kbd> <kbd>O</kbd> and <kbd>Y</kbd>. In the app it plays deck B, and you can move every key.</p>
+    <p class="tp">In the app these are keys on your Mac: the left hand plays deck A, the right hand deck B.</p>
+  </div>
+  <div class="booth">
+    <div class="deck">
+      <div class="info"><i class="badge">A</i><button type="button" class="play" data-do="play" aria-label="Start"><svg viewBox="0 0 12 12" aria-hidden="true"><path class="p1" d="M3 1.5v9l7-4.5z"/><path class="p2" d="M2.5 1.5h2.4v9H2.5zM7 1.5h2.4v9H7z"/></svg></button><p><span class="name">Speaker Box</span><span class="sub">Made for this page</span></p></div>
+      <p class="clock"><span class="gone">00:00</span><b class="left">−00:54</b></p>
+      <div class="map"><canvas></canvas><i class="lap"></i><i class="head"></i></div>
+      <p class="cap" style="--c:#fa5c9e"><b>Hot cues</b></p>
+      <div class="cues"><button type="button" class="pad cue" style="--c:#d46fa8" data-g="cue" data-do="cue 0"><b>1</b><span>Intro</span></button><button type="button" class="pad cue" style="--c:#5a8fc8" data-g="cue" data-do="cue 1"><b>2</b><span>Bass</span></button><button type="button" class="pad cue" style="--c:#6fb04a" data-g="cue" data-do="cue 2"><b>3</b><span>Chop</span></button><button type="button" class="pad cue" style="--c:#e08a3c" data-g="cue" data-do="cue 3"><b>4</b><span>Drop</span></button><button type="button" class="pad cue" style="--c:#9b6fd1" data-g="cue" data-do="cue 4"><b>5</b><span>Lead</span></button></div>
+      <div class="loops"><button type="button" class="pad loop" data-g="loop" data-do="loop 0">Loop <b class="kb">W</b></button><button type="button" class="pad by" data-g="loop" data-do="half 0" aria-label="Half the loop">÷2<i class="kb">E</i></button><span class="lens"><button type="button" data-g="loop" data-do="len 0" aria-label="Loop 1/8 beat">1/8</button><button type="button" data-g="loop" data-do="len 1" aria-label="Loop 1/4 beat">1/4</button><button type="button" data-g="loop" data-do="len 2" aria-label="Loop 1/2 beat">1/2</button><button type="button" data-g="loop" data-do="len 3" aria-label="Loop 1 beat">1</button><button type="button" data-g="loop" data-do="len 4" aria-label="Loop 2 beats">2</button><button type="button" data-g="loop" data-do="len 5" aria-label="Loop 4 beats">4</button><button type="button" data-g="loop" data-do="len 6" aria-label="Loop 8 beats">8</button><button type="button" data-g="loop" data-do="len 7" aria-label="Loop 16 beats">16</button></span><button type="button" class="pad by" data-g="loop" data-do="twice 0" aria-label="Double the loop">×2<i class="kb">R</i></button><button type="button" class="pad throw" data-g="echo" data-do="echo 0">Echo out <b class="kb">T</b></button></div>
+    </div>
+    <div class="lane"><p class="read"><b class="bpm">70.0</b><span class="keyc"><svg viewBox="0 0 10 12" aria-hidden="true"><path d="M2.6 5V3.2a2.4 2.4 0 0 1 4.7-.7"/><rect x="1" y="5" width="8" height="6" rx="1.4"/></svg>8A</span><span class="pitch">+0.0</span></p><div class="wave"><canvas role="img" aria-label="The deck’s waveform. Drag it to scratch."></canvas><span class="hint">Drag to scratch</span></div></div>
+    <div class="board" aria-hidden="true">
+      <span class="key m" style="--w:6" data-code="Escape"><b>esc</b></span><span class="key f" style="--w:4" data-code="F1"><b>F1</b></span><span class="key f" style="--w:4" data-code="F2"><b>F2</b></span><span class="key f" style="--w:4" data-code="F3"><b>F3</b></span><span class="key f" style="--w:4" data-code="F4"><b>F4</b></span><span class="key f" style="--w:4" data-code="F5"><b>F5</b></span><span class="key f" style="--w:4" data-code="F6"><b>F6</b></span><span class="key f" style="--w:4" data-code="F7"><b>F7</b></span><span class="key f" style="--w:4" data-code="F8"><b>F8</b></span><span class="key f" style="--w:4" data-code="F9"><b>F9</b></span><span class="key f" style="--w:4" data-code="F10"><b>F10</b></span><span class="key f" style="--w:4" data-code="F11"><b>F11</b></span><span class="key f" style="--w:4" data-code="F12"><b>F12</b></span><span class="key f" style="--w:4" data-code=""><b></b></span>
+      <span class="key " style="--w:4" data-code="Backquote"><b>`</b></span><span class="key  on" style="--w:4;--c:#d46fa8" data-code="Digit1" data-g="cue" data-do="cue 0"><b>1</b><i>Intro</i></span><span class="key  on" style="--w:4;--c:#5a8fc8" data-code="Digit2" data-g="cue" data-do="cue 1"><b>2</b><i>Bass</i></span><span class="key  on" style="--w:4;--c:#6fb04a" data-code="Digit3" data-g="cue" data-do="cue 2"><b>3</b><i>Chop</i></span><span class="key  on" style="--w:4;--c:#e08a3c" data-code="Digit4" data-g="cue" data-do="cue 3"><b>4</b><i>Drop</i></span><span class="key  on" style="--w:4;--c:#9b6fd1" data-code="Digit5" data-g="cue" data-do="cue 4"><b>5</b><i>Lead</i></span><span class="key  on" style="--w:4;--c:#d46fa8" data-code="Digit6" data-g="cue" data-do="cue 0"><b>6</b><i>Intro</i></span><span class="key  on" style="--w:4;--c:#5a8fc8" data-code="Digit7" data-g="cue" data-do="cue 1"><b>7</b><i>Bass</i></span><span class="key  on" style="--w:4;--c:#6fb04a" data-code="Digit8" data-g="cue" data-do="cue 2"><b>8</b><i>Chop</i></span><span class="key  on" style="--w:4;--c:#e08a3c" data-code="Digit9" data-g="cue" data-do="cue 3"><b>9</b><i>Drop</i></span><span class="key  on" style="--w:4;--c:#9b6fd1" data-code="Digit0" data-g="cue" data-do="cue 4"><b>0</b><i>Lead</i></span><span class="key " style="--w:4" data-code="Minus"><b>-</b></span><span class="key " style="--w:4" data-code="Equal"><b>=</b></span><span class="key m r" style="--w:6" data-code="Backspace"><b>delete</b></span>
+      <span class="key m" style="--w:6" data-code="Tab"><b>tab</b></span><span class="key " style="--w:4" data-code="KeyQ"><b>Q</b></span><span class="key  on" style="--w:4;--c:#4fd18b" data-code="KeyW" data-g="loop" data-do="loop 0"><b>W</b><i>Loop</i></span><span class="key  on" style="--w:4;--c:#4fd18b" data-code="KeyE" data-g="loop" data-do="half 0"><b>E</b><i>÷2</i></span><span class="key  on" style="--w:4;--c:#4fd18b" data-code="KeyR" data-g="loop" data-do="twice 0"><b>R</b><i>×2</i></span><span class="key  on" style="--w:4;--c:#a57af0" data-code="KeyT" data-g="echo" data-do="echo 0"><b>T</b><i>Echo</i></span><span class="key  on" style="--w:4;--c:#a57af0" data-code="KeyY" data-g="echo" data-do="echo 0"><b>Y</b><i>Echo</i></span><span class="key  on" style="--w:4;--c:#4fd18b" data-code="KeyU" data-g="loop" data-do="half 0"><b>U</b><i>÷2</i></span><span class="key  on" style="--w:4;--c:#4fd18b" data-code="KeyI" data-g="loop" data-do="twice 0"><b>I</b><i>×2</i></span><span class="key  on" style="--w:4;--c:#4fd18b" data-code="KeyO" data-g="loop" data-do="loop 0"><b>O</b><i>Loop</i></span><span class="key " style="--w:4" data-code="KeyP"><b>P</b></span><span class="key " style="--w:4" data-code="BracketLeft"><b>[</b></span><span class="key " style="--w:4" data-code="BracketRight"><b>]</b></span><span class="key " style="--w:4" data-code="Backslash"><b>\</b></span>
+      <span class="key m" style="--w:7" data-code="CapsLock"><b>caps lock</b></span><span class="key " style="--w:4" data-code="KeyA"><b>A</b></span><span class="key " style="--w:4" data-code="KeyS"><b>S</b></span><span class="key " style="--w:4" data-code="KeyD"><b>D</b></span><span class="key " style="--w:4" data-code="KeyF"><b>F</b></span><span class="key " style="--w:4" data-code="KeyG"><b>G</b></span><span class="key " style="--w:4" data-code="KeyH"><b>H</b></span><span class="key " style="--w:4" data-code="KeyJ"><b>J</b></span><span class="key " style="--w:4" data-code="KeyK"><b>K</b></span><span class="key " style="--w:4" data-code="KeyL"><b>L</b></span><span class="key " style="--w:4" data-code="Semicolon"><b>;</b></span><span class="key " style="--w:4" data-code="Quote"><b>'</b></span><span class="key m r" style="--w:7" data-code="Enter"><b>return</b></span>
+      <span class="key m" style="--w:9" data-code="ShiftLeft"><b>shift</b></span><span class="key " style="--w:4" data-code="KeyZ"><b>Z</b></span><span class="key " style="--w:4" data-code="KeyX"><b>X</b></span><span class="key " style="--w:4" data-code="KeyC"><b>C</b></span><span class="key " style="--w:4" data-code="KeyV"><b>V</b></span><span class="key " style="--w:4" data-code="KeyB"><b>B</b></span><span class="key " style="--w:4" data-code="KeyN"><b>N</b></span><span class="key " style="--w:4" data-code="KeyM"><b>M</b></span><span class="key " style="--w:4" data-code="Comma"><b>,</b></span><span class="key " style="--w:4" data-code="Period"><b>.</b></span><span class="key " style="--w:4" data-code="Slash"><b>/</b></span><span class="key m r" style="--w:9" data-code="ShiftRight"><b>shift</b></span>
+      <span class="key m" style="--w:4" data-code="Fn"><b>fn</b></span><span class="key m r" style="--w:4" data-code="ControlLeft"><b>⌃</b></span><span class="key m r" style="--w:4" data-code="AltLeft"><b>⌥</b></span><span class="key m r" style="--w:5" data-code="MetaLeft"><b>⌘</b></span><span class="key " style="--w:20" data-code="Space"><b></b></span><span class="key m" style="--w:5" data-code="MetaRight"><b>⌘</b></span><span class="key m" style="--w:4" data-code="AltRight"><b>⌥</b></span><span class="arrows" style="--w:12"><span class="key f al" data-code="ArrowLeft"><svg viewBox="0 0 12 12"><path d="M8 2v8L2 6z"/></svg></span><span class="key f au" data-code="ArrowUp"><svg viewBox="0 0 12 12"><path d="M2 8h8L6 2z"/></svg></span><span class="key f ad" data-code="ArrowDown"><svg viewBox="0 0 12 12"><path d="M2 4h8L6 10z"/></svg></span><span class="key f ar" data-code="ArrowRight"><svg viewBox="0 0 12 12"><path d="M4 2v8l6-4z"/></svg></span></span>
+    </div>
+  </div>
+  <div class="back">
+    <div><h3>Loops look back</h3><p>The usual LOOP button takes the next four beats, before you’ve heard them. Dub’s takes the last four. You hear something good, you press, and it’s already going round.</p></div>
+    <div class="beats" role="img" aria-label="Eight beats with LOOP pressed in the middle. Dub repeats the four before the press, not the four after it."><i class="in">1</i><i class="in">2</i><i class="in">3</i><i class="in">4</i><i>1</i><i>2</i><i>3</i><i>4</i><b>Dub loops these</b><b>LOOP pressed</b><b>Not these</b></div>
+  </div>
+</section>
+
+<section class="scratch" id="scratch">
+  <div class="say">
+    <h2>Quick Scratch</h2>
+    <p>Four sounds wait in their sleeves on each deck. Press one and the record under your hand <strong>is that sound</strong>.</p>
+    <div class="four"><button type="button" class="qs" style="--c:#c9824a" data-do="scratch 0"><canvas width="144" height="144"></canvas><span><b class="kb">A</b><u>Ahh</u></span></button><button type="button" class="qs" style="--c:#5f8fc9" data-do="scratch 1"><canvas width="144" height="144"></canvas><span><b class="kb">S</b><u>Fresh</u></span></button><button type="button" class="qs" style="--c:#6fa84f" data-do="scratch 2"><canvas width="144" height="144"></canvas><span><b class="kb">D</b><u>Ah Yeah</u></span></button><button type="button" class="qs" style="--c:#8a8f99" data-do="scratch 3"><canvas width="144" height="144"></canvas><span><b class="kb">F</b><u>Bass</u></span></button></div>
+    <p>The sound is printed round the record. The orange marker is where it starts, so it’s back under the needle every turn. Press the same sleeve again and your tune is back.</p>
+    <div class="shape"><button type="button" class="pad every" data-do="turns 0"><span>Every turn</span> <b class="kb">W</b></button><button type="button" class="pad by" data-do="deep 0" aria-label="Deeper">−<i class="kb">E</i></button><p class="tell"><span>Tone</span><i></i><b id="tone">0</b></p><button type="button" class="pad by" data-do="high 0" aria-label="Higher">+<i class="kb">R</i></button></div>
+  </div>
+  <div class="onit">
+    <p class="what" aria-live="polite">On the deck: <b>Speaker Box</b></p>
+    <canvas class="plate" role="img" aria-label="The record on the deck. Drag it round to scratch."></canvas>
+    <div class="pen"><p class="cap"><b>Your scratch</b> <span>against the beat. Up is a push, down is a pull.</span></p><canvas aria-hidden="true"></canvas></div>
+  </div>
+</section>
+
+<section class="match" id="match">
+  <div class="say">
+    <h2>It finds the next tune</h2>
+    <p>The Matching crate lists what goes with the tune that’s playing, nearest key first, out of everything in your library. Play the next tune and the list moves with you.</p>
+    <svg id="wheel" viewBox="-100 -100 200 200" aria-hidden="true"></svg>
+  </div>
+  <div class="lib">
+    <p class="mhead"><b>Matching</b><span id="mnow">Speaker Box</span><span id="mkeys"></span></p>
+    <div class="row heads" aria-hidden="true"><i></i><b>Title</b><span>Genre</span><span class="n">BPM</span><span class="k">Key</span></div>
+    <div class="rows" id="crate"></div>
+    <div class="wide">
+      <p>Tempo <span><button type="button" data-match="bpm -1" aria-label="Narrower tempo">−</button><b id="mbpm">± 3 BPM</b><button type="button" data-match="bpm 1" aria-label="Wider tempo">+</button></span></p>
+      <p>Key <span><button type="button" data-match="key -1" aria-label="Fewer key steps">−</button><b id="mkey">1 step</b><button type="button" data-match="key 1" aria-label="More key steps">+</button></span></p>
+      <p>Half and double time <button type="button" class="switch" id="mtwice" data-match="twice 0" role="switch" aria-checked="false" aria-label="Half and double time"><i></i></button></p>
+    </div>
+    <p class="small"><span id="mhow" aria-live="polite"></span> Click a tune to play it next. These are made up. In Dub they’re yours.</p>
+  </div>
+</section>
+
+<section class="siren" id="siren">
+  <h2>A dub siren and eight sample pads</h2>
+  <p class="side">Hold a siren key, let go, and the echo carries it. The one knob takes it deeper, slower and further into its own echo. Hit the pads<span class="kb"> or their keys</span>. It sounds like this in the app too: it’s the same code.</p>
+  <div class="shelf">
+    <p class="cap" style="--c:#7fa9b2"><b>Samples</b></p>
+    <div class="smps"><button type="button" class="smp"><b class="kb" data-code="KeyZ">Z</b><svg viewBox="0 0 102 20" preserveAspectRatio="none" aria-hidden="true"><path/></svg><span>Ahh</span></button><button type="button" class="smp"><b class="kb" data-code="KeyX">X</b><svg viewBox="0 0 102 20" preserveAspectRatio="none" aria-hidden="true"><path/></svg><span>Fresh</span></button><button type="button" class="smp"><b class="kb" data-code="KeyC">C</b><svg viewBox="0 0 102 20" preserveAspectRatio="none" aria-hidden="true"><path/></svg><span>Ah Yeah</span></button><button type="button" class="smp"><b class="kb" data-code="KeyV">V</b><svg viewBox="0 0 102 20" preserveAspectRatio="none" aria-hidden="true"><path/></svg><span>Bass</span></button><button type="button" class="smp"><b class="kb" data-code="KeyB">B</b><svg viewBox="0 0 102 20" preserveAspectRatio="none" aria-hidden="true"><path/></svg><span>Siren Stab</span></button><button type="button" class="smp"><b class="kb" data-code="KeyN">N</b><svg viewBox="0 0 102 20" preserveAspectRatio="none" aria-hidden="true"><path/></svg><span>Siren Dive</span></button><button type="button" class="smp"><b class="kb" data-code="KeyM">M</b><svg viewBox="0 0 102 20" preserveAspectRatio="none" aria-hidden="true"><path/></svg><span>Snare Fat Thunder</span></button><button type="button" class="smp"><b class="kb" data-code="Comma">,</b><svg viewBox="0 0 102 20" preserveAspectRatio="none" aria-hidden="true"><path/></svg><span>Laser Dub</span></button></div>
+  </div>
+  <div class="box">
+    <p class="cap" style="--c:#ff5247"><b>Dub siren</b></p>
+    <div class="shots">
+      <button class="shot" type="button" data-siren="0"><svg viewBox="0 0 32 20" aria-hidden="true"><path d="M1.0 3.0L2.1 5.3L3.1 7.2L4.2 8.9L5.3 10.3L6.4 11.6L7.4 12.6L8.5 13.5L9.6 14.3L10.6 14.9L11.7 15.5L12.8 15.9L13.9 16.4L14.9 16.7L16.0 17.0M16.0 3.0L17.1 5.3L18.1 7.2L19.2 8.9L20.3 10.3L21.4 11.6L22.4 12.6L23.5 13.5L24.6 14.3L25.6 14.9L26.7 15.5L27.8 15.9L28.9 16.4L29.9 16.7L31.0 17.0"/></svg><span>Fall</span></button>
+      <button class="shot" type="button" data-siren="1"><svg viewBox="0 0 32 20" aria-hidden="true"><path d="M1.0 17.0L1.4 14.7L1.9 12.8L2.3 11.1L2.7 9.7L3.1 8.4L3.6 7.4L4.0 6.5L4.4 5.7L4.9 5.1L5.3 4.5L5.7 4.1L6.1 3.6L6.6 3.3L7.0 3.0L7.6 5.3L8.3 7.2L8.9 8.9L9.6 10.3L10.2 11.6L10.9 12.6L11.5 13.5L12.1 14.3L12.8 14.9L13.4 15.5L14.1 15.9L14.7 16.4L15.4 16.7L16.0 17.0L16.4 14.7L16.9 12.8L17.3 11.1L17.7 9.7L18.1 8.4L18.6 7.4L19.0 6.5L19.4 5.7L19.9 5.1L20.3 4.5L20.7 4.1L21.1 3.6L21.6 3.3L22.0 3.0L22.6 5.3L23.3 7.2L23.9 8.9L24.6 10.3L25.2 11.6L25.9 12.6L26.5 13.5L27.1 14.3L27.8 14.9L28.4 15.5L29.1 15.9L29.7 16.4L30.4 16.7L31.0 17.0"/></svg><span>Wail</span></button>
+      <button class="shot" type="button" data-siren="2"><svg viewBox="0 0 32 20" aria-hidden="true"><path d="M1.0 17.0L2.1 14.7L3.1 12.8L4.2 11.1L5.3 9.7L6.4 8.4L7.4 7.4L8.5 6.5L9.6 5.7L10.6 5.1L11.7 4.5L12.8 4.1L13.9 3.6L14.9 3.3L16.0 3.0M16.0 17.0L17.1 14.7L18.1 12.8L19.2 11.1L20.3 9.7L21.4 8.4L22.4 7.4L23.5 6.5L24.6 5.7L25.6 5.1L26.7 4.5L27.8 4.1L28.9 3.6L29.9 3.3L31.0 3.0"/></svg><span>Rise</span></button>
+      <button class="shot" type="button" data-siren="3"><svg viewBox="0 0 32 20" aria-hidden="true"><path d="M1 5h7v10h8V5h8v10h7"/></svg><span>Two-Tone</span></button>
+      <button class="shot" type="button" data-siren="4"><svg viewBox="0 0 32 20" aria-hidden="true"><path d="M1 10h6M13 10h6M25 10h6"/></svg><span>Pulse</span></button>
+      <div class="hits"><button class="shot hit" type="button" data-siren="5"><svg viewBox="0 0 32 20" aria-hidden="true"><path d="M1 10H5L6.5 1L8.5 19L10.5 3L12.5 16.5L14.5 5L16.5 14L18.5 7L20.5 12.5L22.5 8.5L24.5 11L27 10H31"/></svg><span>Snare</span></button><button class="shot hit" type="button" data-siren="6"><svg viewBox="0 0 32 20" aria-hidden="true"><path d="M1 10L2 3L3 17L4 3L5 17L6.5 3L8 17L10 3L12 17L14.5 3L17 17L20 3L23 17L27 3L31 17"/></svg><span>Laser</span></button></div>
+    </div>
+    <div class="knob" id="knob" tabindex="0" role="slider" aria-label="Dub" aria-valuemin="0" aria-valuemax="100" aria-valuenow="55"><i></i></div>
+    <p class="tail" id="tail"><b>Tail</b><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><span id="delay"></span></p>
+    <p class="dubl"><b>Dub</b> <span id="dubv"></span></p>
+  </div>
+  <div class="lists">
+    <div><h3>Three snares, and a laser</h3><p>Roots, Fat and Heavy. Pick yours in Preferences.</p></div>
+    <div><h3>Fifteen samples</h3><p>These eight and seven more in a crate. We made all of them, so you’re free to play them.</p></div>
+    <div><h3>Cut your own</h3><p>Mark a piece of any track in Prep and drop it on a pad. The same samples go under the needle in Quick Scratch.</p></div>
+  </div>
+</section>
+
+<section class="dubfx" id="dubfx">
+  <div class="say">
+    <h2>Turn one deck into a table of dub gear</h2>
+    <p>Play your records on one turntable. The other deck becomes this table, and everything on it works on the record. It works here too: throw the switches, drag the knobs, hit the springs.</p>
+    <ul class="tries">
+      <li><button type="button" data-rig="echo">Put the tune in the echo</button></li>
+      <li><button type="button" data-rig="bass">Take the bass out</button></li>
+      <li><button type="button" data-rig="hit">Hit the springs</button></li>
+      <li><button type="button" data-rig="change">Change the record</button></li>
+      <li class="off"><button type="button" data-rig="off">Everything off</button></li>
+    </ul>
+    <p class="said" id="said" aria-live="polite">Knobs turn when you drag up or down.<span class="kb"> The pads are on your bottom row of keys.</span></p>
+    <p>The red button is for changing the record: the echo holds the beat while you cue the next one in your headphones. Press it again and the record is in.</p>
+    <p>It’s new and still changing, so it’s off at first. Switch it on in Preferences, under Alpha.</p>
+  </div>
+  <div class="table" id="table"><img src="table/table.webp" width="1229" height="1944" loading="lazy" alt="The DUB FX table: Bass Bin, Seasick, Thunder Tank, the Round Trip tape echo, the dub siren, eight sample pads and a big red Change Record button"></div>
+</section>
+
+<section class="records" id="records">
+  <h2>Real records play too</h2>
+  <div class="two">
+    <p><b>Play them.</b> Switch a deck to THRU and the record on the platter runs through Dub, with its waveform, its tempo and the echo on it.</p>
+    <p><b>Keep them.</b> Drop the needle and Dub records the side, stops at the run-out and splits the tracks. It can look up the names. You get FLAC files with BPM and key, and the whole side is kept, so you can split it again.</p>
+  </div>
+  <img class="rip" src="img/rip.webp" srcset="img/rip-800.webp 800w, img/rip-1600.webp 1600w, img/rip.webp 3120w" sizes="(max-width: 700px) 900px, 96vw" width="3120" height="1100" loading="lazy" alt="One side of a soul single in Dub, split into TSOP by MFSB and Love Train by The O'Jays, ready to import">
+</section>
+
+<section class="plug" id="plug">
+  <div class="rig">
+    <div class="say">
+      <h2>What plugs into what</h2>
+      <ol>
+        <li><h3>Turntables into the interface</h3><p>Each deck has its own pair of inputs.</p></li>
+        <li><h3>Interface into the Mac</h3><p>One USB cable.</p></li>
+        <li><h3>Interface into the mixer</h3><p>Each deck has its own pair of outputs, into a line channel.</p></li>
+      </ol>
+    </div>
+    <svg class="wire" viewBox="0 0 1120 732" role="img" aria-label="Two turntables with a mixer between them, and behind the mixer an audio interface and a laptop running Dub. Each turntable goes into its own inputs on the interface. The interface goes to the laptop by USB, and each deck comes out of it into its own line channel on the mixer."><defs>
+<linearGradient id="r-dark" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B3F46"/><stop offset="1" stop-color="#17191D"/></linearGradient>
+<linearGradient id="r-panel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2B2E35"/><stop offset="1" stop-color="#191B20"/></linearGradient>
+<radialGradient id="r-dish" cx=".42" cy=".36" r=".7"><stop offset="0" stop-color="#E9EAEA"/><stop offset=".6" stop-color="#A5A8AA"/><stop offset="1" stop-color="#6C7075"/></radialGradient>
+<radialGradient id="r-knob" cx=".4" cy=".3" r=".8"><stop offset="0" stop-color="#545A65"/><stop offset="1" stop-color="#14161A"/></radialGradient>
+<filter id="r-glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="15"/></filter>
+<filter id="r-drop" x="-60%" y="-30%" width="240%" height="170%"><feDropShadow dx="9" dy="13" stdDeviation="8" flood-color="#000" flood-opacity=".55"/></filter>
+<filter id="r-low" x="-30%" y="-30%" width="170%" height="170%"><feDropShadow dx="3" dy="4" stdDeviation="3" flood-color="#000" flood-opacity=".5"/></filter>
+</defs>
+<rect x="404" y="2" width="312" height="196" rx="11" fill="#06070a" stroke="#5a606c" stroke-width="2"/><image href="img/app-800.webp" x="414" y="12" width="292" height="177"/>
+<path d="M384 198H736V203Q736 211 726 211H394Q384 211 384 203Z" fill="#3b3f46"/><path d="M384 198H736" stroke="#6a707b" stroke-width="2"/><rect x="524" y="198" width="72" height="5" rx="2.5" fill="#191b20"/>
+<rect x="334" y="250" width="460" height="86" rx="12" fill="#000" opacity=".5" filter="url(#r-glow)"/><rect x="330" y="244" width="460" height="86" rx="9" fill="url(#r-panel)" stroke="#5a606c" stroke-width="1.6"/>
+<text x="394" y="274" class="w" text-anchor="middle">IN A</text><text x="486" y="274" class="w" text-anchor="middle">OUT A</text><text x="634" y="274" class="w" text-anchor="middle">OUT B</text><text x="726" y="274" class="w" text-anchor="middle">IN B</text><text x="560" y="318" class="w usb" text-anchor="middle">USB</text><rect x="550" y="280" width="20" height="18" rx="3" fill="#06070a" stroke="#9099a3" stroke-width="2.2"/>
+<circle cx="381" cy="296" r="9.5" fill="#06070a" stroke="#e6e8ec" stroke-width="3.4"/><circle cx="381" cy="296" r="3" fill="#e6e8ec"/><circle cx="407" cy="296" r="9.5" fill="#06070a" stroke="#d45c5c" stroke-width="3.4"/><circle cx="407" cy="296" r="3" fill="#d45c5c"/><circle cx="473" cy="296" r="9.5" fill="#06070a" stroke="#e6e8ec" stroke-width="3.4"/><circle cx="473" cy="296" r="3" fill="#e6e8ec"/><circle cx="499" cy="296" r="9.5" fill="#06070a" stroke="#d45c5c" stroke-width="3.4"/><circle cx="499" cy="296" r="3" fill="#d45c5c"/><circle cx="621" cy="296" r="9.5" fill="#06070a" stroke="#e6e8ec" stroke-width="3.4"/><circle cx="621" cy="296" r="3" fill="#e6e8ec"/><circle cx="647" cy="296" r="9.5" fill="#06070a" stroke="#d45c5c" stroke-width="3.4"/><circle cx="647" cy="296" r="3" fill="#d45c5c"/><circle cx="713" cy="296" r="9.5" fill="#06070a" stroke="#e6e8ec" stroke-width="3.4"/><circle cx="713" cy="296" r="3" fill="#e6e8ec"/><circle cx="739" cy="296" r="9.5" fill="#06070a" stroke="#d45c5c" stroke-width="3.4"/><circle cx="739" cy="296" r="3" fill="#d45c5c"/>
+<g transform="translate(24 404) scale(0.4)"><rect x="4" y="10" width="1000" height="779" rx="16" fill="#000" opacity=".5" filter="url(#r-glow)"/><rect width="1000" height="779" rx="14" fill="url(#r-panel)"/><rect x="1.5" y="1.5" width="997" height="776" rx="13" fill="none" stroke="#5A606C" stroke-width="3"/>
+<circle cx="80" cy="80" r="42" fill="#06070A"/><circle cx="80" cy="80" r="33" fill="url(#r-knob)"/><circle cx="80" cy="80" r="8" fill="#06070A"/>
+<circle cx="392" cy="389" r="358" fill="#06070A"/><circle cx="392" cy="389" r="350" fill="#31353D"/>
+<circle cx="392" cy="389" r="341" fill="none" stroke="#8B919B" stroke-width="7" stroke-dasharray="6.4 11.45"/>
+<image href="img/record.webp" x="64" y="61" width="656" height="656"/>
+<circle cx="392" cy="389" r="108" fill="#C49157"/>
+<text x="392" y="355" text-anchor="middle" font-size="66" font-weight="800" fill="#14100A">A</text>
+<text x="392" y="455" text-anchor="middle" font-size="22" font-weight="700" letter-spacing="2.5" fill="#14100A">TIMECODE</text>
+<circle cx="392" cy="389" r="9" fill="#C9CDD3"/>
+<rect x="18" y="668" width="92" height="92" rx="9" fill="#06070A"/><rect x="25" y="675" width="78" height="78" rx="6" fill="url(#r-dark)"/><rect x="25" y="675" width="78" height="3" rx="1.5" fill="#6A707B"/>
+<rect x="118" y="730" width="102" height="30" rx="7" fill="#06070A"/><rect x="122" y="734" width="46" height="22" rx="4" fill="url(#r-dark)"/><rect x="170" y="734" width="46" height="22" rx="4" fill="url(#r-dark)"/><rect x="133" y="742.5" width="24" height="5" rx="2.5" fill="#FF5A3C"/><rect x="181" y="742.5" width="24" height="5" rx="2.5" fill="#5C626C"/>
+<path d="M894 438h18" stroke="#5C626C" stroke-width="2.8"/><path d="M900 467.5h12" stroke="#5C626C" stroke-width="2.8"/><path d="M900 497h12" stroke="#5C626C" stroke-width="2.8"/><path d="M900 526.5h12" stroke="#5C626C" stroke-width="2.8"/><path d="M894 556h18" stroke="#5C626C" stroke-width="2.8"/><path d="M900 585.5h12" stroke="#5C626C" stroke-width="2.8"/><path d="M900 615h12" stroke="#5C626C" stroke-width="2.8"/><path d="M900 644.5h12" stroke="#5C626C" stroke-width="2.8"/><path d="M894 674h18" stroke="#5C626C" stroke-width="2.8"/><rect x="942" y="424" width="12" height="264" rx="6" fill="#06070A"/><circle cx="882" cy="556" r="6.5" fill="#6FB04A"/>
+<g filter="url(#r-low)"><rect x="915" y="534" width="66" height="44" rx="5" fill="url(#r-dark)" stroke="#06070A"/><rect x="915" y="553.5" width="66" height="5" fill="#E6E8EC"/></g>
+<circle cx="858" cy="150" r="106" fill="#06070A"/><circle cx="858" cy="150" r="104" fill="none" stroke="#4A4F59" stroke-width="3"/><circle cx="858" cy="150" r="76" fill="url(#r-knob)"/><circle cx="858" cy="150" r="64" fill="none" stroke="#6A707B" stroke-width="7" stroke-dasharray="4 9.4"/><g transform="translate(858,150) rotate(23)"><g filter="url(#r-drop)">
+<rect x="-8" y="-90" width="16" height="70" fill="#8B919B"/><rect x="-34" y="-136" width="68" height="66" rx="8" fill="url(#r-dark)" stroke="#06070A" stroke-width="2"/><rect x="-34" y="-83" width="68" height="5" fill="#E6E8EC"/>
+<path d="M0 -20C2 46 5 88 14 134C26 190 44 226 44 276C44 336 18 366 -8 412" fill="none" stroke="#6A707A" stroke-width="22" stroke-linecap="round"/><path d="M0 -20C2 46 5 88 14 134C26 190 44 226 44 276C44 336 18 366 -8 412" fill="none" stroke="#DDE0E5" stroke-width="13" stroke-linecap="round"/>
+<circle r="35" fill="#8B919B"/><circle r="31" fill="#A9AEB6"/><circle r="15" fill="#23262D"/>
+<g transform="translate(-8 410) rotate(29.5)"><path d="M23 62H48" stroke="#A3A8B0" stroke-width="8" stroke-linecap="round"/><rect x="-15" y="-6" width="30" height="26" rx="4" fill="#8B919B"/><path d="M-15 18H15L25 46V128Q25 135 18 135H-18Q-25 135 -25 128V46Z" fill="#23262D" stroke="#06070A" stroke-width="3"/><rect x="-16" y="78" width="32" height="48" rx="4" fill="#E1DFD9"/></g>
+</g></g></g><g transform="translate(696 404) scale(0.4)"><rect x="4" y="10" width="1000" height="779" rx="16" fill="#000" opacity=".5" filter="url(#r-glow)"/><rect width="1000" height="779" rx="14" fill="url(#r-panel)"/><rect x="1.5" y="1.5" width="997" height="776" rx="13" fill="none" stroke="#5A606C" stroke-width="3"/>
+<circle cx="80" cy="80" r="42" fill="#06070A"/><circle cx="80" cy="80" r="33" fill="url(#r-knob)"/><circle cx="80" cy="80" r="8" fill="#06070A"/>
+<circle cx="392" cy="389" r="358" fill="#06070A"/><circle cx="392" cy="389" r="350" fill="#31353D"/>
+<circle cx="392" cy="389" r="341" fill="none" stroke="#8B919B" stroke-width="7" stroke-dasharray="6.4 11.45"/>
+<image href="img/record.webp" x="64" y="61" width="656" height="656"/>
+<circle cx="392" cy="389" r="108" fill="#5A8088"/>
+<text x="392" y="355" text-anchor="middle" font-size="66" font-weight="800" fill="#14100A">B</text>
+<text x="392" y="455" text-anchor="middle" font-size="22" font-weight="700" letter-spacing="2.5" fill="#14100A">TIMECODE</text>
+<circle cx="392" cy="389" r="9" fill="#C9CDD3"/>
+<rect x="18" y="668" width="92" height="92" rx="9" fill="#06070A"/><rect x="25" y="675" width="78" height="78" rx="6" fill="url(#r-dark)"/><rect x="25" y="675" width="78" height="3" rx="1.5" fill="#6A707B"/>
+<rect x="118" y="730" width="102" height="30" rx="7" fill="#06070A"/><rect x="122" y="734" width="46" height="22" rx="4" fill="url(#r-dark)"/><rect x="170" y="734" width="46" height="22" rx="4" fill="url(#r-dark)"/><rect x="133" y="742.5" width="24" height="5" rx="2.5" fill="#FF5A3C"/><rect x="181" y="742.5" width="24" height="5" rx="2.5" fill="#5C626C"/>
+<path d="M894 438h18" stroke="#5C626C" stroke-width="2.8"/><path d="M900 467.5h12" stroke="#5C626C" stroke-width="2.8"/><path d="M900 497h12" stroke="#5C626C" stroke-width="2.8"/><path d="M900 526.5h12" stroke="#5C626C" stroke-width="2.8"/><path d="M894 556h18" stroke="#5C626C" stroke-width="2.8"/><path d="M900 585.5h12" stroke="#5C626C" stroke-width="2.8"/><path d="M900 615h12" stroke="#5C626C" stroke-width="2.8"/><path d="M900 644.5h12" stroke="#5C626C" stroke-width="2.8"/><path d="M894 674h18" stroke="#5C626C" stroke-width="2.8"/><rect x="942" y="424" width="12" height="264" rx="6" fill="#06070A"/><circle cx="882" cy="556" r="6.5" fill="#6FB04A"/>
+<g filter="url(#r-low)"><rect x="915" y="534" width="66" height="44" rx="5" fill="url(#r-dark)" stroke="#06070A"/><rect x="915" y="553.5" width="66" height="5" fill="#E6E8EC"/></g>
+<circle cx="858" cy="150" r="106" fill="#06070A"/><circle cx="858" cy="150" r="104" fill="none" stroke="#4A4F59" stroke-width="3"/><circle cx="858" cy="150" r="76" fill="url(#r-knob)"/><circle cx="858" cy="150" r="64" fill="none" stroke="#6A707B" stroke-width="7" stroke-dasharray="4 9.4"/><g transform="translate(858,150) rotate(23)"><g filter="url(#r-drop)">
+<rect x="-8" y="-90" width="16" height="70" fill="#8B919B"/><rect x="-34" y="-136" width="68" height="66" rx="8" fill="url(#r-dark)" stroke="#06070A" stroke-width="2"/><rect x="-34" y="-83" width="68" height="5" fill="#E6E8EC"/>
+<path d="M0 -20C2 46 5 88 14 134C26 190 44 226 44 276C44 336 18 366 -8 412" fill="none" stroke="#6A707A" stroke-width="22" stroke-linecap="round"/><path d="M0 -20C2 46 5 88 14 134C26 190 44 226 44 276C44 336 18 366 -8 412" fill="none" stroke="#DDE0E5" stroke-width="13" stroke-linecap="round"/>
+<circle r="35" fill="#8B919B"/><circle r="31" fill="#A9AEB6"/><circle r="15" fill="#23262D"/>
+<g transform="translate(-8 410) rotate(29.5)"><path d="M23 62H48" stroke="#A3A8B0" stroke-width="8" stroke-linecap="round"/><rect x="-15" y="-6" width="30" height="26" rx="4" fill="#8B919B"/><path d="M-15 18H15L25 46V128Q25 135 18 135H-18Q-25 135 -25 128V46Z" fill="#23262D" stroke="#06070A" stroke-width="3"/><rect x="-16" y="78" width="32" height="48" rx="4" fill="#E1DFD9"/></g>
+</g></g></g><g transform="translate(448 404) scale(0.4)"><rect x="4" y="10" width="560" height="779" rx="16" fill="#000" opacity=".5" filter="url(#r-glow)"/><rect width="560" height="779" rx="14" fill="url(#r-panel)"/><rect x="1.5" y="1.5" width="557" height="776" rx="13" fill="none" stroke="#5A606C" stroke-width="3"/><circle cx="24" cy="24" r="8" fill="url(#r-dish)"/><circle cx="24" cy="755" r="8" fill="url(#r-dish)"/><circle cx="536" cy="24" r="8" fill="url(#r-dish)"/><circle cx="536" cy="755" r="8" fill="url(#r-dish)"/><g transform="translate(132 96)"><circle r="46" fill="none" stroke="#5C626C" stroke-width="4" stroke-dasharray="3 23.3" stroke-dashoffset="2" pathLength="289"/><circle r="36" cy="4" fill="#000" opacity=".5"/><circle r="35" fill="url(#r-knob)"/><circle r="26" fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><path transform="rotate(0)" d="M0 -12V-31" stroke="#E6E8EC" stroke-width="6" stroke-linecap="round"/></g><g transform="translate(132 206)"><circle r="46" fill="none" stroke="#5C626C" stroke-width="4" stroke-dasharray="3 23.3" stroke-dashoffset="2" pathLength="289"/><circle r="36" cy="4" fill="#000" opacity=".5"/><circle r="35" fill="url(#r-knob)"/><circle r="26" fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><path transform="rotate(8)" d="M0 -12V-31" stroke="#E6E8EC" stroke-width="6" stroke-linecap="round"/></g><g transform="translate(132 316)"><circle r="46" fill="none" stroke="#5C626C" stroke-width="4" stroke-dasharray="3 23.3" stroke-dashoffset="2" pathLength="289"/><circle r="36" cy="4" fill="#000" opacity=".5"/><circle r="35" fill="url(#r-knob)"/><circle r="26" fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><path transform="rotate(-22)" d="M0 -12V-31" stroke="#E6E8EC" stroke-width="6" stroke-linecap="round"/></g><g transform="translate(428 96)"><circle r="46" fill="none" stroke="#5C626C" stroke-width="4" stroke-dasharray="3 23.3" stroke-dashoffset="2" pathLength="289"/><circle r="36" cy="4" fill="#000" opacity=".5"/><circle r="35" fill="url(#r-knob)"/><circle r="26" fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><path transform="rotate(0)" d="M0 -12V-31" stroke="#E6E8EC" stroke-width="6" stroke-linecap="round"/></g><g transform="translate(428 206)"><circle r="46" fill="none" stroke="#5C626C" stroke-width="4" stroke-dasharray="3 23.3" stroke-dashoffset="2" pathLength="289"/><circle r="36" cy="4" fill="#000" opacity=".5"/><circle r="35" fill="url(#r-knob)"/><circle r="26" fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><path transform="rotate(-14)" d="M0 -12V-31" stroke="#E6E8EC" stroke-width="6" stroke-linecap="round"/></g><g transform="translate(428 316)"><circle r="46" fill="none" stroke="#5C626C" stroke-width="4" stroke-dasharray="3 23.3" stroke-dashoffset="2" pathLength="289"/><circle r="36" cy="4" fill="#000" opacity=".5"/><circle r="35" fill="url(#r-knob)"/><circle r="26" fill="none" stroke="#000" stroke-opacity=".35" stroke-width="3"/><path transform="rotate(26)" d="M0 -12V-31" stroke="#E6E8EC" stroke-width="6" stroke-linecap="round"/></g><rect x="127" y="430" width="10" height="196" rx="5" fill="#06070A"/><path d="M98 440h14M152 440h14" stroke="#5C626C" stroke-width="2.4"/><path d="M98 462h14M152 462h14" stroke="#5C626C" stroke-width="2.4"/><path d="M98 484h14M152 484h14" stroke="#5C626C" stroke-width="2.4"/><path d="M98 506h14M152 506h14" stroke="#5C626C" stroke-width="2.4"/><path d="M98 528h14M152 528h14" stroke="#5C626C" stroke-width="2.4"/><path d="M98 550h14M152 550h14" stroke="#5C626C" stroke-width="2.4"/><path d="M98 572h14M152 572h14" stroke="#5C626C" stroke-width="2.4"/><path d="M98 594h14M152 594h14" stroke="#5C626C" stroke-width="2.4"/><path d="M98 616h14M152 616h14" stroke="#5C626C" stroke-width="2.4"/><g filter="url(#r-low)"><rect x="104" y="446" width="56" height="34" rx="4" fill="url(#r-dark)" stroke="#06070A"/><rect x="104" y="461" width="56" height="4" fill="#E6E8EC"/></g><rect x="423" y="430" width="10" height="196" rx="5" fill="#06070A"/><path d="M394 440h14M448 440h14" stroke="#5C626C" stroke-width="2.4"/><path d="M394 462h14M448 462h14" stroke="#5C626C" stroke-width="2.4"/><path d="M394 484h14M448 484h14" stroke="#5C626C" stroke-width="2.4"/><path d="M394 506h14M448 506h14" stroke="#5C626C" stroke-width="2.4"/><path d="M394 528h14M448 528h14" stroke="#5C626C" stroke-width="2.4"/><path d="M394 550h14M448 550h14" stroke="#5C626C" stroke-width="2.4"/><path d="M394 572h14M448 572h14" stroke="#5C626C" stroke-width="2.4"/><path d="M394 594h14M448 594h14" stroke="#5C626C" stroke-width="2.4"/><path d="M394 616h14M448 616h14" stroke="#5C626C" stroke-width="2.4"/><g filter="url(#r-low)"><rect x="400" y="446" width="56" height="34" rx="4" fill="url(#r-dark)" stroke="#06070A"/><rect x="400" y="461" width="56" height="4" fill="#E6E8EC"/></g><rect x="246" y="72" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="96" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="120" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="144" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="168" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="192" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="216" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="240" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="264" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="288" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="312" width="26" height="14" rx="3" fill="#33373F"/><rect x="246" y="336" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="72" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="96" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="120" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="144" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="168" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="192" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="216" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="240" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="264" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="288" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="312" width="26" height="14" rx="3" fill="#33373F"/><rect x="288" y="336" width="26" height="14" rx="3" fill="#33373F"/>
+<rect x="164" y="695" width="232" height="10" rx="5" fill="#06070A"/><g filter="url(#r-low)"><rect x="262" y="668" width="36" height="64" rx="4" fill="url(#r-dark)" stroke="#06070A"/><rect x="278" y="668" width="4" height="64" fill="#E6E8EC"/></g></g>
+<path d="M330 404C330 356 381 372 381 318" fill="none" stroke="#06070a" stroke-width="8"/><path d="M330 404C330 356 381 372 381 318" fill="none" stroke="#c49157" stroke-width="4" stroke-linecap="round"/><path d="M346 404C346 374 407 380 407 318" fill="none" stroke="#06070a" stroke-width="8"/><path d="M346 404C346 374 407 380 407 318" fill="none" stroke="#c49157" stroke-width="4" stroke-linecap="round"/><path d="M1012 404C1012 350 739 392 739 318" fill="none" stroke="#06070a" stroke-width="8"/><path d="M1012 404C1012 350 739 392 739 318" fill="none" stroke="#5a8088" stroke-width="4" stroke-linecap="round"/><path d="M1028 404C1028 330 713 410 713 318" fill="none" stroke="#06070a" stroke-width="8"/><path d="M1028 404C1028 330 713 410 713 318" fill="none" stroke="#5a8088" stroke-width="4" stroke-linecap="round"/>
+<path d="M473 318C473 352 492 344 492 378" fill="none" stroke="#06070a" stroke-width="8"/><path d="M473 318C473 352 492 344 492 378" fill="none" stroke="#c49157" stroke-width="4" stroke-linecap="round"/><path d="M499 318C499 352 511 344 511 378" fill="none" stroke="#06070a" stroke-width="8"/><path d="M499 318C499 352 511 344 511 378" fill="none" stroke="#c49157" stroke-width="4" stroke-linecap="round"/><path d="M621 318C621 352 609 344 609 378" fill="none" stroke="#06070a" stroke-width="8"/><path d="M621 318C621 352 609 344 609 378" fill="none" stroke="#5a8088" stroke-width="4" stroke-linecap="round"/><path d="M647 318C647 352 628 344 628 378" fill="none" stroke="#06070a" stroke-width="8"/><path d="M647 318C647 352 628 344 628 378" fill="none" stroke="#5a8088" stroke-width="4" stroke-linecap="round"/>
+<path d="M560 282V240Q560 228 576 228H752Q772 228 772 216Q772 205 744 205" fill="none" stroke="#06070a" stroke-width="8"/><path d="M560 282V240Q560 228 576 228H752Q772 228 772 216Q772 205 744 205" fill="none" stroke="#9099a3" stroke-width="4" stroke-linecap="round"/><rect x="732" y="200.5" width="15" height="9" rx="2" fill="#c3c8d0"/><rect x="554" y="272" width="12" height="19" rx="2.5" fill="#c3c8d0"/>
+<rect x="376" y="296" width="10" height="17" rx="2.5" fill="#e6e8ec"/><rect x="377.5" y="312" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="402" y="296" width="10" height="17" rx="2.5" fill="#d45c5c"/><rect x="403.5" y="312" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="468" y="296" width="10" height="17" rx="2.5" fill="#e6e8ec"/><rect x="469.5" y="312" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="494" y="296" width="10" height="17" rx="2.5" fill="#d45c5c"/><rect x="495.5" y="312" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="616" y="296" width="10" height="17" rx="2.5" fill="#e6e8ec"/><rect x="617.5" y="312" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="642" y="296" width="10" height="17" rx="2.5" fill="#d45c5c"/><rect x="643.5" y="312" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="708" y="296" width="10" height="17" rx="2.5" fill="#e6e8ec"/><rect x="709.5" y="312" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="734" y="296" width="10" height="17" rx="2.5" fill="#d45c5c"/><rect x="735.5" y="312" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="487" y="386" width="10" height="20" rx="2.5" fill="#e6e8ec"/><rect x="488.5" y="380" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="506" y="386" width="10" height="20" rx="2.5" fill="#d45c5c"/><rect x="507.5" y="380" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="604" y="386" width="10" height="20" rx="2.5" fill="#e6e8ec"/><rect x="605.5" y="380" width="7" height="7" rx="2" fill="#3b3f46"/><rect x="623" y="386" width="10" height="20" rx="2.5" fill="#d45c5c"/><rect x="624.5" y="380" width="7" height="7" rx="2" fill="#3b3f46"/>
+<text x="478" y="396" class="w" text-anchor="end">LINE 1</text><text x="642" y="396" class="w" text-anchor="start">LINE 2</text>
+<text x="310" y="293" class="l" text-anchor="end">Your interface</text><text x="740" y="110" class="l" text-anchor="start">Your Mac</text>
+<g class="num"><circle cx="362" cy="364" r="15" fill="#e6e8ec" stroke="#0b0c0f" stroke-width="4"/><text x="362" y="369.5" class="n" text-anchor="middle">1</text></g><g class="num"><circle cx="890" cy="363" r="15" fill="#e6e8ec" stroke="#0b0c0f" stroke-width="4"/><text x="890" y="368.5" class="n" text-anchor="middle">1</text></g><g class="num"><circle cx="668" cy="228" r="15" fill="#e6e8ec" stroke="#0b0c0f" stroke-width="4"/><text x="668" y="233.5" class="n" text-anchor="middle">2</text></g><g class="num"><circle cx="493" cy="348" r="15" fill="#e6e8ec" stroke="#0b0c0f" stroke-width="4"/><text x="493" y="353.5" class="n" text-anchor="middle">3</text></g><g class="num"><circle cx="627" cy="348" r="15" fill="#e6e8ec" stroke="#0b0c0f" stroke-width="4"/><text x="627" y="353.5" class="n" text-anchor="middle">3</text></g></svg>
+  </div>
+  <div class="lists">
+    <div><h3>Your interface</h3><p>It needs four inputs and four outputs. Tested with a Serato SL 3 and a Traktor Audio 6. Others should work, and Dub asks you to send in one it doesn’t know.</p></div>
+    <div><h3>Pads and knobs beside the decks</h3><p>A Traktor Kontrol X1 or F1, the first models, works when you plug it in. For anything else with MIDI, press MAP, click a control and move a knob.</p></div>
+    <div><h3>Nothing plugged in</h3><p>Dub opens in Prep: one deck on your Mac’s own speakers, for grids, cues and samples before the gig.</p></div>
+  </div>
+  <div class="ctlr">
+    <div class="split"><h2>No turntables with you?</h2><p class="side">A DDJ-FLX2 stands in for them and for the mixer, straight away. Any other DJ controller you teach once: Dub shows you this drawing, you click a wheel or a fader in it, then move the same one on yours.</p></div>
+    <img src="img/controller.webp" srcset="img/controller-1600.webp 1600w, img/controller.webp 3120w" sizes="(max-width: 700px) 900px, 1120px" width="3120" height="840" loading="lazy" alt="Dub's picture of a DJ controller in MAP mode: two wheels, tempo faders, play and cue, a mixer with EQ, filter and crossfader, and the first step for the wheel: touch the top">
+  </div>
+</section>
+
+<section class="crates" id="crates">
+  <h2>Bring your crates. Take them back.</h2>
+  <p class="side">Dub reads all five, with the grids and cues you already set, and never writes to them. If you ever leave, your crates go with you as rekordbox XML or M3U8.</p>
+  <div class="crate" role="img" aria-label="A record crate with a divider each for Serato, Traktor, rekordbox, Apple Music and Lexicon">
+      <div class="div" style="--x:58%;--c:#9099a3;--n:4"><b>Lexicon</b></div>
+      <div class="div" style="--x:30%;--c:#d45c5c;--n:3"><b>Apple Music</b></div>
+      <div class="div" style="--x:6%;--c:#e6e8ec;--n:2"><b>rekordbox</b></div>
+      <div class="div" style="--x:50%;--c:#5a8088;--n:1"><b>Traktor</b></div>
+      <div class="div" style="--x:22%;--c:#c49157;--n:0"><b>Serato</b></div>
+    <div class="front"><i></i></div>
+  </div>
+</section>
+
+<section class="all" id="all">
+  <h2>Everything it does</h2>
+  <div class="every">
+    <div><h3>On the decks</h3><ul><li>Eight named hot cues a track</li><li>Loops from 1/8 to 16 beats, on the grid</li><li>Quick Scratch: four records ready on each deck</li><li>Echo out, in time with the next tune</li><li>Key lock</li><li>Instant doubles</li><li>Forwards and backwards sound the same</li><li>Mac, timecode or real record on each deck</li></ul></div>
+    <div><h3>Under the needle</h3><ul><li>Calibrates itself while the record turns</li><li>Your sticker holds through scratches and skips</li><li>33 and 45, on either deck</li><li>Puts swapped left and right plugs right</li><li>Says when an input is too loud or a channel is weak</li><li>Finds the interface again after a loose cable</li></ul></div>
+    <div><h3>Tempo and key</h3><ul><li>BPM, beat grid and key for every track</li><li>Tap the 1, or tap the tempo</li><li>Your own tempo range, so 70 stays 70</li><li>The true speed of your platter, to 0.1 %</li><li>Grids that follow a live band, in alpha</li></ul></div>
+    <div><h3>In the library</h3><ul><li>Crates, smart crates and filters</li><li>Ratings, colours and what you played tonight</li><li>Matching by key and tempo</li><li>Finds duplicates and missing files</li><li>Reads five libraries, writes to none</li><li>Exports rekordbox XML and M3U8</li><li>Keeps a daily copy of itself</li></ul></div>
+    <div><h3>From vinyl</h3><ul><li>Starts with the music, stops at the run-out</li><li>Splits a side into tracks</li><li>Looks up artist and title</li><li>24-bit FLAC with BPM and key in the file</li><li>Picks a recording up again after a crash</li><li>Keeps the whole side to split again</li></ul></div>
+    <div><h3>Under your fingers</h3><ul><li>Keys for both hands, and you can move them all</li><li>Press MAP, click a control, press a key</li><li>MIDI the same way, with lights</li><li>Kontrol X1 and F1 with no setup</li><li>DDJ-FLX2, or any controller you teach it</li><li>Eight sample pads and the siren</li><li>DUB FX, in alpha</li></ul></div>
+  </div>
+</section>
+
+<section class="free" id="free">
+  <img src="img/sleeve.webp" width="1200" height="1170" loading="lazy" alt="Dub as a white label record in a brown cardboard sleeve. The price sticker says $0.00, a stamp says open source, MIT or Apache 2.0.">
+  <div>
+    <h2>It costs nothing</h2>
+    <p class="side">No account, no trial, no subscription. The code is on <a href="https://github.com/kLOsk/dub">GitHub</a> for anyone to read, change and pass on.</p>
+    <p class="act"><a class="go" href="https://github.com/kLOsk/dub/releases/latest/download/Dub-macOS-universal.zip">Download for Mac</a></p>
+    <p class="small">40 MB. macOS 13 or later, Apple Silicon and Intel.</p>
+    <dl>
+      <dt>Opens like any other app</dt><dd>Signed and checked by Apple. A guide finds your interface and your music the first time.</dd>
+      <dt>Stays up to date</dt><dd>Dub tells you when there’s a new version and installs it on a click, never while music plays.</dd>
+      <dt>This is 1.0</dt><dd>It has been played for weeks and through whole sets, on a Serato SL 3. Your gear may be different, so play it at home first and <a href="https://github.com/kLOsk/dub/issues">tell us what breaks</a>.</dd>
+    </dl>
+  </div>
+</section>
+</main>
+<footer>
+  <nav aria-label="More"><a href="https://dub-3ccc829c.mintlify.site">Manual</a><a href="https://github.com/kLOsk/dub">Source code</a><a href="https://github.com/kLOsk/dub/releases">Releases</a><a href="https://github.com/kLOsk/dub/issues">Report a problem</a><a href="impressum.html">Impressum</a><a href="privacy.html">Privacy</a></nav>
+  <p class="legal">Serato, Traktor, rekordbox, Phase and the other names here belong to their owners. None of them makes or endorses Dub.</p>
+  <p class="huge" aria-hidden="true">Dub</p>
+</footer>
+<script type="module" src="page.js"></script>
+<button class="mute" id="mute" type="button" hidden>Turn the sound off</button>
+</body>
+</html>

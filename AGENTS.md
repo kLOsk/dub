@@ -129,6 +129,10 @@ tools/launch-art/    Draws the launch screen's record into apple/Dub/Resources/L
 tools/rig-art/       Draws the DUB FX table's pictures into apple/Dub/Resources/Rig (its README says how).
 tools/samples/       Renders the sounds and the tune Dub comes with into apple/Dub/Resources/{Samples,Tunes}; its README says what
                      may go in (Daniel heard and picked it; ours, or ours to pass on).
+website/             The launch page, dubvinyl.com: plain HTML, CSS and JS, no build step, put online by
+                     `.github/workflows/pages.yml` on every push to main that touches it. `engine/` is its
+                     workshop (`dub.wasm` from `dub-dsp`, the drawings' sources) and is not served. Its
+                     privacy page lists everything the app sends: change it when the app sends something new.
 docs/                README.md (routing guide — which doc to load for a task) + UI-BACKLOG.md.
   spec/              PRD.md (forward-looking spec), PRD-BEATS.md, ARCHITECTURE.md,
                      LIBRARY-SCHEMA.md, LIBRARY-FORMATS.md, LICENSE-DEPENDENCIES.md.

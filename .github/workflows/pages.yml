@@ -1,0 +1,43 @@
+name: Website
+
+# The launch page (website/, dubvinyl.com) on GitHub Pages. Plain HTML and CSS
+# with no build step, so this only uploads the folder. It runs for changes under
+# website/ alone, and CI skips those (ci.yml paths-ignore): a copy edit
+# never waits on the Rust jobs, and a Rust change never redeploys the page.
+#
+# Pages has to be switched on once in the repository's settings
+# (Settings > Pages > Source: GitHub Actions) before the first deploy.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      # engine/ is the workshop (the sound's Rust, the drawings' sources), not the page.
+      - run: rsync -a --exclude engine website/ _site/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

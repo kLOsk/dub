@@ -1,0 +1,23 @@
+# The siren box on the launch page: Dub's own voices and echo, built for the browser.
+# Rebuild: website/engine/build.sh (needs `rustup target add wasm32-unknown-unknown`).
+[package]
+name = "dub-site-siren"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dub-dsp = { path = "../../crates/dub-dsp" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]
