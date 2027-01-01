@@ -1999,7 +1999,9 @@ final class WaveformAppModel: ObservableObject {
     ) {
         let ticket = engineStarts.begin(device: device)
         let engine = self.engine
+        let graphicsChip = self.graphicsChip
         deviceQueue.async {
+            graphicsChip.interfaceOpens()
             let result = Result<Void, Error> { try open(engine) }
             Task { @MainActor [weak self] in
                 guard let self, self.engineStarts.finish(ticket) else { return }
@@ -2157,6 +2159,7 @@ final class WaveformAppModel: ObservableObject {
         interfaceLost = nil
         stallWatch = AudioStallWatch()
         engine.stopEngine()
+        graphicsChip.interfaceClosed()
         midi.showRig { _ in [] }
         isRunning = false
         twoDeckMode = false
@@ -2369,6 +2372,7 @@ final class WaveformAppModel: ObservableObject {
     private var holeWatch = SoundHoleWatch()
     private var sleepWatch = SleepWatch()
     private var sleepListener: MacSleepListener?
+    private let graphicsChip = GraphicsChipAwake()
     private var interfaceAskedAt: TimeInterval = 0
     private var deviceProbesInFlight = 0
 
