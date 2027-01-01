@@ -5,15 +5,24 @@
 > that grows stops being read, and an unread status page is how
 > `docs/html/` drifted ten milestones before anyone noticed.
 >
-> Last updated: 2027-01-01 (1.0.0 released). Everything shipped up to alpha.2, and
+> Last updated: 2027-01-01 (1.0.0 and 1.0.1 released). Everything shipped up to alpha.2, and
 > the rig rounds before it, moved to `SHIPPED.md` on 2026-11-15.
 
 ## Where the branch is
 
+**1.0.1** (tag `v1.0.1`, 2027-01-01, on Daniel's word) is the release everybody gets. It
+repairs two faults of 1.0.0 and carries nothing of 1.1 (notes in `docs/releases/v1.0.1.md`). **The fast graphics
+chip of a two-chip MacBook Pro silences USB while it wakes up**: for 0.7 s the kernel
+is late with packets, and an SL 3 lost 0.2 s and was opened again (2 s). Six wakings
+provoked on purpose cost nothing with the chip kept awake (`GraphicsChipAwake.swift`,
+2027-01-01). Look for `PEG powerup` in the kernel's log at any unexplained gap. **THRU
+took the auto-gain of the song last on the deck**; a record now passes as loud as it
+comes in. Found with Daniel at the turntables on the day 1.0.0 came out.
+
 **1.0.0** (tag `v1.0.0`, 2027-01-01, on Daniel's word; notes in
-`docs/releases/v1.0.0.md`) is the release everybody gets: signed, checked by
-Apple, `releases/latest`, the README's button and the updater all point at it, and
-`main` carries the same commit, so the manual is this version's. The candidate
+`docs/releases/v1.0.0.md`) was the first finished one, signed and checked by
+Apple. `releases/latest`, the README's button and the updater point at the newest, and
+`main` carries its commit, so the manual is that version's. The candidate
 before it was 1.0.0-rc.1 (2026-12-28). What comes next is 1.1. `make dist` builds
 a universal Release `Dub.app`, signs it, has Apple check it and zips it with
 `ditto` into one file, `dist/Dub-macOS-universal.zip` (`ADHOC=1` leaves Apple out;
