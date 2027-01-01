@@ -10,6 +10,8 @@ enum DeckSignalCheck: Equatable {
     case notOpen
     /// The pair is silent.
     case nothing
+    /// Far too loud, its tops cut off: a line source on a PHONO input.
+    case tooLoud
     /// Something arrives that is neither timecode nor music yet.
     case signal
     /// A record is playing, not a control record.
@@ -22,6 +24,7 @@ enum DeckSignalCheck: Equatable {
     static func of(hasInput: Bool, rms: Float, sourceClass: UInt8, lockState: UInt8) -> Self {
         guard hasInput else { return .notOpen }
         guard InputSignal.segments(rms: rms) > 0 else { return .nothing }
+        guard !SignalStatus.isTooLoud(rms) else { return .tooLoud }
         if lockState == 1 { return .locked }
         switch sourceClass {
         case 1: return .timecode

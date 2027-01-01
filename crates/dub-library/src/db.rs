@@ -1967,6 +1967,34 @@ impl Library {
             .map_err(|e| LibraryError::sqlite("row_distinct_genres", e))
     }
 
+    /// The genre most of an artist's tracks in the collection are filed
+    /// under, spelled as it is there; `None` for an artist it does not have,
+    /// or one filed nowhere. Resolved like [`Self::distinct_genres`].
+    pub fn usual_genre_of(&self, artist: &str) -> Result<Option<String>> {
+        let sql = "SELECT MIN(g) FROM ( \
+                SELECT TRIM(COALESCE(NULLIF(TRIM(sr.artist), ''), NULLIF(TRIM(rb.artist), ''), \
+                                     NULLIF(TRIM(tr.artist), ''), NULLIF(TRIM(it.artist), ''), \
+                                     NULLIF(TRIM(i3.artist), ''))) AS a, \
+                       TRIM(COALESCE(NULLIF(TRIM(sr.genre), ''), NULLIF(TRIM(rb.genre), ''), \
+                                     NULLIF(TRIM(tr.genre), ''), NULLIF(TRIM(it.genre), ''), \
+                                     NULLIF(TRIM(i3.genre), ''))) AS g \
+                FROM tracks t \
+                LEFT JOIN track_metadata_source i3 ON i3.track_id = t.id AND i3.source = 'id3' \
+                LEFT JOIN track_metadata_source sr ON sr.track_id = t.id AND sr.source = 'serato' \
+                LEFT JOIN track_metadata_source rb ON rb.track_id = t.id AND rb.source = 'rekordbox' \
+                LEFT JOIN track_metadata_source tr ON tr.track_id = t.id AND tr.source = 'traktor' \
+                LEFT JOIN track_metadata_source it ON it.track_id = t.id AND it.source = 'itunes' \
+                WHERE t.in_collection = 1) \
+             WHERE a = TRIM(?1) COLLATE NOCASE AND g IS NOT NULL AND g <> '' \
+             GROUP BY g COLLATE NOCASE \
+             ORDER BY COUNT(*) DESC, MIN(g) COLLATE NOCASE ASC \
+             LIMIT 1";
+        self.conn
+            .query_row(sql, params![artist], |r| r.get(0))
+            .optional()
+            .map_err(|e| LibraryError::sqlite("usual_genre_of", e))
+    }
+
     /// Tracks that carry a metadata row for `source` (e.g. `serato`,
     /// `traktor`, `itunes`), for the sidebar's per-source "all tracks from
     /// this source" node. The rows are the **unified** [`TrackRow`] — display
@@ -1999,6 +2027,48 @@ impl Library {
             )
             .map_err(|e| LibraryError::sqlite("query_list_tracks_by_source", e))?;
         collect_track_rows(rows, "list_tracks_by_source")
+    }
+
+    /// Tracks recorded from vinyl: whose file lies in a session's folder
+    /// under `rips_dir` (relative to its volume). The latest side first, and
+    /// each side in the order it plays.
+    pub fn list_ripped_tracks(
+        &self,
+        volume_uuid: &str,
+        rips_dir: &str,
+        limit: u32,
+    ) -> Result<Vec<TrackRow>> {
+        let select = &self.track_select;
+        // The files are read once. Asked for track by track, SQLite took the
+        // volume's index each time and went through all of them again: 1.5 s
+        // on 2,666 tracks, with the last list still on screen.
+        let sql = format!(
+            "{select} \
+             WHERE t.id IN (SELECT rf.track_id FROM track_files rf \
+                            WHERE rf.volume_uuid = ?1 \
+                              AND substr(rf.relative_path, 1, length(?2)) = ?2) \
+             ORDER BY t.created_at ASC, t.rowid ASC"
+        );
+        let mut stmt = self
+            .conn
+            .prepare_cached(&sql)
+            .map_err(|e| LibraryError::sqlite("prepare_list_ripped_tracks", e))?;
+        let folder = format!("{}/", rips_dir.trim_end_matches('/'));
+        let rows = stmt
+            .query_map(params![volume_uuid, folder], self.map_track_row())
+            .map_err(|e| LibraryError::sqlite("query_list_ripped_tracks", e))?;
+        let mut rows = collect_track_rows(rows, "list_ripped_tracks")?;
+        // Sessions are folders named after the moment they were recorded.
+        let session = |row: &TrackRow| {
+            let path = row.primary_relative_path.as_deref().unwrap_or_default();
+            path.strip_prefix(&folder)
+                .and_then(|rest| rest.split('/').next())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        rows.sort_by_cached_key(|row| std::cmp::Reverse(session(row)));
+        rows.truncate(limit as usize);
+        Ok(rows)
     }
 
     /// Count of distinct tracks carrying a `source` metadata row, for the
@@ -3325,6 +3395,44 @@ mod tests {
         assert_eq!(lib.distinct_genres(1).unwrap().len(), 1);
     }
 
+    /// Identify fills the genre in from here first (Daniel, 2026-12-31):
+    /// the DJ's own name for what this artist is, not a database's.
+    #[test]
+    fn an_artists_usual_genre_is_the_one_most_of_their_tracks_have() {
+        let lib = Library::open_in_memory().unwrap();
+        let ids = seed_tracks(&lib, &["a", "b", "c", "d"]);
+        for (id, artist, genre) in [
+            (&ids[0], "Cypress Hill", "Hip-Hop - Mid Age"),
+            (&ids[1], "cypress hill ", "Hip-Hop - Mid Age"),
+            (&ids[2], "Cypress Hill", "Party"),
+            (&ids[3], "Burning Spear", "Reggae - Roots"),
+        ] {
+            lib.upsert_metadata_source(
+                id,
+                "traktor",
+                Some(artist),
+                None,
+                None,
+                Some(genre),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+        let usual = |artist| lib.usual_genre_of(artist).unwrap();
+        assert_eq!(usual("CYPRESS HILL").as_deref(), Some("Hip-Hop - Mid Age"));
+        assert_eq!(usual("Burning Spear").as_deref(), Some("Reggae - Roots"));
+        assert_eq!(usual("Nobody"), None);
+        assert_eq!(usual(""), None);
+    }
+
     fn seed_tracks(lib: &Library, titles: &[&str]) -> Vec<String> {
         // Register a synthetic volume so the (volume_uuid, relative_path)
         // FK on track_files holds.
@@ -4454,6 +4562,49 @@ mod tests {
             .unwrap();
         // NULL row stays last in DESC too.
         assert_eq!(desc[1].id, ids[0]);
+    }
+
+    #[test]
+    fn ripped_tracks_are_the_ones_in_the_rips_folder_latest_side_first() {
+        let lib = Library::open_in_memory().unwrap();
+        let sides = [
+            (
+                "Test 1",
+                "Users/dj/Music/Dub/Rips/20260705-235849/01 Test 1.flac",
+            ),
+            ("Bought", "Users/dj/Music/Bought.flac"),
+            (
+                "What Go Around",
+                "Users/dj/Music/Dub/Rips/20261231-134906/What Go Around.flac",
+            ),
+            (
+                "A to the K",
+                "Users/dj/Music/Dub/Rips/20261231-134906/A to the K.flac",
+            ),
+            ("Not ours", "Users/dj/Music/Dub/Rips old/A.flac"),
+        ];
+        let titles: Vec<_> = sides.iter().map(|(title, _)| *title).collect();
+        let ids = seed_tracks(&lib, &titles);
+        for (id, (_, path)) in ids.iter().zip(sides) {
+            lib.conn
+                .execute(
+                    "UPDATE track_files SET relative_path = ?2 WHERE track_id = ?1",
+                    params![id, path],
+                )
+                .unwrap();
+        }
+        let volume = "11111111-1111-1111-1111-111111111111";
+        let list = |volume, limit| {
+            let rows = lib
+                .list_ripped_tracks(volume, "Users/dj/Music/Dub/Rips", limit)
+                .unwrap();
+            rows.into_iter()
+                .map(|r| r.title.unwrap_or_default())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(list(volume, 10), ["What Go Around", "A to the K", "Test 1"]);
+        assert_eq!(list(volume, 2), ["What Go Around", "A to the K"]);
+        assert!(list("another disk", 10).is_empty());
     }
 
     #[test]

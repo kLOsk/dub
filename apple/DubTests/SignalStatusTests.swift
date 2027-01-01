@@ -9,11 +9,12 @@ final class SignalStatusTests: XCTestCase {
 
     private func status(
         input: Bool = true, lock: UInt8 = 1, weak: UInt8 = 0,
-        wiring: UInt8 = 0, left: Float = 0.2, right: Float = 0.2, pitch: Double = 0
+        wiring: UInt8 = 0, left: Float = 0.2, right: Float = 0.2, pitch: Double = 0,
+        phaseLost: Bool = false
     ) -> SignalStatus {
         SignalStatus.of(
             hasInput: input, lockState: lock, weakChannel: weak, wiring: wiring,
-            rms: (left, right), pitchPercent: pitch)
+            rms: (left, right), pitchPercent: pitch, phaseLost: phaseLost)
     }
 
     func testAHealthyRecordIsLocked() {
@@ -35,12 +36,7 @@ final class SignalStatusTests: XCTestCase {
             XCTAssertEqual(s.dotColour, DubColor.stateTentative)
             XCTAssertEqual(s.colour, DubColor.stateLocked)
             // The panel gives the line two rows; a third is cut off.
-            let height = NSAttributedString(
-                string: s.advice, attributes: [.font: NSFont.systemFont(ofSize: 12)]
-            ).boundingRect(
-                with: CGSize(width: DubLayout.deckSignalPanelWidth - 2 * DubSpacing.md, height: 500),
-                options: .usesLineFragmentOrigin).height
-            XCTAssertLessThanOrEqual(height, 32, s.advice)
+            XCTAssertLessThanOrEqual(adviceHeight(s.advice), 32, s.advice)
         }
         XCTAssertTrue(status(wiring: 1).advice.contains("swapped"))
         XCTAssertTrue(status(wiring: 2).advice.contains("backward"))
@@ -61,6 +57,32 @@ final class SignalStatusTests: XCTestCase {
         XCTAssertTrue(s.advice.contains("PHONO/LINE"))
     }
 
+    /// Phase's receiver without power sends silence, as a needle in the air
+    /// does. It is not the needle, so it is not asked about.
+    func testALostPhaseIsNamedAndNotTheNeedle() {
+        let s = status(lock: 0, left: 0, right: 0, phaseLost: true)
+        XCTAssertEqual(s.kind, .lost)
+        XCTAssertEqual(s.word, "PHASE LOST")
+        XCTAssertTrue(s.advice.contains("receiver"), s.advice)
+        XCTAssertFalse(s.advice.contains("Needle"), s.advice)
+        XCTAssertEqual(s.dotColour, DubColor.stateError)
+        XCTAssertLessThanOrEqual(adviceHeight(s.advice), 32, s.advice)
+        XCTAssertEqual(status(input: false, phaseLost: true).kind, .noInput)
+    }
+
+    /// The deck says it on TC, and on INT, where the song went by itself.
+    func testTheDeckSaysItWhereThePlatterMatters() {
+        var deck = DeckState()
+        deck.phaseLost = true
+        for (mode, says) in [(UInt8(0), true), (1, true), (2, false), (3, false)] {
+            deck.controlMode = mode
+            XCTAssertEqual(DeckHeaderState.phaseLost(from: deck), says, "mode \(mode)")
+        }
+        deck.controlMode = 0
+        deck.phaseLost = false
+        XCTAssertFalse(DeckHeaderState.phaseLost(from: deck))
+    }
+
     /// A dead side wins over the lock: the decoder can hold a lock on
     /// one channel for a while, and the fault is still the DJ's to fix.
     func testAFailingSideIsNamed() {
@@ -75,6 +97,33 @@ final class SignalStatusTests: XCTestCase {
     func testQuietOrSlightlyUnevenIsNotWeak() {
         XCTAssertNil(SignalStatus.weakSide(weakChannel: 0, rms: (0.002, 0.0001)))
         XCTAssertNil(SignalStatus.weakSide(weakChannel: 0, rms: (0.2, 0.1)))
+    }
+
+    /// Phase on the SL 3's PHONO inputs, 2026-12-31: RMS −0.09 dBFS, locked,
+    /// named SERATO, and the panel showed 0 dB in green.
+    func testASignalThatIsCutOffSaysSo() {
+        let s = status(left: 0.99, right: 0.99)
+        XCTAssertEqual(s.kind, .loud)
+        XCTAssertTrue(s.advice.contains("LINE"), s.advice)
+        XCTAssertEqual(s.dotColour, DubColor.stateError)
+        XCTAssertLessThanOrEqual(adviceHeight(s.advice), 32, "a third row is cut off")
+        XCTAssertEqual(status(left: 0.99, right: 0.01).kind, .weak, "a dead side comes first")
+        // The loudest sine there is, and what vinyl and Phase arrive with.
+        XCTAssertEqual(status(left: 0.7072, right: 0.7072).kind, .locked)
+        XCTAssertEqual(status(left: 0.27, right: 0.24).kind, .locked)
+
+        func named(code: Bool) -> String {
+            SignalStatus.vinyl(
+                hasInput: true, vinyl: 1, rpm: 33, positionCode: code, detecting: false, tooLoud: true).name
+        }
+        XCTAssertEqual(named(code: false), "—", "it was Phase")
+        XCTAssertEqual(named(code: true), "SERATO · 33", "the code is proof, however loud")
+    }
+
+    private func adviceHeight(_ advice: String) -> CGFloat {
+        NSAttributedString(string: advice, attributes: [.font: NSFont.systemFont(ofSize: 12)]).boundingRect(
+            with: CGSize(width: DubLayout.deckSignalPanelWidth - 2 * DubSpacing.md, height: 500),
+            options: .usesLineFragmentOrigin).height
     }
 
     func testScratchingIsNotAFault() {
@@ -123,11 +172,10 @@ final class SignalStatusTests: XCTestCase {
     /// The lines that keep the SIGNAL drawer open ask the DJ to do
     /// something; MK2's speed only is what the record is.
     func testWhichVinylLinesAsk() {
-        XCTAssertFalse(SignalStatus.vinylAsks(vinyl: 1, synthetic: false, counted: false), "Serato")
-        XCTAssertFalse(SignalStatus.vinylAsks(vinyl: 3, synthetic: false, counted: false), "MK2, speed only")
-        XCTAssertFalse(SignalStatus.vinylAsks(vinyl: 1, synthetic: true, counted: true), "Phase, Serato mode")
-        XCTAssertTrue(SignalStatus.vinylAsks(vinyl: 1, synthetic: true, counted: false), "Phase, Beta off")
-        XCTAssertTrue(SignalStatus.vinylAsks(vinyl: 3, synthetic: true, counted: true), "Phase, Traktor mode")
+        XCTAssertFalse(SignalStatus.vinylAsks(vinyl: 1, synthetic: false), "Serato")
+        XCTAssertFalse(SignalStatus.vinylAsks(vinyl: 3, synthetic: false), "MK2, speed only")
+        XCTAssertFalse(SignalStatus.vinylAsks(vinyl: 1, synthetic: true), "Phase, Serato mode")
+        XCTAssertTrue(SignalStatus.vinylAsks(vinyl: 3, synthetic: true), "Phase, Traktor mode")
     }
 
     /// Calibration names the record and its speed; the row says whether
@@ -149,23 +197,19 @@ final class SignalStatusTests: XCTestCase {
             SignalStatus.vinyl(hasInput: false, vinyl: 1, rpm: 33, positionCode: true, detecting: false).name, "—")
     }
 
-    /// MWM Phase is named for what it is, says whether it is counted, and
+    /// MWM Phase is named for what it is, says that it is counted, and
     /// in its Traktor mode (the count drifts through juggling) asks for
     /// Serato mode, its factory setting, instead.
     func testPhaseOnTheVinylRow() {
         XCTAssertEqual(SignalStatus.vinylName(vinyl: 1, rpm: 33, synthetic: true), "PHASE · 33")
         let counted = SignalStatus.vinyl(
             hasInput: true, vinyl: 1, rpm: 33, positionCode: false, detecting: false,
-            synthetic: true, counted: true)
+            synthetic: true)
         XCTAssertEqual(counted.name, "PHASE · 33")
         XCTAssertTrue(counted.note.hasPrefix("Counted"))
-        let off = SignalStatus.vinyl(
-            hasInput: true, vinyl: 1, rpm: 33, positionCode: false, detecting: false,
-            synthetic: true, counted: false)
-        XCTAssertTrue(off.note.contains("Beta"))
         let traktorMode = SignalStatus.vinyl(
             hasInput: true, vinyl: 3, rpm: 33, positionCode: false, detecting: false,
-            synthetic: true, counted: true)
+            synthetic: true)
         XCTAssertTrue(traktorMode.note.contains("Serato"))
     }
 }

@@ -50,9 +50,11 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(release.page.absoluteString, "https://github.com/kLOsk/dub/releases/tag/v1.0.0-alpha.6")
         XCTAssertEqual(
             release.download?.url.absoluteString,
-            "https://github.com/kLOsk/dub/releases/download/v1.0.0-alpha.6/Dub-1.0.0-alpha.6-macOS-universal.zip")
+            "https://github.com/kLOsk/dub/releases/download/v1.0.0-alpha.6/Dub-macOS-universal.zip")
         XCTAssertEqual(release.download?.sha256, "ab12")
         XCTAssertNil(try XCTUnwrap(DubRelease(github: Self.answer("1.0.0", files: []))).download, "not up yet")
+        let other = ["Dub-macOS-universal.zip.sha256", "Source.zip"]
+        XCTAssertNil(try XCTUnwrap(DubRelease(github: Self.answer("1.0.0", files: other))).download, "not the app")
         XCTAssertNil(try XCTUnwrap(DubRelease(github: Self.answer("1.0.0", base: "http://github.com", page: "https://github.com"))).download)
         XCTAssertNil(DubRelease(github: Self.answer("1.0.0", page: "file:///etc")))
         XCTAssertNil(DubRelease(github: Self.answer("nightly")))
@@ -358,7 +360,7 @@ final class UpdateTests: XCTestCase {
         _ version: String, base: String = "https://github.com", page: String? = nil,
         sum: String = "ab12", notes: String = "", files: [String]? = nil
     ) -> Data {
-        let names = files ?? ["Dub-\(version)-macOS-universal.zip.sha256", "Dub-macOS-universal.zip", "Dub-\(version)-macOS-universal.zip"]
+        let names = files ?? ["Dub-macOS-universal.zip"]
         let answer: [String: Any] = [
             "tag_name": "v\(version)", "body": notes,
             "html_url": "\(page ?? base)/kLOsk/dub/releases/tag/v\(version)",
@@ -412,7 +414,7 @@ final class UpdateTests: XCTestCase {
             GitHubStandIn.files["/latest"] = zip != nil && sum == nil
                 ? Data(String(decoding: answer, as: UTF8.self).replacingOccurrences(of: "sha256:", with: "none:").utf8)
                 : answer
-            GitHubStandIn.files["/kLOsk/dub/releases/download/v\(version)/Dub-\(version)-macOS-universal.zip"] = zip
+            GitHubStandIn.files["/kLOsk/dub/releases/download/v\(version)/Dub-macOS-universal.zip"] = zip
         }
 
         func takeDownloadAway() {

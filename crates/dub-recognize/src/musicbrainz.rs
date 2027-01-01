@@ -79,7 +79,33 @@ pub struct Release {
     pub tracks: Vec<Track>,
 }
 
+/// What MusicBrainz knows of an album whatever its pressing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AlbumFacts {
+    /// The year it first came out.
+    pub year: Option<i32>,
+    /// Genres people have voted for it, most votes first, in MusicBrainz's
+    /// own lower-case spelling ("hip hop").
+    pub genres: Vec<String>,
+}
+
 // --- wire types -------------------------------------------------------
+
+#[derive(Deserialize)]
+struct AlbumBody {
+    #[serde(default, rename = "first-release-date")]
+    first_release_date: Option<String>,
+    #[serde(default)]
+    genres: Vec<GenreRow>,
+}
+
+#[derive(Deserialize)]
+struct GenreRow {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    count: i32,
+}
 
 #[derive(Deserialize)]
 struct RecordingBody {
@@ -202,6 +228,29 @@ pub fn releases_for_recording(
             date: r.date,
         })
         .collect())
+}
+
+/// The year and the genres of an album.
+pub fn album_facts(http: &dyn Http, album_mbid: &str) -> Result<AlbumFacts, RecognizeError> {
+    let url = format!("{BASE}/release-group/{album_mbid}?inc=genres&fmt=json");
+    let body = http.get(&url, &headers())?;
+    let mut parsed: AlbumBody = serde_json::from_str(&body).map_err(malformed)?;
+    parsed
+        .genres
+        .sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    Ok(AlbumFacts {
+        year: parsed
+            .first_release_date
+            .as_deref()
+            .and_then(|d| d.get(..4))
+            .and_then(|y| y.parse().ok()),
+        genres: parsed
+            .genres
+            .into_iter()
+            .map(|g| g.name)
+            .filter(|g| !g.trim().is_empty())
+            .collect(),
+    })
 }
 
 /// Fetch a release with its full tracklist.

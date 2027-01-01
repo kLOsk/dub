@@ -16,9 +16,13 @@ struct ControlRecord: Equatable {
     /// MWM Phase on either of their carriers.
     var synthetic = false
 
-    /// What the deck hears now, if it is one.
+    /// What the deck hears now, if it is one. A signal that is cut off is
+    /// believed only with its code: MWM Phase on PHONO looks like a Serato
+    /// record without one.
     init?(_ t: DeckTelemetry) {
-        guard t.hasTimecodeInput, t.lockState == 1, (1...3).contains(t.vinyl) else { return nil }
+        guard t.hasTimecodeInput, t.lockState == 1, (1...3).contains(t.vinyl),
+              t.vinylPositionCode || !SignalStatus.isTooLoud(max(t.inputRmsLeft, t.inputRmsRight))
+        else { return nil }
         self.init(vinyl: t.vinyl, rpm: t.platterRpm, synthetic: t.vinylSynthetic)
     }
 

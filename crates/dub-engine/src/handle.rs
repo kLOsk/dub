@@ -504,16 +504,6 @@ impl EngineHandle {
         self.send(Command::SetMasterGain { gain })
     }
 
-    /// Follow MWM Phase by counting its carrier's cycles on every deck
-    /// that has named it, or stop (Preferences ▸ Beta ▸ MWM Phase). Inputs
-    /// attached later take it from their config's `count_synthetic`.
-    ///
-    /// # Errors
-    /// [`CommandError::ChannelFull`] if the audio thread is not draining.
-    pub fn set_phase_counting(&mut self, on: bool) -> Result<(), CommandError> {
-        self.send(Command::SetPhaseCounting { on })
-    }
-
     /// Which snare the siren's snare key plays, on every deck, from the next
     /// hit: an index into [`dub_dsp::SNARE_PATCHES`]. Past the end it is
     /// ignored.

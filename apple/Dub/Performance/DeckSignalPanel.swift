@@ -31,7 +31,8 @@ import DubCore
 /// session: the DJ sees the needle measured, learns where the signal
 /// lives, and sees that it works. It slides away once the deck has
 /// calibrated and read LOCKED for a moment. When something wants fixing
-/// — no input, a weak side, Phase asking for a setting — it stays.
+/// — no input, a weak side, an input far too loud, Phase asking for a
+/// setting — it stays.
 ///
 /// Only the first calibration. After that the tab's dot speaks: a drawer
 /// that moved by itself mid-set would land on the pads under the DJ's
@@ -190,11 +191,9 @@ extension SignalDrawer.Deck {
         timecode = t.controlMode == 1
         hasInput = t.hasTimecodeInput
         settled = !SignalStatus.measuring(hasInput: t.hasTimecodeInput, pitchSettled: t.pitchSettled)
-        let status = SignalStatus.of(
-            hasInput: t.hasTimecodeInput, lockState: t.lockState, weakChannel: t.weakChannel,
-            wiring: t.wiring, rms: (t.inputRmsLeft, t.inputRmsRight), pitchPercent: t.pitchPercent)
+        let status = SignalStatus.of(t)
         healthy = status.kind == .locked && !t.detectingVinyl
-            && !SignalStatus.vinylAsks(vinyl: t.vinyl, synthetic: t.vinylSynthetic, counted: t.vinylCounted)
+            && !SignalStatus.vinylAsks(vinyl: t.vinyl, synthetic: t.vinylSynthetic)
         miswired = status.miswired
     }
 }
@@ -226,6 +225,8 @@ struct DeckSignalSlideOut: View {
     /// the levels differ on every poll, and storing the whole telemetry
     /// redrew the tab four times a second for nothing it shows.
     @State private var face = TabFace(dot: DubColor.textTertiary, measuring: nil)
+
+    @State private var loudInput = LoudInput()
 
     /// **`@State`, not `let`.** A timer stored as a plain property is
     /// rebuilt every time SwiftUI recreates the struct, and this view
@@ -350,15 +351,20 @@ struct DeckSignalSlideOut: View {
             // enough that a still record redraws nothing.
             measuring: measuring ? (Double(t.measureProgress) * 50).rounded() / 50 : nil)
         if next != face { face = next }
-        drawer.observe(SignalDrawer.Deck(t), at: Date())
+        let now = Date()
+        // Written back only when it moved, as `face` is.
+        var input = loudInput
+        let again = input.observe(
+            rms: max(t.inputRmsLeft, t.inputRmsRight),
+            locked: t.lockState == 1, pitchPercent: t.pitchPercent, at: now)
+        if input != loudInput { loudInput = input }
+        if again { try? engine.calibrateDeck(deckIdx: deckIdx) }
+        drawer.observe(SignalDrawer.Deck(t), at: now)
     }
 
     /// The tab's dot, from the same rules as the panel's big word.
     static func dotColour(_ t: DeckTelemetry) -> Color {
-        SignalStatus.of(
-            hasInput: t.hasTimecodeInput, lockState: t.lockState, weakChannel: t.weakChannel,
-            wiring: t.wiring, rms: (t.inputRmsLeft, t.inputRmsRight), pitchPercent: t.pitchPercent
-        ).dotColour
+        SignalStatus.of(t).dotColour
     }
 }
 

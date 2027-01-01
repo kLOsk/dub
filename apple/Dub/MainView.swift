@@ -262,6 +262,8 @@ struct DeckState: Equatable {
     /// 1 clean · 2 degraded (sticky window) · 3 disengaged (lifted /
     /// scratching / dropout). Drives the deck-header tracking dot.
     var timecodeLockState: UInt8 = 0
+    /// MWM Phase stopped sending while its record was playing.
+    var phaseLost: Bool = false
 
     /// M15 echo-out state from `engine.deckTelemetry`: 0 off · 1 engaged.
     /// Engine truth; the UI lights the pad from `echoDivision` (below) so the
@@ -530,7 +532,6 @@ struct DeckState: Equatable {
 
     /// M11d.7 — stamped from library row at load time.
     var gridLocked: Bool = false
-    var gridDriftQuality: Float? = nil
     /// The DJ's word on whether this track's grid follows its band
     /// (`DubLibrary.gridFollow`): `nil` leaves it to the tracker.
     var gridFollow: Bool? = nil
@@ -575,7 +576,6 @@ struct DeckState: Equatable {
         beatGridLoadSource = nil
         manualGridEditCount = 0
         gridLocked = false
-        gridDriftQuality = nil
         gridFollow = nil
         isLoading = false
         hotCues = Array(repeating: nil, count: DeckState.hotCueCount)
@@ -612,7 +612,6 @@ struct DeckState: Equatable {
         beatGridLoadSource = other.beatGridLoadSource
         manualGridEditCount = other.manualGridEditCount
         gridLocked = other.gridLocked
-        gridDriftQuality = other.gridDriftQuality
         gridFollow = other.gridFollow
         // The same track carries the same cues; they are persisted per
         // track, not per deck.
@@ -919,24 +918,10 @@ final class WaveformAppModel: ObservableObject {
 
     private static let kAcoustIdKey = "dub.acoustIdKey"
 
-    /// M26c — also identify the *pressing*, not just the tracks.
-    ///
-    /// Off by default: naming needs one AcoustID request per track,
-    /// while identifying the release adds MusicBrainz at one request a
-    /// second and often cannot converge on a compilation. Artist and
-    /// title are what a rip is for. Persisted under
-    /// `dub.ripIdentifyPressing`.
-    @Published var ripIdentifyPressing: Bool {
-        didSet {
-            UserDefaults.standard.set(
-                ripIdentifyPressing, forKey: Self.kRipIdentifyPressing)
-        }
-    }
-
-    private static let kRipIdentifyPressing = "dub.ripIdentifyPressing"
-
-    /// M26c — Discogs personal access token, for style + pressing
-    /// detail on top of a release match.
+    /// M26c — Discogs personal access token. With one, Identify also looks
+    /// for the pressing, for its Discogs style and its year. That had a
+    /// switch of its own while the album came with it; the album now comes
+    /// with the names (2026-12-31).
     ///
     /// **R-42, fixed**: a *user* credential, so it lives in the login
     /// Keychain rather than the preferences plist. Any value left in
@@ -1157,22 +1142,6 @@ final class WaveformAppModel: ObservableObject {
         engine.setFollowingGrid(on: followingGridEnabled)
         libraryModel.movingGridsShown = followingGridEnabled
     }
-
-    /// Preferences ▸ Beta: follow MWM Phase by counting its signal. A TC
-    /// deck whose calibration recognises Phase — a flat tone with no
-    /// position code — takes its position from the tone's own cycles, so a
-    /// sample stays under the sticker; off, Phase is read for its speed
-    /// only and drifts tens of milliseconds over a couple of minutes of
-    /// juggling (measured 2026-11-24). Takes effect at once. Persisted
-    /// under `dub.phaseCounting`.
-    @Published var phaseCountingEnabled: Bool {
-        didSet {
-            UserDefaults.standard.set(phaseCountingEnabled, forKey: Self.kPhaseCounting)
-            engine.setPhaseCounting(on: phaseCountingEnabled)
-        }
-    }
-
-    private static let kPhaseCounting = "dub.phaseCounting"
 
     /// The deck that is the DUB FX rig right now, if one is.
     var dubFxDeck: DeckSide? {
@@ -1610,6 +1579,9 @@ final class WaveformAppModel: ObservableObject {
     /// on Prep entry. Empty once dismissed or resumed.
     @Published var ripRecoverable: [RipRecoverable] = []
 
+    /// The side left in review for Prep; REC goes back to it.
+    @Published var ripParked: RipParked? = nil
+
     /// Live FFI session handle. Not published — every UI-visible
     /// consequence flows through the published mirrors above.
     var ripSession: DubRipSession? = nil
@@ -1898,12 +1870,9 @@ final class WaveformAppModel: ObservableObject {
         // a persisted PREP pin takes effect on the first detection.
         self.vinylRecordingEnabled =
             UserDefaults.standard.bool(forKey: Self.kVinylRecording)
-        // M26c — all three default to "off / empty": recognition is
-        // opt-in and does nothing at all until a key is supplied.
+        // M26c — recognition does nothing until a key is supplied.
         self.acoustIdKey =
             UserDefaults.standard.string(forKey: Self.kAcoustIdKey) ?? ""
-        self.ripIdentifyPressing =
-            UserDefaults.standard.bool(forKey: Self.kRipIdentifyPressing)
         // R-42: the token is a user credential, so it comes from the
         // Keychain — dragging any plaintext copy an earlier build left
         // in the preferences plist across on the way.
@@ -1934,9 +1903,6 @@ final class WaveformAppModel: ObservableObject {
         self.followingGridEnabled = followGrid
         // `didSet` does not run in `init`: hand the engine the stored choice.
         engine.setFollowingGrid(on: followGrid)
-        let phaseCounting = UserDefaults.standard.bool(forKey: Self.kPhaseCounting)
-        self.phaseCountingEnabled = phaseCounting
-        engine.setPhaseCounting(on: phaseCounting)
         // External-library import enables default OFF, so the plain
         // `bool(forKey:)` ("unset" → false) is the correct cold-boot value.
         self.seratoImportEnabled = UserDefaults.standard.bool(forKey: Self.kSeratoImport)
@@ -3056,6 +3022,7 @@ final class WaveformAppModel: ObservableObject {
                 cls=\(t.sourceClass, privacy: .public) \
                 calibrated=\(t.calibrated, privacy: .public) calibrating=\(t.calibrating, privacy: .public) \
                 weak=\(t.weakChannel, privacy: .public) wiring=\(t.wiring, privacy: .public) \
+                lost=\(t.phaseLost, privacy: .public) \
                 cal#\(t.calibrationSeq, privacy: .public) whitening=\(wStr, privacy: .public)
                 """)
             lastDiag[idx] = (t.lockState, t.calibrationSeq, t.absLocked)
@@ -3434,6 +3401,7 @@ final class WaveformAppModel: ObservableObject {
             doubleHostParked[side == .a ? .b : .a] = nil
         }
         next.hasTimecodeInput = tele.hasTimecodeInput
+        next.phaseLost = tele.phaseLost
         next.controlMode = tele.controlMode
         // The input level is not stored: it never sits still, and carried
         // here it republished the deck every poll — on a turntable deck
@@ -4696,7 +4664,6 @@ final class WaveformAppModel: ObservableObject {
                let snap = librarySelection.selectedLibraryTrack, snap.id == trackId
             {
                 stamped.gridLocked = snap.gridLocked
-                stamped.gridDriftQuality = snap.gridDriftQuality
             }
             setState(stamped, for: side)
 
@@ -4800,7 +4767,6 @@ final class WaveformAppModel: ObservableObject {
             }
             deck.bpm = grid.bpm
             deck.bpmConfidence = 1.0
-            deck.gridDriftQuality = grid.gridDriftQuality
             deck.seekGeneration &+= 1
             setState(deck, for: side)
         }
@@ -7742,16 +7708,6 @@ final class WaveformAppModel: ObservableObject {
                         "Saved grid on deck but library write failed: \(persistError)")
                 } else {
                     self.libraryModel.analysisGeneration &+= 1
-                    if let q = quality {
-                        var d = self.state(for: side)
-                        d.gridDriftQuality = q.driftSlopeMsPerMin
-                        // Deliberately do NOT touch `d.gridLocked`
-                        // here. See the equivalent comment on the
-                        // library-write branch above — the user
-                        // explicitly invoked a tap edit, so they
-                        // own the lock state.
-                        self.setState(d, for: side)
-                    }
                     self.libraryModel.libraryRowAnalysisUpdate = LibraryRowAnalysisUpdate(
                         trackId: trackId,
                         bpm: grid.bpm,
@@ -7898,7 +7854,6 @@ final class WaveformAppModel: ObservableObject {
             }
             deck.bpm = grid.bpm
             deck.bpmConfidence = 1.0
-            deck.gridDriftQuality = grid.gridDriftQuality
             deck.gridLocked = grid.gridLocked
             if bumpEditCount {
                 deck.manualGridEditCount &+= 1

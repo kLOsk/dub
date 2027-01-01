@@ -248,15 +248,13 @@ app-release:
 	$(MAKE) app APP_CONFIG=Release
 
 # The release artifact: a universal (Apple Silicon + Intel) Release build,
-# zipped with `ditto` so the bundle's signature and symlinks survive, plus
-# its SHA-256. Named after the workspace version; the tag is `v<version>`.
-DUB_VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-DIST_ZIP     = dist/Dub-$(DUB_VERSION)-macOS-universal.zip
-# The same zip under a name with no version, uploaded beside it on every
-# release, so `releases/latest/download/Dub-macOS-universal.zip` (the
-# README's download button) always gets the newest Dub. GitHub resolves
-# `latest` only for a release not marked pre-release.
-DIST_LATEST  = dist/Dub-macOS-universal.zip
+# zipped with `ditto` so the bundle's signature and symlinks survive. One
+# file, whose name carries no version: the README's button, the manual and
+# the app's own updater all ask for
+# `releases/latest/download/Dub-macOS-universal.zip`, which GitHub resolves
+# to the newest release not marked pre-release. The version is the tag's,
+# `v<version>`, and GitHub shows each file's SHA-256 beside it.
+DIST_ZIP     = dist/Dub-macOS-universal.zip
 DIST_APP     = $(APP_BUILD_DIR)/Build/Products/Release/Dub.app
 
 # Signing (2026-11-26). A release is signed with the Developer ID in the
@@ -278,7 +276,7 @@ dist:
 	    | grep -q 'x86_64 arm64\|arm64 x86_64' \
 	    || { echo "dist: Dub.app is not universal"; exit 1; }
 	@mkdir -p dist
-	@rm -f "$(DIST_ZIP)" "$(DIST_ZIP).sha256" "$(DIST_LATEST)"
+	@rm -f "$(DIST_ZIP)"
 	@# Xcode rebuilds into the bundle it made on the first Release build, so
 	@# its folders keep that day's date and Finder shows it on the download.
 	@# Folder dates are not part of the code signature.
@@ -301,11 +299,9 @@ ifneq ($(ADHOC),1)
 endif
 	ditto -c -k --sequesterRsrc --keepParent \
 	    "$(DIST_APP)" "$(DIST_ZIP)"
-	cd dist && shasum -a 256 "$(notdir $(DIST_ZIP))" > "$(notdir $(DIST_ZIP)).sha256"
-	cp "$(DIST_ZIP)" "$(DIST_LATEST)"
 	@echo ""
-	@echo "Release artifact: $(DIST_ZIP) (+ $(DIST_LATEST) for the README button)"
-	@cat "$(DIST_ZIP).sha256"
+	@echo "Release artifact: $(DIST_ZIP)"
+	@shasum -a 256 "$(DIST_ZIP)"
 
 # SwiftUI snapshot suite (C-31). Renders the app's internal views to
 # PNGs under apple/DubTests/__Snapshots__/ — no running app, no Metal.

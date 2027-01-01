@@ -27,6 +27,12 @@ final class StudioSurfaceTests: XCTestCase {
         XCTAssertNotNil(StudioSurfaceRules.disabled(ripPhase: .none, armed: false, canRecord: false)[.record])
     }
 
+    /// Going back to a side left in review needs no interface.
+    func testRecGoesBackToAParkedSideWithNothingConnected() {
+        XCTAssertNil(StudioSurfaceRules.disabled(
+            ripPhase: .none, armed: false, canRecord: false, parked: true)[.record])
+    }
+
     /// A take is parked, not discarded; an armed take with nothing
     /// captured is cancelled; an imported one is closed.
     func testLeavingKeepsAnyTake() {

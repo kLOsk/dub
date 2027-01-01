@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 430 92" role="img" aria-label="Download Dub for Mac: the latest version, for Apple Silicon and Intel">
+<rect x="1" y="1" width="428" height="90" rx="16" fill="#C98A3E"/>
+<rect x="1" y="1" width="428" height="90" rx="16" fill="none" stroke="#FFCE8E" stroke-opacity=".55" stroke-width="1.500"/>
+<g fill="none" stroke="#14120E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M58 24v32M44 43l14 14 14-14M38 69h40"/></g>
+<g font-family="-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,Helvetica,Arial,sans-serif" fill="#14120E">
+<text x="104" y="43" font-size="29" font-weight="700" letter-spacing="-.3">Download for Mac</text>
+<text x="104" y="68" font-size="16" font-weight="500" fill-opacity=".82">Latest version &#183; Apple Silicon and Intel</text>
+</g></svg>

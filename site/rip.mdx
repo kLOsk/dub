@@ -58,8 +58,8 @@ Ripping happens in [Prep](/prep). You can't rip from Performance.
 </Steps>
 
 While you record, the overview band shows the side's shape growing, and the
-waveform under it fills up to the line at its right edge: the line is what
-the needle plays now, and to its left is what it has just played.
+waveform under it runs in from its right edge: the edge is what the needle
+plays now, and to its left is what it has just played.
 
 ## Review the side
 
@@ -90,7 +90,8 @@ You can also work the splits on the overview:
 | Double-click a split | Plays across the boundary so you can hear it. |
 
 Each track has to be at least 5 seconds long. Each split is labelled with
-the name of the track that starts there, once you've typed one.
+the name of the track that starts there, once it has one. The first track's
+name is at the start of the side.
 
 ### The lead-in and run-out
 
@@ -118,7 +119,7 @@ stays in the side archive, and **Put back** brings the track back.
 
 ## Import
 
-Press **Import 3 tracks ▸** (the button counts the tracks you're keeping).
+Press **Import 3 tracks** (the button counts the tracks you're keeping).
 Each track is encoded and the rows show their progress until the panel
 says **IMPORTED**.
 
@@ -146,44 +147,52 @@ click asks **Really discard the side?**
 | --- | --- |
 | Armed, nothing recorded | Cancels the rip. |
 | Recording | Not allowed: press **STOP** first. |
-| In review | Keeps the recording on disk; Prep offers it back. |
+| In review | Keeps the recording. **REC** goes back to it. |
 | Importing | Not allowed: wait for it to finish. |
 
 **PERF** is greyed until you finish or leave the recording.
 
+To record a stack of records first and name them later, press
+**Record next side** in the review panel. The side you were on is kept, and
+**REC** offers it while it waits for the needle.
+
 ## After a crash
 
 Dub writes the recording to disk as it goes. If Dub quits mid-rip, or you
-leave a side in review, Prep shows a row such as
-**Unfinished rip — 22:04 recovered** the next time you open it.
-
-- **Review** reopens the side at the review panel.
-- **Later** hides the row for now. It never deletes the recording.
+leave a side in review and close Dub, press **REC** the next time: while it
+waits for the needle it shows a line such as **Unfinished rip · 22:04**.
+**Review** reopens the side. To record a new one instead, drop the needle; the
+old side stays on disk and is offered again.
 
 ## Split a side again
 
-Every side you've imported is listed under **Real Records** in the
-library, newest first, with its length and track count. Press **Re-split**
-and then **Really re-split?** to open it in the review panel again, from
-the lossless archive. Your new tracks import first; the old ones leave the
-library only once that has worked.
+The tracks you record are in the library under **Real Records**, the latest
+side first. Click **SIDES** above the list to see the whole sides they were cut
+from, each with its names, date and length. Press **Re-split** and then
+**Really re-split?** to open one in the review panel again, from the lossless
+archive. Your new tracks import first; the old ones leave the library only once
+that has worked.
 
 Right-click a side for **Reveal in Finder**. Re-splitting works only in
 Prep, and only when no other rip is open.
 
 ## Identify the tracks
 
-**Identify** asks AcoustID for the artist and title of each track. It's
+**Identify** looks up the title, artist, album and genre of each track. It's
 the only part of ripping that uses the internet, and you have to set it up
 in **Preferences ▸ Recording** first:
 
 | Setting | What it does |
 | --- | --- |
 | **AcoustID key** | Required. Free from acoustid.org/new-application. Without it, Identify does nothing. |
-| **Also identify the pressing** | Adds album, label and catalogue number from MusicBrainz. Slower, and often can't settle on one release for a compilation. |
-| **Discogs token** | Optional, with the pressing on. Adds Discogs' style tags and pressing detail. Kept in your login Keychain. |
+| **Discogs token** | Optional. Also looks for the exact pressing and takes genre and year from Discogs, which is slower. Kept in your login Keychain. |
+
+The album is the one most of the side's tracks are on, a studio album before
+a compilation. The genre is the one your own library has that artist under;
+for an artist you don't have yet, it's the album's genre at MusicBrainz.
 
 Found names show in amber in each row. Nothing is written until you take
-it: click **Use** in a row, or **Use all** for every track. The panel says
+it: click **Use** in a row, or **Use all** for every track. An album or a
+genre you typed yourself stays. The panel says
 how many it named, for example **Named 2 of 3**, or
 **No match — not in the database**.

@@ -12,10 +12,11 @@
 //  (redesign, 2026-11-15; canvas "Dub Signal Panel").
 //
 
+import DubCore
 import SwiftUI
 
 struct SignalStatus: Equatable {
-    enum Kind: Equatable { case locked, weak, noLock, noSignal, noInput }
+    enum Kind: Equatable { case locked, lost, loud, weak, noLock, noSignal, noInput }
 
     let kind: Kind
     /// The big word.
@@ -32,6 +33,12 @@ struct SignalStatus: Equatable {
     /// One channel this far under the other is a fault, not a balance:
     /// a cartridge wire, a headshell pin, a cable.
     static let imbalanceDb: Float = 12
+    /// A sine that fits has an RMS of 0.707 at the very most. Over that its
+    /// tops are cut off, which is what a line source does to a PHONO input.
+    /// Control vinyl and MWM Phase both arrive near 0.24 on the right one.
+    static let tooLoud: Float = 0.74
+
+    static func isTooLoud(_ rms: Float) -> Bool { rms > tooLoud }
 
     /// - Parameters:
     ///   - hasInput: an input is routed to the deck.
@@ -44,19 +51,32 @@ struct SignalStatus: Equatable {
     ///   - wiring: what calibration found wrong with the cables and
     ///     corrected — 0 nothing, 1 left and right swapped, 2 one side
     ///     backward, 3 one of the two.
+    ///   - phaseLost: MWM Phase went silent at speed and stayed silent.
     static func of(
         hasInput: Bool, lockState: UInt8, weakChannel: UInt8, wiring: UInt8,
-        rms: (left: Float, right: Float), pitchPercent: Double
+        rms: (left: Float, right: Float), pitchPercent: Double, phaseLost: Bool
     ) -> SignalStatus {
         guard hasInput else {
             return SignalStatus(
                 kind: .noInput, word: "NO INPUT",
                 advice: "No input for this deck. Pick one in Preferences ▸ Audio.")
         }
+        guard !phaseLost else {
+            return SignalStatus(
+                kind: .lost, word: "PHASE LOST",
+                advice: "Check the receiver's power and the remote's battery.")
+        }
         if let side = weakSide(weakChannel: weakChannel, rms: rms) {
             return SignalStatus(
                 kind: .weak, word: "WEAK",
                 advice: "\(side) channel is low. Check the cable and the needle.")
+        }
+        // Ahead of the lock: a cut-off carrier still turns the deck, and
+        // calibration takes it for another record.
+        guard !isTooLoud(max(rms.left, rms.right)) else {
+            return SignalStatus(
+                kind: .loud, word: "TOO LOUD",
+                advice: "The signal is cut off. Set this input to LINE, or its gain lower.")
         }
         switch lockState {
         case 1:
@@ -78,6 +98,13 @@ struct SignalStatus: Equatable {
                 kind: .noSignal, word: "NO SIGNAL",
                 advice: "Needle down, record turning? Check the PHONO/LINE switch.")
         }
+    }
+
+    static func of(_ t: DeckTelemetry) -> SignalStatus {
+        of(
+            hasInput: t.hasTimecodeInput, lockState: t.lockState, weakChannel: t.weakChannel,
+            wiring: t.wiring, rms: (t.inputRmsLeft, t.inputRmsRight),
+            pitchPercent: t.pitchPercent, phaseLost: t.phaseLost)
     }
 
     /// What is wrong with the cables, and why it is worth putting right
@@ -135,6 +162,7 @@ struct SignalStatus: Equatable {
     var colour: Color {
         switch kind {
         case .locked: return DubColor.stateLocked
+        case .loud, .lost: return DubColor.stateError
         case .weak: return DubColor.stateTentative
         case .noLock: return DubColor.textSecondary
         case .noSignal, .noInput: return DubColor.textTertiary
@@ -161,22 +189,25 @@ struct SignalStatus: Equatable {
     /// it turns. Speed only (Traktor MK2, Phase, a worn record) means
     /// nothing pulls a sample back under the sticker, so it says so.
     ///
-    /// MWM Phase has no code either, but counted (Preferences ▸ Beta) its
+    /// MWM Phase has no code either, but Dub counts its signal, and its
     /// own cycles hold the sticker in its Serato mode, the factory setting
     /// (the engine takes out the 0.56 % it reads fast there). In Traktor
     /// mode the count drifted through juggling, so the line asks for
     /// Serato mode instead of promising the sticker.
+    ///
+    /// A signal that is cut off is not named without a code to go by: Phase
+    /// on a PHONO input came out as SERATO.
     static func vinyl(
         hasInput: Bool, vinyl: UInt8, rpm: UInt8, positionCode: Bool, detecting: Bool,
-        synthetic: Bool = false, counted: Bool = false
+        synthetic: Bool = false, tooLoud: Bool = false
     ) -> (name: String, note: String, colour: Color) {
         guard hasInput else { return ("—", "", DubColor.textTertiary) }
+        if tooLoud, !positionCode { return ("—", "Too loud to tell", DubColor.stateTentative) }
         if detecting { return ("…", "Listening to the record", DubColor.stateTentative) }
         guard let name = vinylName(vinyl: vinyl, rpm: rpm, synthetic: synthetic) else {
             return ("—", "Named when it calibrates", DubColor.textTertiary)
         }
         if synthetic {
-            if !counted { return (name, "Speed only · Preferences ▸ Beta", DubColor.stateTentative) }
             return vinyl == 1
                 ? (name, "Counted · the sticker holds", DubColor.textSecondary)
                 : (name, "Set Phase Manager to Serato", DubColor.stateTentative)
@@ -187,11 +218,10 @@ struct SignalStatus: Equatable {
     }
 
     /// Whether the VINYL line asks the DJ to do something, rather than
-    /// saying what the record is: Phase uncounted, or in its Traktor
-    /// mode. Speed only on a Traktor MK2 is what that record is, and asks
+    /// saying what the record is: Phase in its Traktor mode. Speed only on a Traktor MK2 is what that record is, and asks
     /// nothing. Keeps the SIGNAL drawer open (`SignalDrawer`).
-    static func vinylAsks(vinyl: UInt8, synthetic: Bool, counted: Bool) -> Bool {
-        synthetic && (!counted || vinyl != 1)
+    static func vinylAsks(vinyl: UInt8, synthetic: Bool) -> Bool {
+        synthetic && vinyl != 1
     }
 
     /// A TC deck is still measuring the needle — the whitening capture,

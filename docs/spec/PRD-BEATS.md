@@ -5,7 +5,7 @@
 > the grid and the waveform. Implementation lives in
 > `crates/dub-bpm/`, `crates/dub-ffi/`, and `apple/Dub/Performance/`.
 
-**Version:** 1.7 (one octave of tempo; taps are a hint; a playing-deck tap takes the hit it is by; drift warning from 8 ms/min)
+**Version:** 1.8 (one octave of tempo; taps are a hint; a playing-deck tap takes the hit it is by; a grid takes its own drift out)
 **Date:** 2026-11-19
 **Status:** Replaces PRD §8.3.1. PRD §8.3, §8.3.3, §9 (waveform) refer
 back here for definitions and behaviour.
@@ -566,17 +566,20 @@ from the grid over its length is non-uniform. Short of that, a
 uniform grid can still be a little fast or slow for its song, and
 the hits then move against the lines as the song goes on.
 
-**The mark.** An unlocked grid whose hits move against its lines
-by **8 ms per minute of song or more**, either way
-(`GridQuality::drifts`, `DRIFT_WARNING_MS_PER_MIN`), shows the ⚠ mark ("The grid's tempo is slightly off, so its lines slide
-over a long mix · Re-analyze to correct it, or Lock grid to accept";
-until 2026-11-22 "May drift over a long mix", which named neither the
-cause nor the cure and read as a case for the following grid) in the
-deck header and in the
-library's BPM column. A locked grid never shows it: the DJ has
-accepted it. The grid itself is still drawn uniformly — the mark
-warns that the alignment will degrade across the track, and the
-mitigation (pitch slider) is on the turntable hardware.
+**Dub takes it out, and says nothing** (Daniel, 2026-12-31: "maybe
+with these small numbers we shouldnt mention this at all?"). A grid
+whose hits move against its lines by **8 ms per minute of song or
+more**, either way (`GridQuality::drifts`), has its tempo moved by what
+it reads, turning about the line in the middle of the song
+(`without_the_drift`). Until then it wore a ⚠ in the deck header and
+the library with the advice to re-analyse, which gave the same grid
+again. What had put the slide in, mostly, was rounding to a whole
+number: *A to the K*, recorded off a turntable 0.013 % fast, is at
+93.015 and was kept as 93.00. A song that wanders reads no better at
+any one tempo, keeps its fit, and is the following grid's business.
+On 1,768 grids locked in Traktor 74 at Traktor's tempo were marked;
+corrected, 58 are nearer to Traktor's tempo, 10 further off, 6 the
+same, and none of the others moved.
 
 **The reading.** `drift_slope_ms_per_min` is the *median* of what
 every pair of hits at least 20 s apart says (`drift_ms_per_min`),
@@ -592,7 +595,6 @@ entering in the last chorus as drift.
 Measured on 1,767 grids he locked in Traktor as good enough to mix
 on (`tests/traktor_grid_corpus.rs`): 7.0 % read 8 or more, and the
 same grids made to drift 12 ms/min are marked 92.3 % of the time.
-Dub marks 4.7 % of its own grids for the same songs.
 The limit was 3 ms/min on a least-squares slope until 2026-11-19;
 that marked 28 % of the locked grids, and *Hey Ya*.
 
@@ -1188,6 +1190,7 @@ specific regression tracks are in git history — `git log crates/dub-bpm`.
 
 | Version | Date | Notes |
 |---|---|---|
+| 1.8 | 2026-12-31 | **A grid takes its own drift out, and the ⚠ is gone.** §5.3 rewritten. |
 | 1.7 | 2026-11-19 | **Drift warning from 8 ms/min, read by a median.** §5.3 rewritten. Daniel, on *Hey Ya*: "it says may drift over a long mix but i find the grid perfect". The grid did drift — about 4 ms a minute, 15–20 ms over the song, its tempo being a Serato value rounded to two decimals — and the mark fired at 3. Scored against 1,767 grids locked in Traktor, the least-squares slope at 3 ms/min marked 28 % of grids he had accepted, and the reading was too scattered to do better by moving the limit alone (at 10 it still marked 6.7 % and caught only 58 % of a 12 ms/min drift). `drift_ms_per_min` is now the median over pairs of hits ≥ 20 s apart; `GridQuality::DRIFT_WARNING_MS_PER_MIN = 8` and `GridQuality::drifts()` are the rule, mirrored by `LibraryCellFormat.driftWarningMsPerMin`: 7.0 % of locked grids marked, 92.3 % of a 12 ms/min drift caught, 4.7 % of Dub's own grids marked. The benchmark holds both. The drift value feeds only the mark; no grid moves. `auto_lock_safe` (unused by the app since auto-lock was turned off) keeps its 3. |
 | 1.6 | 2026-11-19 | **Tap tempo: the taps are a hint.** §4.2 rewritten: the song's own tempo is found within ±12 % of the tapped one (`tempo_near_tap`: whole-song onset fold, 1.3× dominance, both halves) and the whole song places the lines in the phase the taps point at; the old ±3 % fit is the fallback for a song with no tempo of its own. Tempo is read from the taps' playhead positions — the track's own time — not the wall-clock rate, which was right only at zero pitch. FFI: `install_beat_grid_from_taps` again; `install_beat_grid_from_bpm_and_anchor` removed. §6 step 4a (new): a grid on the off-beat is moved half a beat when the song opens on the off-beat lines and plays them louder (`move_off_the_off_beat`). |
 | 1.5 | 2026-11-19 | **One octave of tempo; a playing-deck tap fitted to the whole song.** §6.0 (new): tempo is read inside one octave — the genre family's, or the DJ's tempo range (Preferences ▸ Library, `library_settings`, FFI 91) — replacing the perceptual prior, the triplet / skank / dancehall / hip-hop rejection rules, the per-profile rules and `octave_self_verify`. Against 1,767 grids locked in Traktor: 62.4 % → 96.3 % of tempos (`tests/traktor_grid_corpus.rs`). Dubstep is read at 140 with garage, not at 70 with dub; `ska` matches as a word, not inside "Skate Punk". §4.1: set-the-1 on a playing deck picks the beat and lets the whole song place the lines (`fit_grid_at_playing_tap`); a stopped deck keeps the exact spot. The tap entry points drop the `genre` they never used. |

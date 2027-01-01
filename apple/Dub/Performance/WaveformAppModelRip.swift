@@ -100,6 +100,13 @@ struct RipUiStatus: Equatable {
     }
 }
 
+/// A side left in review: the session as it was, and what Identify had
+/// found for it, so going back finds everything where it was.
+struct RipParked {
+    let session: DubRipSession
+    let recognition: RipRecognitionUi?
+}
+
 extension WaveformAppModel {
 
     /// Hard recording cap passed to every session: 40 min — beyond
@@ -235,6 +242,7 @@ extension WaveformAppModel {
             // the spill rather than being clipped off the front — and
             // the side ends itself in the run-out groove.
             ripSession = session
+            ripParked = nil
             ripLastGeneration = session.generation()
             ripSplits = []
             ripSegments = []
@@ -243,6 +251,7 @@ extension WaveformAppModel {
             ripStatus = status
             ripLive.status = status
             ripPhase = .capture
+            refreshRecoverableRips()
             startRipPolling()
         } catch {
             surfaceError("Vinyl recording failed to start: \(Self.describeRip(error))")
@@ -344,7 +353,9 @@ extension WaveformAppModel {
     }
 
     var surfaceDisabled: [StudioSurface: String] {
-        StudioSurfaceRules.disabled(ripPhase: ripPhase, armed: ripArmed, canRecord: canRecordVinyl)
+        StudioSurfaceRules.disabled(
+            ripPhase: ripPhase, armed: ripArmed, canRecord: canRecordVinyl,
+            parked: ripParked != nil || !ripRecoverable.isEmpty)
     }
 
     /// The status strip's surface switch. Each move says what it does to
@@ -357,7 +368,9 @@ extension WaveformAppModel {
             if engineMode != .prep { setModeOverride(.prep) }
         case .record:
             if engineMode != .prep { setModeOverride(.prep) }
-            startRipCapture()
+            guard !returnToParkedRip() else { return }
+            // Without an interface a side from before is all there is to do.
+            if canRecordVinyl || !returnToUnfinishedRip() { startRipCapture() }
         case .perf:
             setModeOverride(.timecode)
         }
@@ -374,14 +387,17 @@ extension WaveformAppModel {
         }
     }
 
-    /// Close the review and keep the take: the session directory stays
-    /// on disk (dropping the session only stops its worker), deck A lets
-    /// go of the spill, and the recovery banner offers it back — the way
-    /// back to Prep that does not throw a side away.
+    /// Close the review and keep the take: it stays on disk, deck A lets go
+    /// of the spill, and REC goes back to it.
     func parkRip() {
         guard let session = ripSession else { return }
         ripAuditionTask?.cancel()
         let deckHoldsSpill = deckA.sourceURL?.path.hasPrefix(session.sessionDir()) ?? false
+        // A re-split is an imported rip: leaving it leaves it as it was, and
+        // Real Records opens it again.
+        if !ripIsResplit {
+            ripParked = RipParked(session: session, recognition: ripRecognition)
+        }
         clearRipState()
         ripRecognition = nil
         if deckHoldsSpill {
@@ -390,6 +406,29 @@ extension WaveformAppModel {
         } else {
             refreshRecoverableRips()
         }
+    }
+
+    /// REC after PREP: the side that was being reviewed, not an empty
+    /// recording in its place, which looked as if the side were gone
+    /// (Daniel, 2026-12-31). `false` when there is none.
+    func returnToParkedRip() -> Bool {
+        guard ripSession == nil, let parked = ripParked else { return false }
+        let dir = parked.session.sessionDir()
+        guard FileManager.default.fileExists(atPath: Self.ripSideAudioURL(sessionDir: dir).path) else {
+            ripParked = nil
+            return false
+        }
+        openReview(parked.session)
+        ripRecognition = parked.recognition
+        return true
+    }
+
+    /// Keep this side for later and record the next: a stack of records
+    /// goes through the turntable first and gets its names afterwards.
+    func recordNextSide() {
+        guard ripPhase == .review, !ripIsResplit, canRecordVinyl else { return }
+        parkRip()
+        startRipCapture()
     }
 
     private func clearRipState() {
@@ -622,16 +661,37 @@ extension WaveformAppModel {
 
     // MARK: Recovery (M26b)
 
-    /// Look for unfinished rips. Called on Prep entry: the spill
+    /// Look for unfinished rips. Called on Prep entry, for REC to be
+    /// there without an interface, and when a recording arms: the spill
     /// outlives a crash by design, and commit deletes it only once
     /// every segment imported, so anything still holding one is work
     /// the operator never got to finish.
     func refreshRecoverableRips() {
-        guard vinylRecordingEnabled, ripSession == nil else {
+        guard vinylRecordingEnabled, ripSession == nil || ripArmed else {
             ripRecoverable = []
             return
         }
+        let armed = ripSession?.sessionDir()
         ripRecoverable = engine.listRecoverableRipSessions(ripsDir: nil)
+            .filter { $0.sessionDir != armed }
+    }
+
+    /// The one REC offers: the latest.
+    var ripUnfinished: RipUnfinished? {
+        ripRecoverable.first.map {
+            RipUnfinished(
+                recordedSecs: $0.recordedSecs, wasInterrupted: $0.wasInterrupted,
+                others: ripRecoverable.count - 1)
+        }
+    }
+
+    /// Into the review of the latest unfinished side, out of a recording
+    /// that still waits for its needle. `false` when there is none.
+    func returnToUnfinishedRip() -> Bool {
+        guard ripSession == nil || ripArmed, let latest = ripRecoverable.first else { return false }
+        if ripArmed { cancelRip() }
+        resumeRip(latest)
+        return ripSession != nil
     }
 
     /// Reopen an unfinished rip straight into review. No engine, no
@@ -639,26 +699,31 @@ extension WaveformAppModel {
     /// into it, so this works from plain Prep.
     func resumeRip(_ recoverable: RipRecoverable) {
         guard ripSession == nil else { return }
+        if ripParked?.session.sessionDir() == recoverable.sessionDir, returnToParkedRip() { return }
         do {
-            let session = try engine.resumeRipSession(sessionDir: recoverable.sessionDir)
-            ripSession = session
-            ripLastGeneration = session.generation()
-            ripSplits = session.splitMarkers()
-            ripSegments = session.segments()
-            ripJobs = nil
-            ripStatus = RipUiStatus(session.status())
-            ripPhase = .review
-            ripRecoverable = []
-            startRipPolling()
-            // Audition needs the side on deck A, exactly as it is
-            // after a live capture.
-            let side = Self.ripSideAudioURL(sessionDir: session.sessionDir())
-            Task { @MainActor [weak self] in
-                _ = await self?.loadTrack(side: .a, url: side, ripOwned: true)
-            }
+            openReview(try engine.resumeRipSession(sessionDir: recoverable.sessionDir))
         } catch {
             surfaceError("Couldn't reopen that rip: \(Self.describeRip(error))")
             ripRecoverable = []
+        }
+    }
+
+    /// Put a recorded side into review: its plan in the panel, its sound on
+    /// deck A as after a live capture.
+    private func openReview(_ session: DubRipSession) {
+        ripSession = session
+        ripParked = nil
+        ripLastGeneration = session.generation()
+        ripSplits = session.splitMarkers()
+        ripSegments = session.segments()
+        ripJobs = nil
+        ripStatus = RipUiStatus(session.status())
+        ripPhase = .review
+        ripRecoverable = []
+        startRipPolling()
+        let side = Self.ripSideAudioURL(sessionDir: session.sessionDir())
+        Task { @MainActor [weak self] in
+            _ = await self?.loadTrack(side: .a, url: side, ripOwned: true)
         }
     }
 
@@ -674,20 +739,8 @@ extension WaveformAppModel {
         guard ripSession == nil, engineMode == .prep else { return }
         do {
             let session = try engine.resplitRipSession(sessionDir: sessionDir)
-            ripSession = session
             ripIsResplit = true
-            ripLastGeneration = session.generation()
-            ripSplits = session.splitMarkers()
-            ripSegments = session.segments()
-            ripJobs = nil
-            ripStatus = RipUiStatus(session.status())
-            ripPhase = .review
-            ripRecoverable = []
-            startRipPolling()
-            let side = Self.ripSideAudioURL(sessionDir: session.sessionDir())
-            Task { @MainActor [weak self] in
-                _ = await self?.loadTrack(side: .a, url: side, ripOwned: true)
-            }
+            openReview(session)
         } catch {
             surfaceError("Couldn't reopen that rip: \(Self.describeRip(error))")
         }
@@ -720,6 +773,7 @@ extension WaveformAppModel {
                     name: $0.name,
                     recordedSecs: $0.recordedSecs,
                     trackCount: $0.trackCount,
+                    artist: $0.artist, titles: $0.titles,
                     splitGeneration: $0.splitGeneration)
             }
             await MainActor.run { [weak self] in
@@ -728,14 +782,6 @@ extension WaveformAppModel {
                 self.libraryModel.pastRipsLoading = false
             }
         }
-    }
-
-    /// Leave an unfinished rip on disk but stop offering it this
-    /// session. Deliberately non-destructive: the audio is
-    /// irreplaceable without setting the needle back down, so nothing
-    /// here deletes it.
-    func dismissRecoverableRips() {
-        ripRecoverable = []
     }
 
     /// Replace the plan with auto-detected gaps (review-panel
@@ -975,9 +1021,9 @@ extension RipRecognitionUi {
             suggestions[track.index] = RipSegmentMetadata(
                 title: title,
                 artist: track.artist ?? status.albumArtist ?? "",
-                album: status.album ?? "",
-                genre: status.style ?? "",
-                year: status.year.map(String.init) ?? "")
+                album: track.album ?? "",
+                genre: track.genre ?? "",
+                year: track.year.map(String.init) ?? "")
         }
         self.suggestions = suggestions
     }
@@ -1008,8 +1054,9 @@ extension WaveformAppModel {
         do {
             try session.startRecognition(
                 acoustidKey: key,
-                album: ripIdentifyPressing,
-                discogsToken: discogsToken.isEmpty ? nil : discogsToken
+                album: !discogsToken.isEmpty,
+                discogsToken: discogsToken.isEmpty ? nil : discogsToken,
+                library: library
             )
             ripRecognition = RipRecognitionUi(running: true, total: ripSegments.count)
         } catch {

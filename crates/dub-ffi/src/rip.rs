@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dub_recognize::http::UreqHttp;
-use dub_recognize::{DiscogsRelease, Recognizer, SegmentAudio};
+use dub_recognize::{DiscogsRelease, Recognizer, SegmentAudio, SideRecognition};
 use dub_rip::{GapConfig, RipConfig, RipError, RipSession, RipState, StopReason, TrackMeta};
 
 use crate::{
@@ -238,6 +238,10 @@ pub struct RipResplittable {
     pub recorded_secs: f64,
     /// Tracks the last split produced.
     pub track_count: u32,
+    /// Who is on it, where every named track says the same.
+    pub artist: Option<String>,
+    /// The titles its tracks were given, in the order they play.
+    pub titles: Vec<String>,
     /// How many times this side has been split; 1 is the first commit.
     pub split_generation: u32,
 }
@@ -352,6 +356,15 @@ pub struct RipRecognizedTrack {
     pub artist: Option<String>,
     /// Printed vinyl track number, only when a release lookup ran.
     pub number: Option<String>,
+    /// The album it is off (FFI 114).
+    pub album: Option<String>,
+    /// What to file it under (FFI 114): Discogs' style if a token was
+    /// given, else what the DJ's own library has this artist under, else
+    /// MusicBrainz's genre for the album in the library's spelling.
+    pub genre: Option<String>,
+    /// The year of the pressing if a release lookup ran, else the year the
+    /// album first came out (FFI 114).
+    pub year: Option<i32>,
     /// Why there is no name, when there is none — so the review panel
     /// can say "not in the database" rather than showing a blank.
     pub note: Option<String>,
@@ -854,6 +867,8 @@ impl DubEngine {
                 session_dir: found.session_dir.to_string_lossy().into_owned(),
                 recorded_secs: frames_to_secs(found.frames, found.sample_rate),
                 track_count: found.track_count,
+                artist: found.artist,
+                titles: found.titles,
                 split_generation: found.split_generation,
             })
             .collect()
@@ -1714,9 +1729,11 @@ impl DubRipSession {
     /// [`Self::recognition_status`], because the network calls take
     /// tens of seconds and the review panel keeps repainting.
     ///
-    /// Track names come from AcoustID alone and cost one request per
-    /// segment. `album` additionally identifies the pressing through
-    /// MusicBrainz at one request a second. A non-empty `discogs_token`
+    /// Names and albums come from AcoustID alone and cost one request per
+    /// segment; one more, to MusicBrainz, asks for the album's year and
+    /// genre. `library` is where a genre is looked up first (FFI 114).
+    /// `album` additionally identifies the pressing through MusicBrainz at
+    /// one request a second. A non-empty `discogs_token`
     /// adds Discogs style and pressing detail and implies `album`.
     ///
     /// # Errors
@@ -1728,6 +1745,7 @@ impl DubRipSession {
         acoustid_key: String,
         album: bool,
         discogs_token: Option<String>,
+        library: Option<Arc<DubLibrary>>,
     ) -> Result<(), RipFfiError> {
         self.guard_not_cancelled()?;
         self.sync_if_terminal();
@@ -1759,8 +1777,13 @@ impl DubRipSession {
         let spawned = std::thread::Builder::new()
             .name("dub-rip-recognize".into())
             .spawn(move || {
-                let outcome =
-                    recognize_side(&session, &acoustid_key, album, discogs_token.as_deref());
+                let outcome = recognize_side(
+                    &session,
+                    &acoustid_key,
+                    album,
+                    discogs_token.as_deref(),
+                    library.as_deref(),
+                );
                 let mut job = lock_mutex(&recognize);
                 job.status = match outcome {
                     Ok(status) => status,
@@ -1794,7 +1817,8 @@ impl DubRipSession {
     /// Deliberately separate from [`Self::start_recognition`]: a wrong
     /// match written into the library is worse than no match, so the
     /// operator sees the result and accepts it. Segments that were not
-    /// named keep whatever metadata they already had.
+    /// named keep whatever metadata they already had, and so do an album,
+    /// a genre and a year that are already there.
     ///
     /// Returns how many segments were written.
     ///
@@ -1828,15 +1852,17 @@ impl DubRipSession {
                 if track.artist.is_some() {
                     meta.artist.clone_from(&track.artist);
                 }
-                if status.album.is_some() {
-                    meta.album.clone_from(&status.album);
+                // These only fill what is empty: a genre typed in the
+                // panel is the DJ's own filing.
+                let typed =
+                    |field: &Option<String>| field.as_deref().is_some_and(|t| !t.trim().is_empty());
+                if !typed(&meta.album) {
+                    meta.album.clone_from(&track.album);
                 }
-                if let Some(year) = status.year {
-                    meta.year = Some(year);
+                if !typed(&meta.genre) {
+                    meta.genre.clone_from(&track.genre);
                 }
-                if status.style.is_some() {
-                    meta.genre.clone_from(&status.style);
-                }
+                meta.year = meta.year.or(track.year);
                 session.set_track_meta(index, meta).map_err(map_rip_error)?;
                 written += 1;
             }
@@ -1977,6 +2003,7 @@ fn recognize_side(
     acoustid_key: &str,
     album: bool,
     discogs_token: Option<&str>,
+    library: Option<&DubLibrary>,
 ) -> Result<RipRecognitionStatus, String> {
     let (session_dir, boundaries, side_start, side_end) = {
         let session = lock_mutex(session);
@@ -2034,6 +2061,16 @@ fn recognize_side(
         .map_err(|e| format!("{e}"))?;
 
     let release = result.release.as_ref();
+    // MusicBrainz dates are often just a year; take the leading four
+    // digits and only when they parse. Discogs, when it answered, knows
+    // the year of *this* pressing and is preferred.
+    let year = result.discogs.as_ref().and_then(|d| d.year).or_else(|| {
+        release
+            .and_then(|r| r.date.as_deref())
+            .and_then(|d| d.get(..4))
+            .and_then(|y| y.parse::<i32>().ok())
+    });
+    let genres = Genres::new(&result, library);
     Ok(RipRecognitionStatus {
         running: false,
         finished: true,
@@ -2042,25 +2079,25 @@ fn recognize_side(
         tracks: result
             .segments
             .iter()
-            .map(|seg| RipRecognizedTrack {
-                index: u32::try_from(seg.index).unwrap_or(u32::MAX),
-                title: seg.named.as_ref().map(|n| n.title.clone()),
-                artist: seg.named.as_ref().and_then(|n| n.artist.clone()),
-                number: seg.named.as_ref().and_then(|n| n.number.clone()),
-                note: seg.note.clone(),
+            .map(|seg| {
+                let named = seg.named.as_ref();
+                RipRecognizedTrack {
+                    index: u32::try_from(seg.index).unwrap_or(u32::MAX),
+                    title: named.map(|n| n.title.clone()),
+                    artist: named.and_then(|n| n.artist.clone()),
+                    number: named.and_then(|n| n.number.clone()),
+                    album: release
+                        .map(|r| r.title.clone())
+                        .or_else(|| named?.album.as_ref().map(|a| a.title.clone())),
+                    genre: named.and_then(|n| genres.of(n.artist.as_deref())),
+                    year: year.or_else(|| result.album_facts.as_ref()?.year),
+                    note: seg.note.clone(),
+                }
             })
             .collect(),
         album: release.map(|r| r.title.clone()),
         album_artist: release.and_then(|r| r.artist.clone()),
-        // MusicBrainz dates are often just a year; take the leading four
-        // digits and only when they parse. Discogs, when it answered,
-        // knows the year of *this* pressing and is preferred.
-        year: result.discogs.as_ref().and_then(|d| d.year).or_else(|| {
-            release
-                .and_then(|r| r.date.as_deref())
-                .and_then(|d| d.get(..4))
-                .and_then(|y| y.parse::<i32>().ok())
-        }),
+        year,
         label: result
             .discogs
             .as_ref()
@@ -2073,6 +2110,91 @@ fn recognize_side(
             .or_else(|| release.and_then(|r| r.catalog_number.clone())),
         style: result.discogs.as_ref().and_then(DiscogsRelease::genre_tag),
     })
+}
+
+/// What a recognised side is filed under.
+///
+/// The DJ's library comes before the databases: Daniel has Cypress Hill
+/// under "Hip-Hop - Mid Age", and a "Hip Hop" beside it would be one more
+/// drawer with a single record in it.
+struct Genres<'a> {
+    library: Option<&'a DubLibrary>,
+    discogs: Option<String>,
+    /// For an artist the library does not have.
+    otherwise: Option<String>,
+}
+
+impl<'a> Genres<'a> {
+    fn new(side: &SideRecognition, library: Option<&'a DubLibrary>) -> Self {
+        let mut genres = Self {
+            library,
+            discogs: side.discogs.as_ref().and_then(DiscogsRelease::genre_tag),
+            otherwise: None,
+        };
+        // A guest or a producer the library does not know, on a side by
+        // somebody it does.
+        genres.otherwise = side
+            .album
+            .as_ref()
+            .and_then(|_| {
+                side.segments
+                    .iter()
+                    .filter_map(|s| s.named.as_ref()?.artist.as_deref())
+                    .find_map(|artist| genres.in_library(artist))
+            })
+            .or_else(|| {
+                let voted = side.album_facts.as_ref()?.genres.first()?;
+                let known = library
+                    .and_then(|l| l.distinct_genres(500).ok())
+                    .unwrap_or_default();
+                Some(spelled_like(voted, &known))
+            });
+        genres
+    }
+
+    fn of(&self, artist: Option<&str>) -> Option<String> {
+        self.discogs
+            .clone()
+            .or_else(|| self.in_library(artist?))
+            .or_else(|| self.otherwise.clone())
+    }
+
+    /// Under the whole credit, then under its first name: AcoustID lists a
+    /// guest with a comma where the library may not.
+    fn in_library(&self, artist: &str) -> Option<String> {
+        let library = self.library?;
+        let first = artist.split(", ").next().unwrap_or(artist);
+        [artist, first]
+            .into_iter()
+            .find_map(|a| library.usual_genre_of(a.to_string()).ok().flatten())
+    }
+}
+
+/// `genre` as the library already writes it, else with capitals.
+fn spelled_like(genre: &str, known: &[String]) -> String {
+    let bare = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let wanted = bare(genre);
+    known
+        .iter()
+        .find(|k| bare(k) == wanted)
+        .cloned()
+        .unwrap_or_else(|| {
+            genre
+                .split(' ')
+                .map(|word| {
+                    let mut letters = word.chars();
+                    letters.next().map_or_else(String::new, |c| {
+                        c.to_uppercase().chain(letters).collect::<String>()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
 }
 
 #[cfg(test)]
@@ -2124,6 +2246,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_databases_genre_is_written_the_way_the_library_writes_it() {
+        let known = ["Reggae - Roots".to_string(), "Hip-Hop".to_string()];
+        assert_eq!(spelled_like("hip hop", &known), "Hip-Hop");
+        assert_eq!(spelled_like("rocksteady", &known), "Rocksteady");
+        assert_eq!(spelled_like("drum and bass", &known), "Drum And Bass");
+        assert_eq!(spelled_like("", &[]), "");
+    }
+
     /// Record `secs` seconds of a stereo tone and stop.
     /// A pass that has not run yet has nothing to accept. Applying is
     /// deliberately a second call — a wrong match written into the
@@ -2158,7 +2289,7 @@ mod tests {
         }
 
         let err = ffi
-            .start_recognition("key".into(), false, None)
+            .start_recognition("key".into(), false, None, None)
             .unwrap_err();
         assert!(
             matches!(err, RipFfiError::InvalidState(_)),
@@ -2174,7 +2305,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ffi = recorded_session(dir.path(), 1);
         let _ = ffi.cancel();
-        assert!(ffi.start_recognition("key".into(), false, None).is_err());
+        assert!(ffi
+            .start_recognition("key".into(), false, None, None)
+            .is_err());
         assert!(ffi.apply_recognition().is_err());
     }
 

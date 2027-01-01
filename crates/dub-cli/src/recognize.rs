@@ -261,6 +261,19 @@ fn report(result: &SideRecognition, loaded: &[Loaded]) {
         result.named,
         result.segments.len()
     );
+    if let Some(album) = &result.album {
+        let facts = result.album_facts.clone().unwrap_or_default();
+        println!(
+            "ALBUM     {}{}{}",
+            album.title,
+            facts.year.map_or(String::new(), |y| format!(" ({y})")),
+            if facts.genres.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", facts.genres.join(", "))
+            }
+        );
+    }
     match &result.release {
         Some(rel) => {
             println!("RELEASE");
@@ -300,6 +313,7 @@ fn report(result: &SideRecognition, loaded: &[Loaded]) {
             );
         }
         None if result.segments.is_empty() => {}
+        None if result.album.is_some() => {}
         None => println!("RELEASE   not looked up (pass --album to identify the pressing)"),
     }
     if result.unresolved > 0 {
@@ -326,6 +340,9 @@ fn report(result: &SideRecognition, loaded: &[Loaded]) {
                     l.label,
                     t.title
                 );
+                if let Some(album) = &t.album {
+                    println!("      off {}", album.title);
+                }
             }
             None => {
                 let why = seg.note.as_deref().unwrap_or("no match");
@@ -354,10 +371,13 @@ fn apply(session_dir: &Path, result: &SideRecognition, loaded: &[Loaded]) -> Res
             continue;
         };
         // Artist and title are the deliverable and are written whenever
-        // they were found. Album only exists if a release was asked for.
+        // they were found, and so is the album they came with.
         entry.meta.title = Some(named.title.clone());
         if let Some(a) = &named.artist {
             entry.meta.artist = Some(a.clone());
+        }
+        if let Some(album) = &named.album {
+            entry.meta.album = Some(album.title.clone());
         }
         if let Some(d) = &result.discogs {
             // Discogs' style taxonomy is the reason to ask it at all —

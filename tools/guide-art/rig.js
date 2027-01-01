@@ -67,6 +67,14 @@ export function ring() {
 <g mask="url(#round)"><circle cx="${CX}" cy="${CY}" r="366" fill="none" stroke="${GREEN}" stroke-width="22" opacity=".6" filter="url(#glow)"/><circle cx="${CX}" cy="${CY}" r="${TABLE.ring}" fill="none" stroke="${GREEN}" stroke-width="9"/></g>`;
 }
 
+/** A wireless remote on the label, beside the spindle, clear of the letter: small,
+    dark and of no maker. It lies over a turntable as the ring does. */
+export function remote() {
+  const x = CX + 13, y = CY - 31;
+  return `<g filter="url(#low)"><rect x="${x}" y="${y}" width="88" height="76" rx="24" fill="url(#dark)" stroke="${WELL}" stroke-width="2.5"/></g>
+<rect x="${x + 4}" y="${y + 4}" width="80" height="68" rx="20" fill="none" stroke="#6A707B" stroke-width="2"/><rect x="${x + 28}" y="${y + 35}" width="32" height="6" rx="3" fill="${GREEN}"/>`;
+}
+
 /** The DJ's own mixer: nothing on it is Dub's, so nothing on it is named. */
 export function mixer() {
   const knobs = [[132, 96, 0], [132, 206, 8], [132, 316, -22], [428, 96, 0], [428, 206, -14], [428, 316, 26]].map(([x, y, a]) =>

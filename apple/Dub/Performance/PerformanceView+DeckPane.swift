@@ -351,7 +351,7 @@ extension PerformanceView {
                     loopOutSecs: deckState.loopOutSecs,
                     // Nothing is to come on a side being recorded: what was
                     // heard last lies at the far end, not a quarter in with
-                    // the rest of the strip empty.
+                    // the rest of the strip empty, and no line is drawn.
                     playheadFraction: side == .a && model.ripPhase == .capture
                         ? 1 : WaveformRenderer.pastRegionFraction)
                     .background(DubColor.waveformLane)

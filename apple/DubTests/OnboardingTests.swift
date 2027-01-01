@@ -29,9 +29,10 @@ final class OnboardingTests: XCTestCase {
         XCTAssertEqual(DeckSignalCheck.of(hasInput: true, rms: loud, sourceClass: 2, lockState: 0), .music)
         XCTAssertEqual(DeckSignalCheck.of(hasInput: true, rms: loud, sourceClass: 1, lockState: 0), .timecode)
         XCTAssertEqual(DeckSignalCheck.of(hasInput: true, rms: loud, sourceClass: 1, lockState: 1), .locked)
-        let all: [DeckSignalCheck] = [.notOpen, .nothing, .signal, .music, .timecode, .locked]
-        XCTAssertEqual(all.map(\.isGood), [false, false, false, false, true, true])
-        XCTAssertEqual(all.map(\.isDown), [false, false, true, true, true, true])
+        XCTAssertEqual(DeckSignalCheck.of(hasInput: true, rms: 0.99, sourceClass: 1, lockState: 1), .tooLoud)
+        let all: [DeckSignalCheck] = [.notOpen, .nothing, .tooLoud, .signal, .music, .timecode, .locked]
+        XCTAssertEqual(all.map(\.isGood), [false, false, false, false, false, true, true])
+        XCTAssertEqual(all.map(\.isDown), [false, false, true, true, true, true, true])
     }
 
     // MARK: The rig
@@ -67,6 +68,38 @@ final class OnboardingTests: XCTestCase {
         XCTAssertEqual(rig.lines.map(\.kind), [.good, .good, .good])
         XCTAssertEqual(rig.lines[1].text, "Serato control vinyl, 33. This side is right.")
         XCTAssertTrue(rig.isAllRight)
+    }
+
+    /// What it was named is worth nothing while the input is cut off.
+    func testADeckThatIsTooLoudIsNotRight() {
+        let loud = GuideRig.Deck(check: .tooLoud, record: ControlRecord(vinyl: 1, rpm: 33))
+        let rig = GuideRig(name: "Serato SL 3", map: .tried, a: loud, b: .init(check: .locked))
+        XCTAssertFalse(rig.isAllRight)
+        XCTAssertEqual(rig.lines[1].kind, .ask)
+        XCTAssertTrue(rig.lines[1].text.contains("LINE"))
+        // With channels to set there are no lines, so the lead says it.
+        XCTAssertTrue(GuideRig(name: "Audio 10", map: .none, a: loud, b: .init()).lead.hasPrefix("Deck A is far too loud"))
+        XCTAssertTrue(GuideRig(name: "Audio 10", map: .none, a: .init(), b: loud).lead.hasPrefix("Deck B is far too loud"))
+    }
+
+    /// The two switches a DJ with Phase has to set are named until something
+    /// is recognised; its own fault after that, and nothing once it is right.
+    func testWhatIsSaidAboutPhase() {
+        let phase = GuideRig.Deck(check: .locked, record: ControlRecord(vinyl: 1, rpm: 33, synthetic: true))
+        let traktorMode = GuideRig.Deck(check: .locked, record: ControlRecord(vinyl: 3, rpm: 33, synthetic: true))
+        let vinyl = GuideRig.Deck(check: .locked, record: ControlRecord(vinyl: 1, rpm: 33))
+        func said(_ a: GuideRig.Deck, _ b: GuideRig.Deck?, hearing: GuideRig.Hearing = .allowed) -> GuidePhase? {
+            GuideRig(name: "Serato SL 3", map: .tried, hearing: hearing, a: a, b: b).phase
+        }
+        XCTAssertEqual(said(.init(), .init()), .maybe)
+        XCTAssertEqual(said(.init(check: .tooLoud), .init()), .maybe)
+        XCTAssertNil(said(.init(), .init(), hearing: .notAsked), "one thing at a time")
+        XCTAssertNil(said(vinyl, .init()), "a DJ with a needle")
+        XCTAssertNil(said(phase, .init()))
+        XCTAssertNil(said(vinyl, phase), "one of each")
+        XCTAssertEqual(said(phase, traktorMode), .traktorMode)
+        XCTAssertEqual(
+            GuideRig(name: "Serato SL 3", map: .tried, a: phase, b: .init()).lines[1].head, "Deck A: MWM Phase")
     }
 
     /// Only an interface nobody has tried is set up here, and only once Dub
@@ -226,13 +259,22 @@ final class OnboardingTests: XCTestCase {
             GuidePage(title: "Your rig", lead: rig.lead) {
                 GuideRigPicture(art: art, a: rig.a, b: rig.b)
             } content: {
-                GuideLines(lines: rig.lines)
+                VStack(alignment: .leading, spacing: 20) {
+                    GuideLines(lines: rig.lines)
+                    rig.phase.map { GuidePhaseRow(phase: $0) }
+                }
             }
         }
         look(rig(.init(name: "Serato SL 3", map: .tried, hearing: .notAsked, isOpen: false, b: .init())), "ask")
         look(rig(.init(
             name: "Serato SL 3", map: .tried, a: .init(check: .locked, record: .init(vinyl: 1, rpm: 33)),
             b: .init(check: .nothing))), "needles")
+        look(rig(.init(
+            name: "Serato SL 3", map: .tried, a: .init(check: .tooLoud), b: .init(check: .nothing))), "too-loud")
+        look(rig(.init(
+            name: "Serato SL 3", map: .tried,
+            a: .init(check: .locked, record: .init(vinyl: 1, rpm: 33, synthetic: true)),
+            b: .init(check: .locked, record: .init(vinyl: 3, rpm: 33, synthetic: true)))), "phase")
     }
 
     func testAnInterfaceNewToDub() {

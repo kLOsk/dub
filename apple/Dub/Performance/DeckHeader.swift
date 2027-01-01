@@ -134,6 +134,10 @@ struct DeckHeaderState: Equatable {
     /// can take the deck back (P-33) — the TC segment's lamp.
     var timecodeReadiness: TimecodeReadiness = .none
 
+    /// MWM Phase has stopped sending (`DeckState.phaseLost`). A song that
+    /// was playing then goes on, on INT.
+    var phaseLost: Bool = false
+
     /// M11c.2. Canonical Camelot key of the loaded library track
     /// (e.g. `"8B"` for C major). `nil` when no track is loaded,
     /// when key analysis returned zero confidence, **or** when the
@@ -250,9 +254,8 @@ struct DeckHeaderState: Equatable {
     /// `false`.
     let useTimecodeToggle: Bool
 
-    /// M11d.7 — library grid lock + drift indicator plumbed at load.
+    /// M11d.7 — library grid lock, plumbed at load.
     let gridLocked: Bool
-    let gridDriftQuality: Float?
 
     /// Set on a THRU deck: the record's tempo, for the BPM readout. `var`
     /// with a default so the `from(...)` call sites keep compiling.
@@ -342,7 +345,7 @@ struct DeckHeaderState: Equatable {
         trackTitle: nil, trackArtist: nil, bpm: nil, key: nil,
         formatChip: nil, timeRow: nil, isMaster: false, isPlaying: false,
         isPanicPlay: false, useTimecodeToggle: false,
-        gridLocked: false, gridDriftQuality: nil)
+        gridLocked: false)
 }
 
 /// M10.6a transport callbacks the deck header invokes when the user
@@ -1097,13 +1100,6 @@ struct DeckHeader: View {
                         .font(.system(size: 9))
                         .foregroundStyle(
                             state.followingGrid ? DubColor.gridMoving : DubColor.textSecondary)
-                } else if !state.followingGrid, LibraryCellFormat.drifts(state.gridDriftQuality) {
-                    // The drift is the *even* grid's against the song; a
-                    // grid that follows the band has none to warn of,
-                    // which is the rule the library row already keeps.
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.orange)
                 }
             }
             .underline(
@@ -1374,6 +1370,11 @@ extension DeckHeaderState {
             calibrated: d.calibrated, lockState: d.timecodeLockState)
     }
 
+    /// THRU and DUB FX have no use for Phase.
+    static func phaseLost(from d: DeckState) -> Bool {
+        d.phaseLost && d.controlMode <= 1
+    }
+
     static func from(
         side: DeckSide,
         deckState: DeckState,
@@ -1412,7 +1413,7 @@ extension DeckHeaderState {
                 isPlaying: false,
                 isPanicPlay: false,
                 useTimecodeToggle: false,
-                gridLocked: false, gridDriftQuality: nil)
+                gridLocked: false)
         }
 
         if deckState.hasTrack {
@@ -1467,12 +1468,12 @@ extension DeckHeaderState {
                 // into the Play action in the model. See
                 // `useTimecodeToggle` doc comment for rationale.
                 useTimecodeToggle: false,
-                gridLocked: deckState.gridLocked,
-                gridDriftQuality: deckState.gridDriftQuality)
+                gridLocked: deckState.gridLocked)
             header.followingGrid = deckState.localBpm != nil
             header.gridFollowWord = deckState.gridFollow
             header.steadyState = deckState.steadyState
             header.timecodeReadiness = Self.timecodeReadiness(from: deckState)
+            header.phaseLost = Self.phaseLost(from: deckState)
             return header
         }
 
@@ -1497,6 +1498,7 @@ extension DeckHeaderState {
                 timecodeLockState: deckState.timecodeLockState,
                 sourceControl: Self.sourceControl(from: deckState),
                 sourceControlOverridden: deckState.controlOverridden,
+                phaseLost: Self.phaseLost(from: deckState),
                 key: nil,
                 formatChip: nil,
                 timeRow: nil,
@@ -1504,7 +1506,7 @@ extension DeckHeaderState {
                 isPlaying: false,
                 isPanicPlay: false,
                 useTimecodeToggle: false,
-                gridLocked: false, gridDriftQuality: nil,
+                gridLocked: false,
                 thruTempo: deckState.thruReadout)
         }
 
@@ -1521,7 +1523,7 @@ extension DeckHeaderState {
             isPlaying: false,
             isPanicPlay: false,
             useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
     }
 }
 
@@ -1540,7 +1542,7 @@ extension DeckHeaderState {
         formatChip: nil, timeRow: nil,
         isMaster: true, isPlaying: false,
         isPanicPlay: false, useTimecodeToggle: false,
-        gridLocked: false, gridDriftQuality: nil))
+        gridLocked: false))
         .frame(width: 720)
         .background(DubColor.surface0)
         .padding()
@@ -1556,7 +1558,7 @@ extension DeckHeaderState {
         timeRow: .remainingOnly,
         isMaster: false, isPlaying: true,
         isPanicPlay: false, useTimecodeToggle: true,
-        gridLocked: true, gridDriftQuality: nil),
+        gridLocked: true),
         mirrored: true)
         .frame(width: 720)
         .background(DubColor.surface0)
@@ -1573,7 +1575,7 @@ extension DeckHeaderState {
         timeRow: .elapsedAndRemaining,
         isMaster: true, isPlaying: true,
         isPanicPlay: false, useTimecodeToggle: false,
-        gridLocked: false, gridDriftQuality: nil))
+        gridLocked: false))
         .frame(width: 720)
         .background(DubColor.surface0)
         .padding()
@@ -1589,7 +1591,7 @@ extension DeckHeaderState {
         timeRow: .remainingOnly,
         isMaster: true, isPlaying: true,
         isPanicPlay: true, useTimecodeToggle: true,
-        gridLocked: false, gridDriftQuality: 12),
+        gridLocked: false),
         mirrored: true)
         .frame(width: 720)
         .background(DubColor.surface0)

@@ -97,7 +97,8 @@ const ON_THE_BEAT_MS: f64 = 25.0;
 /// without it, 34 three-two readings down to 12).
 const MIN_TEMPO_AGREEMENT: f64 = 0.965;
 /// Measured 87.0 % on the 1,631 of them within 0.05 BPM of Traktor, 58
-/// half a beat off (84.7 % and 105 before `move_off_the_off_beat`).
+/// half a beat off (84.7 % and 105 before `move_off_the_off_beat`);
+/// 86.7 % on 1,658 once drift was taken out (2026-12-31).
 const MIN_ON_THE_BEAT: f64 = 0.85;
 /// Measured 94.3 %: rough taps that come back at Traktor's tempo.
 const MIN_TAPS_FIND_THE_TEMPO: f64 = 0.92;
@@ -108,8 +109,9 @@ const MIN_TAPS_FIND_THE_BEAT: f64 = 0.82;
 const MAX_LOCKED_GRIDS_WARNED: f64 = 0.09;
 /// Measured 92.3 %: the same grids, made to drift, that Dub warns of.
 const MIN_DRIFT_WARNED: f64 = 0.89;
-/// Measured 4.7 %: Dub's own grids that Dub warns of.
-const MAX_OWN_GRIDS_WARNED: f64 = 0.06;
+/// Measured 0.8 % (2026-12-31; 4.7 % before the analysis took the drift
+/// it reads out of its own tempo): Dub's own grids that read a drift.
+const MAX_OWN_GRIDS_WARNED: f64 = 0.02;
 /// The drift put on a locked grid to see it caught, ms per minute: half
 /// as much again as the warning's limit.
 const DRIFT_PUT_ON_MS_PER_MIN: f64 = 12.0;

@@ -181,6 +181,10 @@ struct WaveformView: View {
     /// `RendererAppearance.playheadFraction`.
     let playheadFraction: Double
 
+    /// Not on a side being recorded (Daniel, 2026-12-31): what is heard now
+    /// is the end of the strip itself, and a line on it says nothing.
+    var showsPlayhead: Bool { heldSecs == nil && playheadFraction < 1 }
+
     init(engine: DubEngine, deckIdx: UInt64 = 0,
          palette: WaveformPalette = .serato,
          side: DeckSide = .a,
@@ -243,7 +247,7 @@ struct WaveformView: View {
                 if beatGridOverlayEnabled {
                     beatGridOverlay(in: geo.size)
                 }
-                if heldSecs == nil { playheadOverlay(in: geo.size) }
+                if showsPlayhead { playheadOverlay(in: geo.size) }
             }
         }
     }
@@ -792,7 +796,7 @@ extension WaveformView {
 ///   which stops the link, marks shutdown, and drains the queue.
 ///   `WaveformRenderThread.deinit` is defensive but never blocks
 ///   the deallocating thread.
-private struct WaveformMetalView: NSViewRepresentable {
+struct WaveformMetalView: NSViewRepresentable {
 
     let engine: DubEngine
     let deckIdx: UInt64
@@ -853,6 +857,7 @@ private struct WaveformMetalView: NSViewRepresentable {
                 active: lastLoopActive ?? false,
                 inSecs: lastLoopInSecs ?? 0, outSecs: lastLoopOutSecs ?? 0)
             renderer.setHeld(lastHeldSecs)
+            if let lastPlayheadFraction { renderer.setPlayheadFraction(lastPlayheadFraction) }
             self.renderer = renderer
 
             // M11d.6 round 11 — capture the mach_absolute_time ↔
@@ -998,7 +1003,6 @@ private struct WaveformMetalView: NSViewRepresentable {
             }
             if lastTimeAxisZoom != timeAxisZoom {
                 renderer.setTimeAxisZoom(timeAxisZoom)
-        renderer.setPlatterRate(platterRate)
                 lastTimeAxisZoom = timeAxisZoom
                 rendererChanged = true
             }

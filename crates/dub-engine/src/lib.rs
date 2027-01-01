@@ -25,6 +25,7 @@
 #![allow(clippy::doc_markdown)]
 
 mod command;
+mod connection;
 mod deck;
 pub mod declick;
 mod desk;
@@ -435,6 +436,10 @@ pub struct Engine {
     /// drag the readout toward 0 / −100 %. Display-only; playback uses
     /// the raw smoothed rate in the position seqlock.
     tc_display_value: [f64; DECK_COUNT],
+    /// The speed INT plays each deck at, settled when it takes over. A
+    /// scrub of the waveform leaves the deck's own rate elsewhere, and ▶
+    /// goes back to this one.
+    int_rate: [f64; DECK_COUNT],
     /// How each deck's transport is currently driven (Internal vs
     /// Timecode). The user sets this on the deck-header INT·TC·THRU switch
     /// (PRD §5.1.1); the current build has no auto source-detection, so the
@@ -754,6 +759,7 @@ impl Engine {
             tc_vinyl_seq: [0; DECK_COUNT],
             tc_counting: [false; DECK_COUNT],
             tc_display_value: [1.0; DECK_COUNT],
+            int_rate: [1.0; DECK_COUNT],
             control_mode: [ControlMode::Timecode; DECK_COUNT],
             control_override: [false; DECK_COUNT],
             source_classifier: std::array::from_fn(|_| SourceClassifier::new()),
@@ -857,6 +863,7 @@ impl Engine {
             tc_vinyl_seq: [0; DECK_COUNT],
             tc_counting: [false; DECK_COUNT],
             tc_display_value: [1.0; DECK_COUNT],
+            int_rate: [1.0; DECK_COUNT],
             control_mode: [ControlMode::Timecode; DECK_COUNT],
             control_override: [false; DECK_COUNT],
             source_classifier: std::array::from_fn(|_| SourceClassifier::new()),
@@ -1894,6 +1901,7 @@ impl Engine {
                         position_code: input.position_code(),
                         synthetic: input.synthetic(),
                         counting: input.counting(),
+                        phase_lost: input.phase_lost(),
                         detecting: input.is_detecting_vinyl(),
                         wiring: input.wiring(),
                     },
@@ -2169,6 +2177,25 @@ impl Engine {
             // is passed straight through in `render_routed`.
             if self.control_mode[idx] != ControlMode::Timecode {
                 continue;
+            }
+
+            // MWM Phase went dead under a playing record. No hand did that,
+            // so the song plays on as if nothing had happened, and when the
+            // signal stays away the deck is on INT. TC is the DJ's own press
+            // (Daniel, 2026-12-31); with nothing to follow it comes back
+            // here before a sample is missed.
+            if !panic_engaged && self.decks[idx].is_playing() {
+                if let Some(input) = self.timecode_inputs[idx].as_ref() {
+                    if input.phase_gone() {
+                        let lost = input.phase_lost();
+                        self.decks[idx].set_rate(self.tc_display_value[idx]);
+                        self.tc_drift[idx].note_remap();
+                        if lost {
+                            self.set_deck_control_mode(idx, ControlMode::Internal);
+                        }
+                        continue;
+                    }
+                }
             }
 
             let Some(intent) = intent else {
@@ -2488,10 +2515,10 @@ impl Engine {
         }
     }
 
-    /// M10.6b Panic-Play engage handler (PRD §6.1.2). Captures the
-    /// "last known good" velocity from the deck's `LiftPolicy` if
-    /// a timecode input is attached, falls back to the deck's
-    /// commanded rate otherwise, normalises the value through
+    /// M10.6b Panic-Play engage handler (PRD §6.1.2). Takes the speed
+    /// from [`Self::rate_without_the_record`] if a timecode input is
+    /// attached, falls back to the deck's commanded rate otherwise,
+    /// normalises the value through
     /// [`PanicPlayState::normalise_held_rate`] (forces positive,
     /// non-zero), and pins the deck to it. The policy is force-
     /// disengaged so the *next* `LiftIntent::Locked` is a fresh
@@ -2509,13 +2536,12 @@ impl Engine {
         if idx >= DECK_COUNT {
             return;
         }
-        // Pull the candidate held rate from whichever source is
-        // authoritative for this deck. Both branches are pure
-        // accessors so the borrow is short-lived.
-        let candidate = if let Some(input) = self.timecode_inputs[idx].as_ref() {
-            input.policy().last_locked_rate()
+        // ▶ sends the INT switch first, which has settled the speed.
+        let candidate = if self.control_mode[idx] == ControlMode::Internal {
+            self.int_rate[idx]
         } else {
-            self.decks[idx].rate()
+            self.rate_without_the_record(idx)
+                .unwrap_or_else(|| self.decks[idx].rate())
         };
         let held_rate = PanicPlayState::normalise_held_rate(candidate);
 
@@ -2582,15 +2608,34 @@ impl Engine {
         self.tc_drift[idx].note_remap();
     }
 
+    /// The speed INT takes a deck over at from its record; `None` on a
+    /// deck without one.
+    ///
+    /// While the record drives the deck that is the pitch the header shows,
+    /// and so it is when Phase went dead under it: the other deck is still
+    /// playing. With the needle up or the platter standing there is no
+    /// pitch to keep, and the tune plays at its own tempo (Daniel,
+    /// 2026-12-31). Never the speed the carrier was last read at: a needle
+    /// coming off leaves that anywhere on its way down, and ▶ played on at
+    /// 0.9 or 0.6 of the tempo.
+    fn rate_without_the_record(&self, idx: usize) -> Option<f64> {
+        let input = self.timecode_inputs.get(idx)?.as_ref()?;
+        let drives = input.policy().is_engaged() || input.phase_gone();
+        Some(if drives {
+            self.tc_display_value[idx]
+        } else {
+            1.0
+        })
+    }
+
     /// Apply a user-selected control-mode switch on deck `idx` (PRD
     /// §5.1.1, the deck-header three-way switch). The transition is
     /// where the "no stall, no jump" continuity lives:
     ///
     /// - **→ Internal** starts internal playback (the INT switch position
     ///   *is* the play control — there is no separate Play button). From
-    ///   Timecode it keeps the deck's current (last platter) rate so the
-    ///   music continues at the same pitch the platter was turning; from
-    ///   Thru it plays at unity. An empty deck just plays silence until a
+    ///   Timecode at [`Self::rate_without_the_record`]; from Thru it plays
+    ///   at unity. An empty deck just plays silence until a
     ///   file is loaded.
     /// - **→ Timecode** hands transport to the platter on the next block:
     ///   it drops any internal-play hold and clears the load-arm gate so
@@ -2610,15 +2655,15 @@ impl Engine {
             ControlMode::Internal => {
                 // The INT position *is* the play control — there is no
                 // separate Play button. Selecting it plays the loaded
-                // file internally. From Timecode we keep the platter's
-                // last pitch (seamless hand-off, no stall/jump); from
-                // Thru (or a fresh deck) we play at unity, and so beside
-                // a record that stands or is under a hand: its pitch is
-                // nobody's tempo, and at 0 the deck would play nothing.
-                let held = DISPLAY_PITCH_RATES.contains(&self.decks[idx].rate());
-                if prev == ControlMode::Thru || (prev == ControlMode::Timecode && !held) {
-                    self.decks[idx].set_rate(1.0);
-                }
+                // file internally.
+                self.int_rate[idx] = match prev {
+                    ControlMode::Thru | ControlMode::Fx => 1.0,
+                    ControlMode::Timecode => self
+                        .rate_without_the_record(idx)
+                        .unwrap_or_else(|| self.decks[idx].rate()),
+                    ControlMode::Internal => self.int_rate[idx],
+                };
+                self.decks[idx].set_rate(self.int_rate[idx]);
                 self.decks[idx].set_playing(true);
             }
             ControlMode::Timecode => {
@@ -2682,14 +2727,18 @@ impl Engine {
         match cmd {
             Command::DeckPlay { idx } => {
                 let i = idx as usize;
-                // Beside a record that stands, as on the INT switch.
-                let by_record = self.control_mode.get(i) == Some(&ControlMode::Timecode)
-                    && self.timecode_inputs.get(i).is_some_and(Option::is_some);
+                // Beside a record, as on the INT switch.
+                let rate = if self.control_mode.get(i) == Some(&ControlMode::Timecode) {
+                    self.rate_without_the_record(i)
+                } else {
+                    None
+                };
                 if let Some(d) = self.decks.get_mut(i) {
-                    if by_record && !DISPLAY_PITCH_RATES.contains(&d.rate()) {
-                        d.set_rate(1.0);
+                    if let Some(rate) = rate {
+                        d.set_rate(rate);
                     }
                     d.set_playing(true);
+                    self.int_rate[i] = d.rate();
                 }
                 // Pressing the internal Play button is the user choosing
                 // to play this file rather than a timecode record: pin the
@@ -3017,11 +3066,6 @@ impl Engine {
                     input.begin_calibration(CALIBRATION_FRAMES);
                 }
             }
-            Command::SetPhaseCounting { on } => {
-                for input in self.timecode_inputs.iter_mut().flatten() {
-                    input.set_count_synthetic(on);
-                }
-            }
             Command::DeckLoad { idx, source, gain } => {
                 // A real load over a quick scratch is the way out that
                 // can never strand a deck: the park goes, not the load.
@@ -3089,6 +3133,10 @@ impl Engine {
                 // the next record. A deck on THRU plays its vinyl still.
                 if self.control_mode[idx as usize] != ControlMode::Thru {
                     self.rigs[1 - idx as usize].next_record();
+                }
+                // No pitch of the last one's to keep.
+                if !self.decks[idx as usize].is_playing() {
+                    self.int_rate[idx as usize] = 1.0;
                 }
                 // The old track (if any) lives inside the deck's de-click
                 // state while it fades and is swept after the block that
@@ -3187,6 +3235,7 @@ impl Engine {
                 dst.set_rate(rate);
                 dst.set_playing(playing);
                 dst.set_key_lock_as(key_lock);
+                self.int_rate[to_idx] = rate;
                 // Same track, so the same load-time normalization.
                 dst.take_over(source, position, gain, loop_region);
 
@@ -3414,6 +3463,7 @@ impl Engine {
         dst.set_rate(rate);
         dst.set_playing(plays);
         dst.set_key_lock_as(parked.key_lock);
+        self.int_rate[other] = rate;
         dst.take_over(
             tune,
             parked.position_frames,
@@ -3556,6 +3606,7 @@ impl Engine {
         let (position, playing) = match live {
             Some((position, playing, rate)) => {
                 deck.set_rate(rate);
+                self.int_rate[idx] = rate;
                 (position, playing)
             }
             None => (parked.position_frames, parked.was_playing),
@@ -3592,6 +3643,7 @@ impl Engine {
         // stay "playing" nothing — which the next press reads as busy
         // and refuses to double onto.
         deck.set_rate(host.rate);
+        self.int_rate[other] = host.rate;
         deck.set_playing(host.playing);
         deck.set_key_lock_as(host.key_lock);
         match host.track {
@@ -6622,10 +6674,185 @@ mod tests {
         );
         let after = engine.deck(0).rate();
         assert!(
-            (after - held).abs() < 1e-6,
+            (after - held).abs() < 0.005,
             "internal play keeps the held pitch (was {held}, now {after}); \
              the old code forced it to 1.0"
         );
+    }
+
+    /// Deck 1 on a record at +3 %, calibrated and playing: MWM Phase, which
+    /// has no position code and runs fast in its Serato mode, or a needle.
+    /// Fed a block at a time.
+    struct AtPlusThree {
+        engine: Engine,
+        tx: ringbuf::HeapProd<f32>,
+        gen: dub_timecode::signal::Generator,
+        turn: f64,
+        rt: RealtimeContext<'static>,
+        out: Vec<f32>,
+        sig: Vec<f32>,
+    }
+
+    impl AtPlusThree {
+        const BLOCK: usize = 256;
+
+        fn new(phase: bool) -> Self {
+            let sr = 48_000.0_f32;
+            let format = dub_timecode::Format::SeratoCv02;
+            let mut engine = Engine::new(sr, Self::BLOCK);
+            let (tx, rx) = HeapRb::<f32>::new(Self::BLOCK * 8).split();
+            engine
+                .attach_timecode_input(
+                    0,
+                    rx,
+                    TimecodeInputConfig {
+                        input_sample_rate: sr,
+                        detect_vinyl: true,
+                        count_synthetic: true,
+                        ..TimecodeInputConfig::default()
+                    },
+                )
+                .expect("attach");
+            let track =
+                Arc::new(Track::from_interleaved(vec![0.5_f32; 48_000 * 60], 48_000, 2).unwrap());
+            engine.deck_mut(0).set_source(track);
+            engine.apply_command(Command::DeckCalibrateTimecode { idx: 0 });
+            let mut gen = dub_timecode::signal::Generator::new(format, sr);
+            assert!(phase || gen.enable_absolute(format, 0.15));
+            let mut rig = Self {
+                engine,
+                tx,
+                gen,
+                turn: if phase { 1.03 * 1.005_64 } else { 1.03 },
+                rt: RealtimeContext::new(),
+                out: vec![0.0; Self::BLOCK * 2],
+                sig: vec![0.0; Self::BLOCK * 2],
+            };
+            rig.run(8.0, true);
+            let t = rig.telemetry();
+            assert!(t.counting == phase && t.pitch_settled && !t.phase_lost);
+            assert!((rig.engine.deck(0).rate() - 1.03).abs() < 0.005);
+            rig
+        }
+
+        fn telemetry(&self) -> crate::deck::TimecodeTelemetry {
+            self.engine.deck(0).shared().load_timecode_telemetry()
+        }
+
+        /// One block, its signal gone after `frames`.
+        fn block(&mut self, frames: usize) {
+            self.gen.render(&mut self.sig, self.turn, 0.3);
+            self.sig[frames * 2..].fill(0.0);
+            assert_eq!(self.tx.push_slice(&self.sig), self.sig.len());
+            self.engine.render(&mut self.rt, &mut self.out);
+        }
+
+        fn run(&mut self, secs: f64, signal: bool) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            for _ in 0..(secs * 48_000.0) as usize / Self::BLOCK {
+                self.block(if signal { Self::BLOCK } else { 0 });
+            }
+        }
+
+        fn select(&mut self, mode: ControlMode) {
+            self.engine
+                .apply_command(Command::DeckSetControlMode { idx: 0, mode });
+        }
+
+        /// ▶ as the app sends it.
+        fn press_play(&mut self) {
+            self.select(ControlMode::Internal);
+            self.engine.apply_command(Command::DeckPanicPlay { idx: 0 });
+        }
+
+        /// The song goes on through `secs` at +3 %, every block of it.
+        #[track_caller]
+        fn plays_on(&mut self, secs: f64, signal: bool) {
+            let mut left = secs;
+            while left > 0.0 {
+                let from = self.engine.deck(0).position_frames();
+                self.block(if signal { Self::BLOCK } else { 0 });
+                let moved = (self.engine.deck(0).position_frames() - from) / 256.0;
+                assert!(
+                    (moved - 1.03).abs() < 0.01,
+                    "{left:.3} s before the end the song moved at {moved}"
+                );
+                left -= 256.0 / 48_000.0;
+            }
+        }
+    }
+
+    #[test]
+    fn a_dead_phase_leaves_the_song_playing_on_int() {
+        // "it should automatically switch to int mode and play. then the
+        // back to tc shoudl be manual" (Daniel, 2026-12-31).
+        for last_frames in [0, 90, 131, 200] {
+            let mut rig = AtPlusThree::new(true);
+            rig.block(last_frames);
+            rig.plays_on(0.2, false);
+            assert_eq!(rig.engine.control_mode[0], ControlMode::Timecode);
+            rig.plays_on(0.3, false);
+            assert_eq!(rig.engine.control_mode[0], ControlMode::Internal);
+            assert!(rig.telemetry().phase_lost);
+            rig.plays_on(5.0, false);
+
+            // Paused, and on again; TC with nothing to follow is INT.
+            rig.engine.apply_command(Command::DeckPause { idx: 0 });
+            rig.run(0.5, false);
+            rig.press_play();
+            rig.run(0.1, false);
+            rig.plays_on(0.5, false);
+            rig.select(ControlMode::Timecode);
+            rig.plays_on(0.5, false);
+            assert_eq!(rig.engine.control_mode[0], ControlMode::Internal);
+
+            // Phase is back: the deck stays where it is until TC is pressed.
+            rig.run(0.1, true);
+            rig.plays_on(5.0, true);
+            assert!(!rig.telemetry().phase_lost);
+            assert_eq!(rig.engine.control_mode[0], ControlMode::Internal);
+            rig.select(ControlMode::Timecode);
+            rig.plays_on(1.0, true);
+            assert_eq!(rig.engine.control_mode[0], ControlMode::Timecode);
+        }
+    }
+
+    #[test]
+    fn a_gap_in_phases_radio_is_not_heard() {
+        for (gap, last_frames) in [(0.01, 0), (0.05, 131), (0.1, 0), (0.2, 90)] {
+            let mut rig = AtPlusThree::new(true);
+            rig.block(last_frames);
+            rig.plays_on(gap, false);
+            rig.plays_on(2.0, true);
+            assert_eq!(rig.engine.control_mode[0], ControlMode::Timecode);
+        }
+    }
+
+    #[test]
+    fn a_lifted_needle_stops_the_song_and_play_takes_its_own_tempo() {
+        // "when i lift and then press play its at 79 bpm which is correct"
+        // (Daniel, 2026-12-31). It was luck: the speed the carrier was last
+        // read at came out as 0.9 or 0.6 as well.
+        for last_frames in [0, 90, 131, 200] {
+            let mut rig = AtPlusThree::new(false);
+            rig.block(last_frames);
+            rig.run(1.0, false);
+            assert!(!rig.engine.deck(0).is_playing());
+            assert_eq!(rig.engine.control_mode[0], ControlMode::Timecode);
+            rig.press_play();
+            rig.run(0.1, false);
+            assert!(rig.engine.deck(0).is_playing());
+            assert!((rig.engine.deck(0).rate() - 1.0).abs() < 1e-9);
+        }
+        // Beside a record that plays on, the pitch stays, also after a
+        // pause and after a hand on the waveform.
+        let mut rig = AtPlusThree::new(false);
+        rig.press_play();
+        rig.plays_on(1.0, true);
+        rig.engine
+            .apply_command(Command::DeckSetRate { idx: 0, rate: 1.0 });
+        rig.press_play();
+        rig.plays_on(0.5, false);
     }
 
     #[test]
@@ -8082,12 +8309,11 @@ mod tests {
     }
 
     #[test]
-    fn panic_play_engages_using_policy_last_locked_rate() {
+    fn panic_play_engages_at_the_shown_pitch() {
         let (mut engine, _tx) = engine_with_tc_deck0(48_000.0, 64);
-        // Drive the policy into an engaged state at 1.05× via a
-        // direct policy step (synthetic carrier path). This is the
-        // "DJ just touched the platter" moment the panic snapshot
-        // captures.
+        // A record driving the deck, by a direct policy step, and the
+        // pitch the header shows for it.
+        engine.tc_display_value[0] = 1.05;
         assert!(matches!(
             step_policy(&mut engine, 0, locked_output(1.05)),
             timecode::LiftIntent::Locked { .. }
@@ -8099,8 +8325,7 @@ mod tests {
         assert!(deck.is_playing(), "engage_panic_play must start the deck");
         assert!(
             (deck.rate() - 1.05).abs() < 1e-9,
-            "deck rate should match policy.last_locked_rate ({}, got {})",
-            1.05,
+            "deck rate should match the shown pitch, got {}",
             deck.rate()
         );
         assert!(
@@ -8135,10 +8360,8 @@ mod tests {
         engine.deck_mut(0).set_source(track);
         engine.deck_mut(0).quiesce_declick_for_test();
 
-        // Pre-seed the policy with a known last_locked_rate so the
-        // panic capture has something to read — this is the
-        // "history before the dust tick" the panic snapshot
-        // captures.
+        // A record at +5 %, as the header shows it.
+        engine.tc_display_value[0] = 1.05;
         let _ = step_policy(&mut engine, 0, locked_output(1.05));
         engine.engage_panic_play(0, false);
         assert!(engine.panic_play_states[0].engaged);
@@ -8200,6 +8423,7 @@ mod tests {
         let (mut engine, mut tx) = engine_with_tc_deck0(sr, block);
         engine.deck_mut(0).quiesce_declick_for_test();
 
+        engine.tc_display_value[0] = 1.05;
         let _ = step_policy(&mut engine, 0, locked_output(1.05));
         engine.engage_panic_play(0, true);
         assert!(engine.panic_play_states[0].engaged);
@@ -8441,21 +8665,16 @@ mod tests {
     }
 
     #[test]
-    fn panic_play_normalises_negative_rate_to_positive() {
-        // PRD §6.1.2: "runs the audio track forward at whatever
-        // rate the turntable was running just before" — even if
-        // the DJ was scratching in reverse. The held rate must
-        // be the absolute value so a panicked backspin doesn't
-        // keep rewinding indefinitely.
+    fn panic_play_in_a_backspin_goes_forward_at_the_shown_pitch() {
+        // PRD §6.1.2: the track runs forward even if the DJ was
+        // scratching in reverse, and at the mix's tempo, not the hand's.
         let (mut engine, _tx) = engine_with_tc_deck0(48_000.0, 64);
+        engine.tc_display_value[0] = 1.02;
         let _ = step_policy(&mut engine, 0, locked_output(-1.2));
 
         engine.engage_panic_play(0, false);
 
-        assert!(
-            (engine.deck(0).rate() - 1.2).abs() < 1e-9,
-            "negative last-known rate must normalise to its absolute value"
-        );
+        assert!((engine.deck(0).rate() - 1.02).abs() < 1e-9);
     }
 
     #[test]

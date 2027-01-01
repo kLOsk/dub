@@ -5,32 +5,73 @@
 > that grows stops being read, and an unread status page is how
 > `docs/html/` drifted ten milestones before anyone noticed.
 >
-> Last updated: 2026-12-28 (rc.1). Everything shipped up to alpha.2, and
+> Last updated: 2027-01-01 (1.0.0 released). Everything shipped up to alpha.2, and
 > the rig rounds before it, moved to `SHIPPED.md` on 2026-11-15.
 
 ## Where the branch is
 
-**1.0.0-rc.1** (tag `v1.0.0-rc.1`, 2026-12-28, on
-`feat/rig-coach-and-by-ear-fixes`; notes in `docs/releases/v1.0.0-rc.1.md`) is the
-first signed and notarized Dub. It is a GitHub *pre-release*, so `releases/latest`,
-the README's button and the updater still say alpha.5, and `main` with the manual
-stays where it was. Making it the release everybody gets is Daniel's word: take
-the pre-release mark off and bring `main` up to the tag, both together, because
-README and manual no longer explain how to open an unsigned Dub. `make dist` builds
+**1.0.0** (tag `v1.0.0`, 2027-01-01, on Daniel's word; notes in
+`docs/releases/v1.0.0.md`) is the release everybody gets: signed, checked by
+Apple, `releases/latest`, the README's button and the updater all point at it, and
+`main` carries the same commit, so the manual is this version's. The candidate
+before it was 1.0.0-rc.1 (2026-12-28). What comes next is 1.1. `make dist` builds
 a universal Release `Dub.app`, signs it, has Apple check it and zips it with
-`ditto` plus a SHA-256 (`ADHOC=1` leaves Apple out). Version lives in two
+`ditto` into one file, `dist/Dub-macOS-universal.zip` (`ADHOC=1` leaves Apple out;
+one zip since 2027-01-01, Daniel asked why there were two: button, manual and updater
+ask for that name, GitHub shows its SHA-256). Version lives in two
 places, kept in step by hand: `[workspace.package] version` and
 `CFBundleShortVersionString` in `apple/project.yml`. The rig checklist is
-**not** signed off: of 69 `hands` items 39 are ticked and 30 open. `make rig-short`
-reads what a main release still waits for: a clean rip, the following grid, and
-Traktor MK1 vinyl on both decks. Traktor MK2 holds nothing up (Daniel,
+**not** signed off: of 70 `hands` items 45 are ticked and 25 open. `make rig-short`
+reads what is left of the round for a main release. Traktor MK2 holds nothing up (Daniel,
 2026-12-29): no record of it here yet, and README and manual say so. The record
 does carry its position, unlike what these docs said until 2026-12-30 ("no public
 position code"): Mixxx has described it, a 110-bit code at one bit per cycle
 (https://mixxx.org/news/2025-08-27-dvs-internals-pt3/). Dub reads speed only until
-we have a side recorded to work it out from. MWM Phase has three rig items
-(`hands 17` to `19`) in the short round since the same day; 1.0 goes without them if
-they fail (beta, off by default).
+we have a side recorded to work it out from. On 2026-12-31 Daniel played all of the
+short round (`docs/rig-runs/2026-12-31-1349-d98db65-played.md`): the clean rip, the
+following grid, MK1 on both decks, and MWM Phase, which is **out of beta** since:
+no switch and no Beta page, a deck that names Phase counts. The round is
+done since 2027-01-01, with the item it brought itself (`hands 20`): **PHASE LOST**, on
+Daniel's ask. That made it 1.0.0, with a download button and pictures of today's app in README
+and manual.
+Phase is silent while its platter stands, so silence says nothing; a hand takes the
+carrier down through every speed and a cut is there from one sample to the next
+(`dub-engine/src/connection.rs`: from half speed to a twentieth within 3 ms, silent
+for 0.25 s after; no false alarm in 558 s of recorded juggling). Since the same evening
+the deck then goes to **INT by itself** without a hole, and back to TC only by hand
+(Daniel): the cut is known within 3 ms, so the song plays on from there and the mode
+follows after 0.25 s. TC pressed with Phase still gone comes back to INT. Said under the
+title and in the SIGNAL panel. Two things found on the way:
+**INT took over at the wrong speed when the signal went away** (0.9, 0.84 or 0.6 of the
+song's, whatever the smoothing had reached). The rule now (`rate_without_the_record`,
+Daniel's): beside a turning record, or when Phase went dead, the pitch the header shows;
+with the needle up, the song's own tempo. And **one calibration in four named Phase a Serato record**
+(Phase puts 57 ms of bits into its level every 4.97 s; the worst fifth of the second
+is left out now). New from that evening too: an input that is cut off says **TOO
+LOUD**, and the welcome guide knows Phase.
+**Recordings are where a DJ looks for them** (Daniel, the same evening: "whcih crate is
+the old recoridng in"): **Real Records** lists the recorded tracks, the latest side
+first, and SIDES in its caption line holds the old list for splitting again, now by
+name; a side that was never imported is offered by **REC** while it waits for the
+needle, and no longer by Prep.
+**The drift ⚠ is gone and the drift with it** (Daniel on the ripped side, the same evening):
+rounding to a whole number made the grids of vinyl recordings slide, so the analysis moves
+the tempo by the drift it reads (`without_the_drift`, PRD-BEATS §5.3). Songs analysed before
+keep their grid until they are re-analysed. The other ⚠, for a grid that disagrees with
+Dub's reading, is no longer on **locked** grids (2027-01-01; 50 of Daniel's 67 were).
+**The SL 1 can be played without a driver** (1.1): all four inputs and outputs ran from user
+space on 2027-01-01, see [`SL1-OVER-USB.md`](../investigations/SL1-OVER-USB.md).
+**Interference is not answered by INT, and that is 1.1** (Daniel asked, the same evening:
+"when the signal breaks like too much interference it should switch to int itself"). The
+obvious sign, loud but unreadable, was tried both ways. Against false alarms it holds: in
+the 5.3 locked hours of the first set nothing unreadable came straight out of steady play
+for longer than 0.21 s. But it does not see the faults it is for. Mixed into a real take:
+mains hum at or above the signal, a dead channel and a contact that opens 5 to 60 times a
+second all keep a confidence of 0.99, or drop out for 0.11 s at most, while the speed read
+is wrong (the song ran at 0.45 to 0.9 of its speed, with white noise at 0.3 at more than
+twice). Only noise far over the signal stays unreadable. What would have to be judged is a
+speed no hand makes, and that needs a take of a real broken needle or cable first. Until
+then the DJ presses INT, which keeps the pitch shown at that moment.
 Pushing is a deliberate act: `.githooks/pre-push` runs fmt-check + clippy +
 docs-check + the Rust suite + the Swift snapshot suite first, and that last
 gate is local-only because GitHub CI has no macOS app job.
@@ -172,7 +213,17 @@ gate is local-only because GitHub CI has no macOS app job.
   seconds of the record lost, in the track that is spoilt already). One stumble is
   one mark, just before the damage. And by Daniel's wish the hot cues and samples
   make room for `RipRecordPanel` (time, level in dB, STOP, for reading at two
-  metres), and the play line stands at the right edge while recording. Samples no
+  metres), and the strip runs in from its right edge while recording, without a play
+  line. (It stopped at a quarter on the rig on 2026-12-31: a strip is built from
+  what its view last said, and the line's place was not in that list.) From the
+  same side, five faults in the review (Daniel, 2026-12-31): PREP and back to REC
+  showed an empty recording where the side had been (it was on disk; REC goes back
+  to it now, and **Record next side** arms for another), album and genre stayed
+  empty (they come with the names now, FFI 114, and the "Also identify the pressing"
+  switch is gone), the first track had no name on the overview, Use had the text
+  cursor, Import a stray arrow. And a deck on STEADY read the band's own tempo for
+  a moment after a jump. All built and tested, the lookup on that very side (4 of 4,
+  *Black Sunday*, 1993), not seen by Daniel yet. Samples no
   longer say UNREADABLE when the interface closes while they load.
 - **Preferences and the first-run guide gone through (2026-12-30; not on the rig
   yet).** Daniel found pages slow and the keys one long list. Every page is a file
@@ -1231,7 +1282,6 @@ the window (`QuitGuard.letGo`).
 **DUB FX: one switch per box (2026-12-27, Daniel).** Bass Bin and Thunder Tank
 went on at a press on their lamp, Seasick and Round Trip at a switch or the
 lamp. All four have a switch with the lamp over it now, and a lamp only shows.
-The pictures of the table in the README and the manual are older than this.
 
 **A first start hung for 22 s (found and fixed 2026-12-27).** The samples Dub
 comes with were laid in beside the first read of the DJ's other libraries,

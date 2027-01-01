@@ -53,6 +53,35 @@ final class RipTracklistTests: XCTestCase {
         XCTAssertEqual(state.genres(for: two), ["Reggae", "Dubstep - Wobble", "Hip-Hop"])
     }
 
+    /// Use takes the names and fills in the rest, but a genre the DJ typed
+    /// stays: the field shows no suggestion once something is in it, so a
+    /// changed one would not be noticed. And with nothing left to take, Use
+    /// is gone.
+    func testUseKeepsAGenreTheDJTyped() {
+        var mine = seg(0, 0, 300)
+        mine.title = "Track 1"
+        mine.genre = "Hip-Hop - Mid Age"
+        let found = RipSegmentMetadata(
+            title: "Looking Through the Eye of a Pig", artist: "Cypress Hill", album: "IV",
+            genre: "Hip Hop", year: "1998")
+        let before = RipSegmentMetadata(
+            title: mine.title, artist: "", album: "", genre: mine.genre, year: "")
+        let taken = before.taking(found)
+        XCTAssertEqual(taken, RipSegmentMetadata(
+            title: "Looking Through the Eye of a Pig", artist: "Cypress Hill", album: "IV",
+            genre: "Hip-Hop - Mid Age", year: "1998"))
+
+        var state = RipReviewPanelState(mode: .review, sideDurationSecs: 300, segments: [mine])
+        state.recognition = RipRecognitionUi(
+            finished: true, named: 1, total: 1, suggestions: [0: found])
+        XCTAssertNotNil(state.suggestion(for: mine))
+        mine.title = taken.title
+        mine.artist = taken.artist
+        mine.album = taken.album
+        mine.year = taken.year
+        XCTAssertNil(state.suggestion(for: mine))
+    }
+
     /// A suggestion that already matches the row is not offered again.
     func testASuggestionAlreadyTakenIsNotOffered() {
         var s = seg(0, 0, 300)

@@ -65,6 +65,20 @@ final class RipSnapshotTests: XCTestCase {
         snapPanel(RipRecordState(armed: true, levelPeak: 0.02, levelRms: 0.01), named: "armed")
     }
 
+    /// A side from before waits to be imported: offered on the note's line,
+    /// so the panel is as high as without it, and still whole where the
+    /// window is narrow.
+    func test_ripRecordPanel_unfinished() {
+        let state = RipRecordState(
+            armed: true, levelPeak: 0.02, levelRms: 0.01,
+            unfinished: RipUnfinished(recordedSecs: 834, others: 1))
+        snapPanel(state, named: "unfinished")
+        snap(deckBg(RipRecordPanel(state: state)),
+             width: 928, height: RipRecordPanel.height + 24, named: "unfinished-narrow")
+        XCTAssertEqual(
+            RipUnfinished(recordedSecs: 1_324, wasInterrupted: true).text, "Interrupted rip · 22:04")
+    }
+
     func test_ripRecordPanel_recording() {
         snapPanel(
             RipRecordState(elapsedSecs: 754, levelPeak: 0.62, levelRms: 0.21), named: "recording")
@@ -91,21 +105,6 @@ final class RipSnapshotTests: XCTestCase {
     func test_ripFailedBar() {
         snap(deckBg(RipFailedBar(message: "Input lost — the interface was disconnected.")),
              width: 720, height: 64, named: "failed")
-    }
-
-    // MARK: - RipRecoveryBanner (M26b)
-
-    func test_ripRecoveryBanner_interrupted() {
-        let state = RipRecoveryBannerState(recordedSecs: 1_324, wasInterrupted: true)
-        snap(deckBg(RipRecoveryBanner(state: state)),
-             width: 720, height: 56, named: "recovery-interrupted")
-    }
-
-    func test_ripRecoveryBanner_abandonedWithOthers() {
-        let state = RipRecoveryBannerState(
-            recordedSecs: 812, wasInterrupted: false, others: 2)
-        snap(deckBg(RipRecoveryBanner(state: state)),
-             width: 720, height: 56, named: "recovery-abandoned")
     }
 
     // MARK: - RipReviewPanel
@@ -248,16 +247,18 @@ final class RipSnapshotTests: XCTestCase {
     private func overlayField(
         selected: RipOverlaySelection? = nil,
         trim: RipTrimUi? = nil,
-        dropouts: [Double] = []
+        dropouts: [Double] = [],
+        names: [String] = ["", "", ""]
     ) -> some View {
         ZStack {
             RipLiveOverviewCanvas(buckets: syntheticBuckets)
             RipSplitMarkerOverlay(
                 markers: [
-                    RipMarkerUi(id: 1, secs: 452),
-                    RipMarkerUi(id: 2, secs: 878),
+                    RipMarkerUi(id: 1, secs: 452, label: names[1]),
+                    RipMarkerUi(id: 2, secs: 878, label: names[2]),
                 ],
                 durationSecs: 1361,
+                openingLabel: names[0],
                 trim: trim,
                 dropoutSecs: dropouts,
                 initialSelection: selected)
@@ -271,6 +272,17 @@ final class RipSnapshotTests: XCTestCase {
         snap(overlayField(),
              width: 900, height: DubLayout.deckOverviewHeight,
              named: "two-markers")
+    }
+
+    /// The first track has a name too, though no marker begins it (Daniel,
+    /// 2026-12-31), and a long one stops where the next track starts.
+    func test_ripSplitOverlay_names() {
+        snap(overlayField(trim: Self.sideTrim, names: [
+                "Cypress Hill — Looking Through the Eye of a Pig (Instrumental Version)",
+                "Cypress Hill — Checkmate", "Cypress Hill — From the Window of My Room",
+             ]),
+             width: 900, height: DubLayout.deckOverviewHeight,
+             named: "names")
     }
 
     func test_ripSplitOverlay_dropouts() {
@@ -310,12 +322,33 @@ final class RipSnapshotTests: XCTestCase {
 
     private static let pastRips = [
         RipPastSessionUi(sessionDir: "/rips/20260828-221148", name: "20260828-221148",
-                         recordedSecs: 2263, trackCount: 10, splitGeneration: 1),
+                         recordedSecs: 2263, trackCount: 10, artist: "Lack of Afro",
+                         titles: ["Press On", "Touch My Soul", "Wait a Minute", "Roderigo",
+                                  "Pure Filth", "The Outsider", "Cold Soul", "Closing In"],
+                         splitGeneration: 1),
         RipPastSessionUi(sessionDir: "/rips/20260822-124412", name: "20260822-124412",
-                         recordedSecs: 1483, trackCount: 4, splitGeneration: 2),
+                         recordedSecs: 1483, trackCount: 4, titles: ["Checkmate", "A to the K"],
+                         splitGeneration: 2),
         RipPastSessionUi(sessionDir: "/rips/20260614-093001", name: "20260614-093001",
                          recordedSecs: 444, trackCount: 1, splitGeneration: 1),
     ]
+
+    /// A side goes by what is on it, and its date is the DJ's own clock: the
+    /// folder is named in UTC, and one recorded at 14:49 in Berlin said 13:49.
+    func testASideGoesByItsNamesAndTheClockOnTheWall() throws {
+        let berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        XCTAssertEqual(
+            Self.pastRips[2].dateText(in: berlin), "14 Jun 2026, 11:30")
+        XCTAssertEqual(Self.pastRips[1].nameText, "Checkmate, A to the K")
+        XCTAssertTrue(Self.pastRips[0].nameText.hasPrefix("Lack of Afro — Press On, Touch My Soul"))
+        XCTAssertEqual(Self.pastRips[2].nameText, Self.pastRips[2].dateText())
+    }
+
+    func test_realRecordsCaption() {
+        for shown in [RealRecordsCaption.Shown.tracks, .sides] {
+            snap(RealRecordsCaption(shown: shown), width: 700, height: 32, named: "\(shown)")
+        }
+    }
 
     func test_ripPastSessions_list() {
         snap(RipPastSessionsPane(state: RipPastSessionsPaneState(sessions: Self.pastRips)),
@@ -347,6 +380,38 @@ final class RipSnapshotTests: XCTestCase {
             segments: threeSegments)
         snap(deckBg(RipReviewPanel(state: state)),
              width: 1200, height: 300, named: "trimmed")
+    }
+
+    /// After Identify, at the width of Daniel's 16-inch screen: the names in
+    /// amber, Use beside the title and not on it, and the way to the next
+    /// side.
+    func test_ripReviewPanel_identified() {
+        var segments = threeSegments
+        for i in segments.indices {
+            segments[i].title = ""
+            segments[i].artist = ""
+            segments[i].album = ""
+            segments[i].genre = ""
+        }
+        segments[1].genre = "Dub - Tubby"
+        let found = (0..<3).map { i in
+            RipSegmentMetadata(
+                title: ["King Tubby Meets Rockers Uptown", "Stop Them Jah",
+                        "Young Generation Dub, the Long Version off the Twelve Inch"][i],
+                artist: "Augustus Pablo", album: "King Tubbys Meets Rockers Uptown",
+                genre: "Dub", year: "1976")
+        }
+        let state = RipReviewPanelState(
+            mode: .review,
+            sideDurationSecs: 1361,
+            segments: segments,
+            overallStatus: "Side ended — stopped in the run-out.",
+            recognition: RipRecognitionUi(
+                finished: true, named: 3, total: 3,
+                suggestions: [0: found[0], 1: found[1], 2: found[2]]),
+            canRecordNext: true)
+        snap(deckBg(RipReviewPanel(state: state)),
+             width: 1500, height: 300, named: "identified")
     }
 
     /// A committed rip reopened with Re-split: "Leave re-split" where a

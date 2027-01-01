@@ -23,6 +23,10 @@ struct DubRelease: Equatable {
     /// Missing while a release is up and its files are not.
     let download: Download?
 
+    /// What every release calls its one zip (`make dist`). The name carries no
+    /// version, so the download button and this ask for the same file.
+    private static let file = "Dub-macOS-universal.zip"
+
     init?(github data: Data) {
         guard let answer = try? JSONDecoder().decode(Answer.self, from: data),
               let version = DubVersion(answer.tagName), let page = Self.secure(answer.htmlUrl)
@@ -30,7 +34,7 @@ struct DubRelease: Equatable {
         self.version = version
         self.page = page
         notes = answer.body ?? ""
-        let file = answer.assets.first { $0.name == "Dub-\(version)-macOS-universal.zip" }
+        let file = answer.assets.first { $0.name == Self.file }
         download = file.flatMap { file in
             Self.secure(file.browserDownloadUrl).map { url in
                 Download(url: url, sha256: file.digest.flatMap(Self.sha256))

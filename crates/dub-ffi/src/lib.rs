@@ -623,10 +623,9 @@ pub use rip::{
 ///       and [`DeckTelemetry::detecting_vinyl`]: the TC decks no longer
 ///       assume Serato at 33; each names Serato, Traktor MK1 or MK2 at 33
 ///       or 45 while it calibrates, and says whether it reads a position
-///       code or speed only. **MWM Phase (Beta).**
-///       [`DubEngine::set_phase_counting`], [`DeckTelemetry::vinyl_synthetic`]
-///       and [`DeckTelemetry::vinyl_counted`]: a deck that names Phase can
-///       follow it by counting its cycles.
+///       code or speed only. **MWM Phase (Beta).** `set_phase_counting`,
+///       [`DeckTelemetry::vinyl_synthetic`] and `vinyl_counted`: a deck that
+///       names Phase can follow it by counting its cycles.
 ///   97. **A sample rate changed underneath.** [`DubEngine::audio_rate_change`]:
 ///       the interface's rate when Dub opened it and now, when another app
 ///       has changed it.
@@ -720,17 +719,22 @@ pub use rip::{
 ///       [`DubEngine::reconnect_rip`] does it with the side still running.
 ///       `RipSessionStatus::dropout_secs` names one place for one stumble,
 ///       and where the sound goes bad instead of where the driver said so.
-pub const FFI_VERSION: u32 = 113;
+///  114. **A recognised side brings its album, genre and year.**
+///       [`DubRipSession::start_recognition`] takes the library and
+///       [`RipRecognizedTrack`] gains `album`, `genre` and `year`;
+///       [`DubLibrary::usual_genre_of`] says what an artist is filed under.
+///       **MWM Phase is out of beta:** a deck that names it always counts,
+///       so `set_phase_counting` and `DeckTelemetry::vinyl_counted` are gone,
+///       and [`DeckTelemetry::phase_lost`] says when its signal is; the
+///       engine then puts a playing deck on INT by itself.
+///       [`DubLibrary::ripped_tracks`] lists what was recorded, and
+///       [`RipResplittable`] says whose side it is (`artist`, `titles`).
+pub const FFI_VERSION: u32 = 114;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
 /// detached and reads it when its grid is ready.
 static FOLLOWING_GRID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether a deck that names MWM Phase follows it by counting its cycles
-/// ([`DubEngine::set_phase_counting`]). Process-wide: a timecode input
-/// attached later reads it into its config.
-static PHASE_COUNTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Returns a static greeting string. The Apple shell calls this on launch
 /// to verify it linked the Rust core successfully.
@@ -4370,7 +4374,7 @@ impl DubEngine {
             vinyl_position_code: tc.position_code,
             detecting_vinyl: tc.detecting_vinyl,
             vinyl_synthetic: tc.synthetic,
-            vinyl_counted: tc.counting,
+            phase_lost: tc.phase_lost,
             key_lock_state: shared.load_key_lock_state(),
             steady_state: shared.steady().state() as u8,
             echo_state: shared.load_echo_state(),
@@ -4548,22 +4552,6 @@ impl DubEngine {
         }
     }
 
-    /// Follow MWM Phase by counting its signal (Preferences ▸ Beta). With
-    /// it on, a TC deck whose calibration names Phase — a flat carrier
-    /// with no position code — takes its position from the carrier's own
-    /// cycles, so a sample stays under the sticker as on control vinyl,
-    /// instead of adding up Phase's speed, which leaked tens of
-    /// milliseconds over a couple of minutes of juggling. Takes effect at
-    /// once on a deck already reading Phase; works whether or not the
-    /// engine is running. Off by default.
-    pub fn set_phase_counting(&self, on: bool) {
-        PHASE_COUNTING.store(on, Ordering::Release);
-        let mut state = lock_state(&self.state);
-        if let EngineState::Running(running) = &mut *state {
-            let _ = running.handle.set_phase_counting(on);
-        }
-    }
-
     /// Let a loading track's beat grid follow its band (Alpha). With it
     /// on, the load worker runs `dub_bpm::follow_grid` over the grid it
     /// is about to install — the library's or the analyser's — and, for
@@ -4577,8 +4565,10 @@ impl DubEngine {
 
     /// The tempo the band is playing at the deck's playhead, when its grid
     /// follows the band: the average over the two bars up to it
-    /// (`dub_bpm::local_bpm`), before pitch — or, while the deck holds
-    /// the record to its tempo ([`Self::set_deck_steady`]), that tempo.
+    /// (`dub_bpm::local_bpm`), before pitch — or, where the deck holds
+    /// the record to its tempo ([`Self::set_deck_steady`]), that tempo,
+    /// also for the moment after a jump in which it takes hold again.
+    /// A loop is never held.
     /// `0.0` for an even grid — its tempo is the grid's own — an empty
     /// deck, or a stopped engine. Poll a few times a second; it takes the
     /// engine lock.
@@ -4587,12 +4577,13 @@ impl DubEngine {
         let Ok(idx) = deck_idx_to_usize(deck_idx) else {
             return 0.0;
         };
-        if let Some(steady) = self.deck_shared.get(idx).map(|s| s.steady()) {
+        let steady = self.deck_shared.get(idx).map(|s| s.steady());
+        if let Some(steady) = steady {
             if steady.state() == dub_engine::steady::SteadyState::Steadying {
                 return steady.bpm().unwrap_or(0.0);
             }
         }
-        let at_secs = self.position_snapshot(deck_idx).playhead_secs_unclamped;
+        let at = self.position_snapshot(deck_idx);
         let state = lock_state(&self.state);
         let EngineState::Running(running) = &*state else {
             return 0.0;
@@ -4600,7 +4591,13 @@ impl DubEngine {
         let Some(PeakSource::File(fp)) = running.peaks[idx].as_ref() else {
             return 0.0;
         };
-        dub_bpm::local_bpm(&fp.beat_grid.beats, at_secs).unwrap_or(0.0)
+        let Some(band) = dub_bpm::local_bpm(&fp.beat_grid.beats, at.playhead_secs_unclamped) else {
+            return 0.0;
+        };
+        steady
+            .filter(|_| !at.loop_active)
+            .and_then(|s| s.held_bpm(band))
+            .unwrap_or(band)
     }
 
     /// Replace the loaded File deck's beat grid in place (M11c.3b).
@@ -5919,11 +5916,14 @@ pub struct DeckTelemetry {
     pub detecting_vinyl: bool,
     /// The carrier is synthesised — MWM Phase — not a record: flat level,
     /// no position code. `vinyl` then says which mode Phase sends (1 is its
-    /// Serato mode, 3 its Traktor mode).
+    /// Serato mode, 3 its Traktor mode). The deck follows its own count of
+    /// the carrier's cycles, so a sample stays under the sticker.
     pub vinyl_synthetic: bool,
-    /// The deck follows Phase's counted carrier
-    /// ([`DubEngine::set_phase_counting`]) rather than its speed.
-    pub vinyl_counted: bool,
+    /// MWM Phase stopped sending while its record was playing, and has not
+    /// come back: the receiver's power, its cable or the remote's battery.
+    /// `false` through every stop a hand or the motor makes, which are
+    /// silent too.
+    pub phase_lost: bool,
     /// M14 key-lock indicator state: 0 off · 1 standby (enabled but bypassed —
     /// scratch / reverse / extreme rate) · 2 engaged (pitch held). Drives the
     /// deck-header key-lock dot (dim / green). PRD §6.1.1.
@@ -6000,7 +6000,7 @@ impl DeckTelemetry {
             vinyl_position_code: false,
             detecting_vinyl: false,
             vinyl_synthetic: false,
-            vinyl_counted: false,
+            phase_lost: false,
             key_lock_state: 0,
             steady_state: 0,
             echo_state: 0,
@@ -8309,7 +8309,7 @@ fn start_thru_inner(
             // `TimecodeInputConfig::default()` values.
             let tc_cfg = TimecodeInputConfig {
                 detect_vinyl: true,
-                count_synthetic: PHASE_COUNTING.load(Ordering::Acquire),
+                count_synthetic: true,
                 input_sample_rate: input_sr_f32,
                 max_block_frames: THRU_MAX_BLOCK_FRAMES,
                 ..TimecodeInputConfig::default()
@@ -9070,7 +9070,11 @@ mod tests {
         // 111→112: `controller_learn` and the calls around it,
         // `ControllerOuts`, the device in `controller_midi` / `_lights`.
         // 112→113: `reconnect_rip`.
-        assert_eq!(FFI_VERSION, 113);
+        // 113→114: `start_recognition` takes the library, `RipRecognizedTrack`
+        // gains `album`, `genre` and `year`, `usual_genre_of`;
+        // `set_phase_counting` and `vinyl_counted` gone, `phase_lost`;
+        // `ripped_tracks`, `RipResplittable` gains `artist` and `titles`.
+        assert_eq!(FFI_VERSION, 114);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {
@@ -11132,6 +11136,19 @@ impl DubLibrary {
         self.with_library(|lib| Ok(lib.distinct_genres(limit)?))
     }
 
+    /// The genre most of an artist's tracks in the collection are filed
+    /// under (FFI 114), `None` for an artist it does not have.
+    ///
+    /// # Errors
+    ///
+    /// [`LibraryFfiError`] when the library is closed or the query fails.
+    pub fn usual_genre_of(
+        &self,
+        artist: String,
+    ) -> std::result::Result<Option<String>, LibraryFfiError> {
+        self.with_library(|lib| Ok(lib.usual_genre_of(&artist)?))
+    }
+
     /// "All Tracks" listing for the M11d browser. `limit` /
     /// `offset` paginate; the browser realises only visible rows.
     /// Natural order — `tracks.created_at ASC`. Use
@@ -11474,6 +11491,27 @@ impl DubLibrary {
     ) -> std::result::Result<Vec<LibraryTrack>, LibraryFfiError> {
         self.with_library(|lib| {
             let rows = lib.list_tracks_by_source(&source, limit, offset)?;
+            Ok(rows.into_iter().map(LibraryTrack::from).collect())
+        })
+    }
+
+    /// The tracks Dub recorded from vinyl, for the **Real Records** node:
+    /// the latest side first, each side in the order it plays.
+    pub fn ripped_tracks(
+        &self,
+        limit: u32,
+    ) -> std::result::Result<Vec<LibraryTrack>, LibraryFfiError> {
+        let dir = dub_library::default_rips_dir()?;
+        // Nothing recorded yet, so no folder either.
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let volume = dub_library::discover_for_path(&dir)?;
+        let Some(folder) = volume.relative_to(&dir) else {
+            return Ok(Vec::new());
+        };
+        self.with_library(|lib| {
+            let rows = lib.list_ripped_tracks(&volume.volume_uuid, &folder, limit)?;
             Ok(rows.into_iter().map(LibraryTrack::from).collect())
         })
     }

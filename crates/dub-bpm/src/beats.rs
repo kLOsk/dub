@@ -1140,7 +1140,7 @@ fn grid_from_tap_hints(
             // The tempo is the song's, so it is rounded as an analysed
             // tempo is — only when the fit says so. (The tap policy
             // rounds on trust, for a tempo that is the DJ's.)
-            let (bpm, _, _) = snap_bpm_to_integer_if_safe(
+            let fit = snap_bpm_to_integer_if_safe(
                 &odf,
                 odf_sr,
                 bpm_raw,
@@ -1149,6 +1149,7 @@ fn grid_from_tap_hints(
                 quality,
                 IntegerSnapPolicy::AUTO,
             );
+            let (bpm, _, _) = without_the_drift(&odf, odf_sr, fit, duration_secs);
             let (tap, agreement) = where_the_taps_point(taps, 60.0 / bpm);
             let taps_say_where = agreement >= TAPS_AGREE_ON_THE_BEAT;
             place_grid_by_tap(
@@ -1542,6 +1543,8 @@ fn analyze_uniform_grid_from_odf(
         quality_raw,
         IntegerSnapPolicy::AUTO,
     );
+    let (bpm, anchor_secs, quality) =
+        without_the_drift(odf, odf_sr, (bpm, anchor_secs, quality), duration_secs);
 
     let period = 60.0 / bpm;
     let beats_per_bar: u8 = 4;
@@ -1934,6 +1937,55 @@ fn snap_bpm_to_integer_if_safe(
         );
         (bpm_raw, anchor_secs, quality_raw)
     }
+}
+
+/// How often [`without_the_drift`] reads the grid again. A slide wide
+/// enough to push late hits out of their windows reads short the first time.
+const DRIFT_PASSES: usize = 3;
+
+/// `fit`, a `(bpm, anchor, quality)`, with its tempo moved by the drift it
+/// reads against its own song, where that is [`GridQuality::drifts`].
+///
+/// Two things leave a grid sliding. Rounding to a whole number: a song made
+/// at 93 and recorded off a turntable 0.01 % fast is at 93.012, and hits that
+/// scatter by 28 ms hide the difference from the rounding's own test. And
+/// strays, which pull the least-squares fit and not the median the drift is
+/// read by. Dub used to say so and leave it to the DJ, with advice that did
+/// nothing (Daniel, 2026-12-31: "maybe with these small numbers we shouldnt
+/// mention this at all?"). A song that wanders for real reads no better at
+/// any one tempo and keeps the fit it had.
+///
+/// The tempo turns about the line in the middle of the song, which stays:
+/// placing the lines anew by the mean of the hits
+/// ([`refit_anchor_at_bpm`]) put a one-drop 70 ms off its own skank.
+fn without_the_drift(
+    odf: &[f32],
+    odf_sr: f64,
+    fit: (f64, f64, GridQuality),
+    duration_secs: f64,
+) -> (f64, f64, GridQuality) {
+    let mut best = fit;
+    for _ in 0..DRIFT_PASSES {
+        let (bpm, anchor_secs, quality) = best;
+        if !quality.drifts() {
+            break;
+        }
+        // Hits that fall later every minute are further apart than the lines.
+        let moved = bpm / (1.0 + f64::from(quality.drift_slope_ms_per_min) / 60_000.0);
+        let to_middle = ((duration_secs / 2.0 - anchor_secs) * bpm / 60.0).round();
+        let anchor_moved = anchor_secs + to_middle * (60.0 / bpm - 60.0 / moved);
+        let Some(reads) = measure_grid_quality(odf, odf_sr, moved, anchor_moved, duration_secs)
+        else {
+            break;
+        };
+        let steadier = reads.drift_slope_ms_per_min.abs() < quality.drift_slope_ms_per_min.abs();
+        let same_hits = reads.kept_fraction >= quality.kept_fraction * INTEGER_SNAP_MIN_KEPT_RATIO;
+        if !steadier || !same_hits {
+            break;
+        }
+        best = (moved, anchor_moved, reads);
+    }
+    best
 }
 
 /// Refit the grid anchor (intercept) at a fixed `bpm`, then
@@ -5435,6 +5487,66 @@ mod tests {
             .map(|(i, r)| (i as f64, i as f64 * 0.5 + r))
             .collect();
         (observations, residuals)
+    }
+
+    /// An onset envelope with one hit a beat at `bpm`, the `i`th `late(i)`
+    /// seconds after its line.
+    fn hits_at(bpm: f64, secs: f64, late: impl Fn(usize) -> f64) -> (Vec<f32>, f64) {
+        let odf_sr = f64::from(SR) / HOP_SIZE as f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let mut odf = vec![0.0_f32; (secs * odf_sr) as usize];
+        for i in 0..(secs * bpm / 60.0) as usize {
+            let at = (0.5 + i as f64 * 60.0 / bpm + late(i)) * odf_sr;
+            let near = at.round() as usize;
+            for (k, v) in odf
+                .iter_mut()
+                .enumerate()
+                .take(near + 3)
+                .skip(near.saturating_sub(2))
+            {
+                *v += (1.0 - (k as f64 - at).abs() / 2.5).max(0.0) as f32;
+            }
+        }
+        (odf, odf_sr)
+    }
+
+    /// *A to the K*, off a turntable 0.013 % fast (Daniel, 2026-12-31): the
+    /// scatter of its hits hid from the rounding what the rounding did.
+    #[test]
+    fn a_record_a_little_fast_keeps_the_tempo_it_plays_at() {
+        let scatter = |i: usize| [0.030, -0.028, 0.012, -0.031, 0.025, -0.008][i % 6];
+        let (odf, odf_sr) = hits_at(93.015, 207.0, scatter);
+        let (anchor, quality) = refit_anchor_at_bpm(&odf, odf_sr, 93.015, 0.5, 207.0).unwrap();
+        let rounded = snap_bpm_to_integer_if_safe(
+            &odf,
+            odf_sr,
+            93.015,
+            anchor,
+            207.0,
+            quality,
+            IntegerSnapPolicy::AUTO,
+        );
+        assert_eq!(rounded.0, 93.0, "the rounding does not see it");
+        assert!(rounded.2.drifts(), "{:?}", rounded.2);
+
+        let (bpm, anchor, quality) = without_the_drift(&odf, odf_sr, rounded, 207.0);
+        assert!((bpm - 93.015).abs() < 0.003, "{bpm:.4}");
+        assert!(!quality.drifts(), "{quality:?}");
+        let line = |bpm: f64, anchor: f64| anchor + 160.0 * 60.0 / bpm;
+        let turned = line(bpm, anchor) - line(rounded.0, rounded.1);
+        assert!(
+            turned.abs() < 0.001,
+            "the middle of the song moved {turned}"
+        );
+    }
+
+    #[test]
+    fn a_grid_that_does_not_drift_is_left_as_it_is() {
+        let (odf, odf_sr) = hits_at(128.0, 240.0, |_| 0.0);
+        let (anchor, quality) = refit_anchor_at_bpm(&odf, odf_sr, 128.005, 0.5, 240.0).unwrap();
+        assert!(!quality.drifts(), "{quality:?}");
+        let left = without_the_drift(&odf, odf_sr, (128.005, anchor, quality), 240.0);
+        assert_eq!((left.0, left.1), (128.005, anchor));
     }
 
     #[test]

@@ -58,6 +58,8 @@ use dub_timecode::{
     RateSmoother, WiringFault,
 };
 
+use crate::connection::Connection;
+
 // -------------------------------------------------------------------
 // Re-exports from this module's public API:
 //   - LiftPolicy / LiftIntent: the state machine, decoupled from the
@@ -163,6 +165,9 @@ const VINYL_PROBE_SLICE_SECS: f64 = 0.1;
 /// code to lock many times over (tens of milliseconds each).
 const VINYL_PROBE_SECS: f64 = 1.0;
 
+/// Slices it takes to fill that; each runs a little over its length.
+const VINYL_PROBE_SLICES: usize = 10;
+
 /// Two consecutive slices (relative) further apart than this are a
 /// platter still coming up to speed, and the probe starts over. Loose:
 /// this only has to tell records 8 % apart, not measure a speed.
@@ -174,7 +179,8 @@ const VINYL_PROBE_STEADY: f64 = 0.01;
 const VINYL_PROBE_HZ: std::ops::RangeInclusive<f64> = 850.0..=3_800.0;
 
 /// A carrier whose level varies less than this (standard deviation over
-/// mean, chunk to chunk, through the probe's steady second) and that
+/// mean, chunk to chunk, through the probe's steady second bar its worst
+/// fifth, see [`VinylProbe::level_spread`]) and that
 /// carries no position code is synthesised: MWM Phase. Measured on the
 /// rig (2026-11-24, `tests/phase_drift.rs`): Phase 0.013–0.032 %, Serato
 /// and Traktor vinyl 7–10 % (their code is in the level). Real Traktor
@@ -268,8 +274,8 @@ pub struct TimecodeInputConfig {
     /// its flat level ([`SYNTHETIC_MAX_SPREAD`]) — by counting its cycles
     /// (`Decoder::set_counting`) instead of adding up its speed. Phase's
     /// tone carries no position code; its phase is the remote's own count.
-    /// Preferences ▸ Beta ▸ MWM Phase; changeable live with
-    /// [`TimecodeInput::set_count_synthetic`].
+    /// The app always does (a beta switch until 2026-12-31, when Daniel had
+    /// played it); off, the harnesses measure what it is worth.
     pub count_synthetic: bool,
 
     /// Sample rate of the input audio stream (Hz). Must match the
@@ -795,6 +801,8 @@ pub struct TimecodeInput {
     /// Count a synthesised carrier's cycles when one is named — see
     /// [`TimecodeInputConfig::count_synthetic`].
     count_synthetic: bool,
+    /// Whether the Phase that was named is still sending.
+    connection: Connection,
     /// Bumps each time detection names a different record or speed, so
     /// the engine relearns what depends on it (the wobble fit, the
     /// sticker monitor's turn).
@@ -929,29 +937,64 @@ struct VinylProbe {
     secs: f64,
     serato_secs: f64,
     traktor_secs: f64,
-    /// `Σ level`, `Σ level²` and the chunk count of the run, for how flat
-    /// the carrier's level is ([`SYNTHETIC_MAX_SPREAD`]).
-    level_sum: f64,
-    level_sq: f64,
-    levels: f64,
+    /// The chunk levels of each slice, for [`Self::level_spread`].
+    levels: [Level; VINYL_PROBE_SLICES],
+    slices: usize,
     slice_sum: f64,
     slice_secs: f64,
     slice_serato: f64,
     slice_traktor: f64,
-    slice_level_sum: f64,
-    slice_level_sq: f64,
-    slice_levels: f64,
+    slice_level: Level,
     last_slice: Option<f64>,
 }
 
-impl VinylProbe {
-    /// Standard deviation over mean of the run's chunk levels.
-    fn level_spread(&self) -> f64 {
-        if self.levels < 2.0 || self.level_sum <= 0.0 {
+/// The levels of some chunks: how many, `Σ level` and `Σ level²`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Level {
+    n: f64,
+    sum: f64,
+    sq: f64,
+}
+
+impl Level {
+    fn add(&mut self, other: Self) {
+        self.n += other.n;
+        self.sum += other.sum;
+        self.sq += other.sq;
+    }
+
+    /// Standard deviation over mean.
+    fn spread(self) -> f64 {
+        if self.n < 2.0 || self.sum <= 0.0 {
             return f64::INFINITY;
         }
-        let mean = self.level_sum / self.levels;
-        (self.level_sq / self.levels - mean * mean).max(0.0).sqrt() / mean
+        let mean = self.sum / self.n;
+        (self.sq / self.n - mean * mean).max(0.0).sqrt() / mean
+    }
+}
+
+impl VinylProbe {
+    /// How much the run's level varies, leaving out the two neighbouring
+    /// slices that vary most.
+    ///
+    /// In its Serato mode Phase sends 57 ms of bits in its level every
+    /// 4.97 s, as a Serato record would, and a flat tone in between (every
+    /// take, 2026-11-24 to 12-31). With those counted, one calibration in
+    /// four called Phase a Serato record without a code. A real record's
+    /// level varies in every slice.
+    fn level_spread(&self) -> f64 {
+        let slices = &self.levels[..self.slices.min(self.levels.len())];
+        (0..slices.len().max(1))
+            .map(|out| {
+                let mut rest = Level::default();
+                for (i, slice) in slices.iter().enumerate() {
+                    if i != out && i != out + 1 {
+                        rest.add(*slice);
+                    }
+                }
+                rest.spread()
+            })
+            .fold(f64::INFINITY, f64::min)
     }
 }
 
@@ -1024,6 +1067,7 @@ impl TimecodeInput {
                 synthetic: false,
             }),
             count_synthetic: config.count_synthetic,
+            connection: Connection::default(),
             vinyl_seq: 0,
             scratch,
             last_popped: 0,
@@ -1100,6 +1144,7 @@ impl TimecodeInput {
             return;
         }
         self.decoder.clear_whitening();
+        self.connection = Connection::default();
         self.cal = Some(CalCapture {
             saa: 0.0,
             sbb: 0.0,
@@ -1195,9 +1240,11 @@ impl TimecodeInput {
         p.slice_sum += carrier * dt;
         p.slice_secs += dt;
         let level = f64::from(out.amplitude);
-        p.slice_level_sum += level;
-        p.slice_level_sq += level * level;
-        p.slice_levels += 1.0;
+        p.slice_level.add(Level {
+            n: 1.0,
+            sum: level,
+            sq: level * level,
+        });
         if serato {
             p.slice_serato += dt;
         }
@@ -1220,14 +1267,17 @@ impl TimecodeInput {
         if !steady {
             self.decoder.watch_code_edge(true);
         }
+        let mut levels = run.levels;
+        if let Some(slot) = levels.get_mut(run.slices) {
+            *slot = filled.slice_level;
+        }
         *p = VinylProbe {
             sum: run.sum + filled.slice_sum,
             secs: run.secs + filled.slice_secs,
             serato_secs: run.serato_secs + filled.slice_serato,
             traktor_secs: run.traktor_secs + filled.slice_traktor,
-            level_sum: run.level_sum + filled.slice_level_sum,
-            level_sq: run.level_sq + filled.slice_level_sq,
-            levels: run.levels + filled.slice_levels,
+            levels,
+            slices: run.slices + 1,
             last_slice: Some(slice),
             ..VinylProbe::default()
         };
@@ -1357,15 +1407,6 @@ impl TimecodeInput {
         self.vinyl_seq = self.vinyl_seq.wrapping_add(1);
     }
 
-    /// Count a synthesised carrier's cycles (Preferences ▸ Beta ▸ MWM
-    /// Phase), or stop. Takes effect at once on a deck already reading
-    /// Phase; a deck that isn't counts from when it names one. RT-safe.
-    pub(crate) fn set_count_synthetic(&mut self, on: bool) {
-        self.count_synthetic = on;
-        let synthetic = self.named.is_some_and(|n| n.synthetic);
-        self.decoder.set_counting(on && synthetic);
-    }
-
     /// Whether calibration named a synthesised carrier (MWM Phase).
     #[must_use]
     pub fn synthetic(&self) -> bool {
@@ -1376,6 +1417,18 @@ impl TimecodeInput {
     #[must_use]
     pub fn counting(&self) -> bool {
         self.decoder.counting()
+    }
+
+    /// Whether the Phase this deck follows went away while its record was
+    /// playing, and has not come back.
+    #[must_use]
+    pub fn phase_lost(&self) -> bool {
+        self.connection.lost()
+    }
+
+    /// Whether MWM Phase has just stopped sending, lost for good or not.
+    pub(crate) fn phase_gone(&self) -> bool {
+        self.connection.gone()
     }
 
     /// The record and speed this deck reads, once known: named by
@@ -1600,6 +1653,12 @@ impl TimecodeInput {
                 self.fold_calibration(start, end);
             }
             start = end;
+            #[allow(clippy::cast_precision_loss)]
+            self.connection.feed(
+                out.abs_position_frames.filter(|_| self.decoder.counting()),
+                chunk_frames as f64,
+                dt_secs,
+            );
             // De-spike + adaptively smooth the rate the instant it
             // leaves the decoder, so the same clean value feeds both
             // the lift policy (audible playback rate) and
@@ -2981,15 +3040,6 @@ mod vinyl_detection_tests {
             let counted = input.last_output().and_then(|o| o.abs_position_frames);
             assert_eq!(counted.is_some(), count);
         }
-        // Turned on while the deck already reads Phase: it counts at once.
-        let (mut input, mut tx) = phase_input(false);
-        let mut gen = Generator::new(Format::TraktorMk2, SR);
-        input.begin_calibration(4_800);
-        play(&mut input, &mut tx, &mut gen, PlatterSpeed::Rpm33, 1.0, 3.0);
-        input.set_count_synthetic(true);
-        assert!(input.counting());
-        input.set_count_synthetic(false);
-        assert!(!input.counting());
     }
 
     /// Phase in its Serato mode: a flat 1 kHz, 0.564 % fast. Named Phase,

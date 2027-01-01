@@ -153,9 +153,7 @@ the items without the voice.
 items with a number behind their tag, by their numbers and not by their
 sections. `n` is a pass with a line of text to it, for the items that say
 *note*, and `g` runs the command an item brings with it. Ticked items are left
-out of both; `RIG=--all` reads them too. The three MWM Phase
-items are in it because Daniel wants them in the round (2026-12-30); 1.0 goes out
-without them if they fail, since Phase is beta and off by default.
+out of both; `RIG=--all` reads them too.
 
 Except for sections 7 and 9, each item is also recorded: every input of the
 interface, from the moment the item comes up to its answer, into
@@ -211,7 +209,7 @@ picks one when two are plugged in.
       loaded**.
 - [x] `hands` SL 3, control vinyl on inputs 1/2 and 3/4, both decks on TC →
       both lock from the records themselves.
-- [ ] `hands 16` SL 3 or Audio 6 with Traktor MK1 vinyl, both decks on TC →
+- [x] `hands 16` SL 3 or Audio 6 with Traktor MK1 vinyl, both decks on TC →
       both lock, and the SIGNAL panel says TRAKTOR MK1.
 - [x] `hands 4` Swap the left and right phono plugs of deck A's turntable,
       press CALIBRATE with the record playing → the deck plays forward and
@@ -239,15 +237,19 @@ picks one when two are plugged in.
 - [ ] `hands` SL 3 or Audio 6 with Traktor MK2 vinyl, both decks on TC → both
       lock, and the SIGNAL panel says TRAKTOR MK2, speed only. No release waits
       for it: there is no MK2 record here yet (Daniel, 2026-12-29).
-- [ ] `hands 17` MWM Phase (beta), Phase Manager on Serato, the receiver's
-      outputs into inputs 1/2 and 3/4 switched to LINE, Preferences ▸ Beta ▸
-      *Count Phase's signal* on, both decks on TC, platters at 33 with the pitch
+- [x] `hands 17` MWM Phase, Phase Manager on Serato, the receiver's
+      outputs into inputs 1/2 and 3/4 switched to LINE, both decks on TC, platters at 33 with the pitch
       at 0 → the SIGNAL panel says PHASE · 33, Counted, and the BPM reads the
       track's own.
-- [ ] `hands 18` MWM Phase: juggle, scratch and spin back for a few minutes → the
+- [x] `hands 18` MWM Phase: juggle, scratch and spin back for a few minutes → the
       sample is still under the sticker.
-- [ ] `hands 19` MWM Phase: switch one remote off while its deck plays, wait, and
-      switch it on again → note what the deck does in between and after.
+- [x] `hands 19` MWM Phase: while a deck plays, pull the receiver's USB plug (the
+      remotes have no off switch), wait ten seconds, and plug it in again → note
+      what the decks do in between and after.
+- [x] `hands 20` MWM Phase: while a deck plays at about +3 %, pull the receiver's
+      USB plug → the song goes on without a hole at +3 %, the deck is on INT and
+      says PHASE LOST under the title. Plug the receiver in → the message goes and
+      the deck stays on INT; TC takes it back without a jump.
 
 ## 3. Playback, waveform, phase meter
 
@@ -268,7 +270,7 @@ picks one when two are plugged in.
       Load a live-band track (roots reggae, soul) → the beat lines are unevenly
       spaced. Load a drum-machine track → an even grid. Switch it off, load the
       live track again → the even grid is back.
-- [ ] `hands 8` Preferences ▸ Alpha: *Following beat grid* on.
+- [x] `hands 8` Preferences ▸ Alpha: *Following beat grid* on.
       Play a few of your own live-band tracks → the lines sit on the band's
       beats through the track. Note any track where they wobble or hop.
 
@@ -447,7 +449,7 @@ and its import all stay inside the scratch folder.
       starts on the music (needle-drop auto-start); run-out → it stops.
 - [x] `hands 11` REC armed, drop a real needle → recording starts on the
       music; run-out → it stops. Once per cut.
-- [ ] `hands 12` Look at the side you just ripped, with nothing else running
+- [x] `hands 12` Look at the side you just ripped, with nothing else running
       meanwhile → no **DROPOUT** in the panel or the review.
 - [ ] `hands` SL 3, while a side is recorded: open the Mac's search and type →
       if it stumbles, one **DROPOUT** for it, the sound is right again within
@@ -458,8 +460,8 @@ and its import all stay inside the scratch folder.
       neither blink nor lose input.
 - [ ] `loop` Finish → files named `Artist - Title.flac` (or `Track N.flac`),
       tagged with BPM and key, imported into the library.
-- [ ] `loop` REC → PREP with a reviewed take → it is parked; the recovery banner
-      offers it back.
+- [ ] `loop` REC → PREP with a reviewed take → it is parked, and REC goes back
+      to it; after a restart REC offers it while it waits for the needle.
 - [ ] `loop` Recognition (needs network, and Dub's AcoustID application key
       in the repo's `.env` for a Debug build): identifies a known pressing,
       or fails quietly — the rip never depends on it.

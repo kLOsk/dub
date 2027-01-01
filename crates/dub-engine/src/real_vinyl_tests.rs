@@ -493,3 +493,106 @@ fn a_real_record_through_wrong_cables_plays_and_names_the_fault() {
         }
     }
 }
+
+/// **Phase says when its connection is gone.** Twenty-two seconds of steady
+/// play with the bits Phase puts in it, then the receiver's plug pulled and
+/// put back. What hands do to it is in `tests/phase_drift.rs`.
+#[test]
+fn phase_says_when_its_connection_is_gone() {
+    let path = fixture("full/phase-serato-mode-1124-deckB-excerpt.wav");
+    if !path.exists() {
+        eprintln!("skipped: {} is not on this machine", path.display());
+        return;
+    }
+    let track = dub_io::Track::load_from_path(&path)
+        .unwrap_or_else(|e| panic!("load {}: {e}", path.display()));
+    let (mut tx, rx) = ringbuf::HeapRb::<f32>::new(track.sample_rate() as usize * 2).split();
+    let mut input = TimecodeInput::new(
+        rx,
+        TimecodeInputConfig {
+            input_sample_rate: track.sample_rate() as f32,
+            detect_vinyl: true,
+            count_synthetic: true,
+            ..TimecodeInputConfig::default()
+        },
+    );
+    let quanta: Vec<&[f32]> = track.samples().chunks_exact(QUANTUM * 2).collect();
+    let mut play = |input: &mut TimecodeInput, quantum: &[f32]| {
+        assert_eq!(tx.push_slice(quantum), quantum.len());
+        let _ = input.drive();
+        input.phase_lost()
+    };
+    for (i, quantum) in quanta.iter().enumerate() {
+        assert!(!play(&mut input, quantum), "lost at quantum {i}");
+        if i == 5 {
+            input.begin_calibration(48_000);
+        }
+    }
+    assert!(input.counting(), "Phase was not named");
+
+    let steady = &quanta[..2 * 48_000 / QUANTUM];
+    let gone = [0.0_f32; QUANTUM * 2];
+    for quantum in steady {
+        assert!(!play(&mut input, quantum));
+    }
+    let after = (0..48_000 / QUANTUM)
+        .position(|_| play(&mut input, &gone))
+        .expect("the plug was pulled and nobody said so");
+    assert!(
+        after * QUANTUM < 48_000 * 3 / 10,
+        "said after {after} quanta"
+    );
+    assert!(play(&mut input, steady[0]), "back for {QUANTUM} frames");
+    for quantum in &steady[1..5] {
+        let _ = play(&mut input, quantum);
+    }
+    assert!(!play(&mut input, steady[5]), "it plays again");
+}
+
+/// **Phase is Phase whenever the calibration starts.** Its Serato mode puts
+/// a burst of bits into its flat tone every five seconds; one start in four
+/// had it in the second that names the record, and the deck then read Phase
+/// as a Serato record, by its speed alone.
+#[test]
+fn phase_is_named_wherever_the_calibration_starts() {
+    let path = fixture("full/phase-serato-mode-1124-deckB-excerpt.wav");
+    if !path.exists() {
+        eprintln!("skipped: {} is not on this machine", path.display());
+        return;
+    }
+    let track = dub_io::Track::load_from_path(&path)
+        .unwrap_or_else(|e| panic!("load {}: {e}", path.display()));
+    let quanta: Vec<&[f32]> = track.samples().chunks_exact(QUANTUM * 2).collect();
+    let a_second = 48_000 / QUANTUM;
+    for start in (0..5 * a_second).step_by(11) {
+        let (mut tx, rx) = ringbuf::HeapRb::<f32>::new(QUANTUM * 8).split();
+        let mut input = TimecodeInput::new(
+            rx,
+            TimecodeInputConfig {
+                input_sample_rate: track.sample_rate() as f32,
+                detect_vinyl: true,
+                ..TimecodeInputConfig::default()
+            },
+        );
+        // A little of it before the button, as on a deck.
+        for (i, quantum) in quanta[start..start + 5 + 3 * a_second / 2]
+            .iter()
+            .enumerate()
+        {
+            if i == 5 {
+                input.begin_calibration(48_000);
+            }
+            assert_eq!(tx.push_slice(quantum), quantum.len());
+            let _ = input.drive();
+        }
+        assert!(
+            input.vinyl().is_some(),
+            "nothing named from quantum {start}"
+        );
+        assert!(
+            input.synthetic(),
+            "taken for a record from quantum {start}: {:?}",
+            input.vinyl()
+        );
+    }
+}

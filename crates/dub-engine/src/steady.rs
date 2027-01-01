@@ -155,6 +155,17 @@ impl SteadyMap {
         (self.len.load(Ordering::Acquire) >= 2 && period > 0.0).then(|| 60.0 / period)
     }
 
+    /// The tempo a record is held to where its band plays at `band_bpm`,
+    /// whether or not the deck is at it this moment: a jump lets go for the
+    /// fraction of a second key lock needs to take hold again, and a deck
+    /// that stands will be held once it plays. `None` with the switch off,
+    /// no beats laid, or a band too far off to be held.
+    #[must_use]
+    pub fn held_bpm(&self, band_bpm: f64) -> Option<f64> {
+        self.bpm()
+            .filter(|held| self.is_on() && (held / band_bpm - 1.0).abs() <= MAX_STEADYING)
+    }
+
     /// What the deck last did with the switch.
     #[must_use]
     pub fn state(&self) -> SteadyState {
@@ -230,6 +241,24 @@ mod tests {
                 here
             })
             .collect()
+    }
+
+    /// The Dap-Kings held at 102.7 read 107 for a moment after every jump
+    /// (Daniel, 2026-12-31).
+    #[test]
+    fn the_held_tempo_is_known_while_the_deck_is_not_holding() {
+        let map = SteadyMap::new();
+        map.install(TRACK, &dragging());
+        assert_eq!(map.held_bpm(104.0), None, "off");
+        map.set_on(true);
+        assert_eq!(map.state(), SteadyState::Off, "no block played yet");
+        for band in [96.0, 100.0, 104.0] {
+            assert!((map.held_bpm(band).unwrap() - 100.0).abs() < 1e-9);
+        }
+        assert_eq!(map.held_bpm(120.0), None, "another song in the song");
+        assert_eq!(map.held_bpm(0.0), None);
+        map.clear();
+        assert_eq!(map.held_bpm(100.0), None, "nothing to hold it by");
     }
 
     #[test]

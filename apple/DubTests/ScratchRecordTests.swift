@@ -245,7 +245,7 @@ extension DeckColumnState {
             isLive: true, source: .file, trackTitle: "Ahh", trackArtist: nil,
             bpm: nil, pitchPercent: 0, timecodeLockState: 1, key: nil, formatChip: "SAMPLE",
             timeRow: .remainingOnly, isMaster: false, isPlaying: true, isPanicPlay: false,
-            useTimecodeToggle: false, gridLocked: false, gridDriftQuality: nil)
+            useTimecodeToggle: false, gridLocked: false)
         header.sourceControl = .timecode
         state.header = DeckColumnHeader(
             header,

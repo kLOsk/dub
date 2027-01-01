@@ -10,7 +10,7 @@ icon: "record-vinyl"
   <Step title="Turntables into the interface">
     Each turntable goes into its own input pair on the interface. If the
     interface has a **PHONO/LINE** switch per input, set it to **PHONO** for
-    a turntable.
+    a turntable, and to **LINE** for [MWM Phase](/hardware#mwm-phase).
   </Step>
   <Step title="Interface into the mixer">
     Each deck's output pair goes into a line input on your mixer. The mixer
@@ -85,6 +85,8 @@ for the state of that deck's timecode and one line on what to check:
 | --- | --- | --- |
 | **LOCKED** | Dub is reading the timecode, forward, reverse or stopped. | Nothing. |
 | **LOCKED**, with an amber line | The left and right plugs are swapped, or one side of the cartridge is wired backward. The deck plays: Dub corrects it. | Put it right when you can. A real record on THRU isn't corrected. |
+| **TOO LOUD** | The signal is cut off: a line source, such as MWM Phase, on an input set to PHONO. | Set that input to LINE, or turn its gain down. Dub then calibrates the deck again by itself. |
+| **PHASE LOST** | [MWM Phase](/hardware#mwm-phase) stopped sending while its record was playing. The deck shows it too, under the title, and has switched to **INT**: the track plays on at the pitch it had. | Check the receiver's power, its cables and the remote's battery. When the message is gone, press **TC**. |
 | **WEAK** | One channel is low, or the signal is noisy. | The cable and the needle; the panel names the low channel. |
 | **NO LOCK** | Timecode is there but not readable right now. | Usually you're scratching or the record is stopped. |
 | **NO SIGNAL** | Nothing arriving. | Needle down, record turning? The PHONO/LINE switch. |
@@ -102,7 +104,7 @@ says what Dub can read from it:
 - **Speed only · no sticker hold**: Dub reads how fast the record turns, not
   where the needle is, so anything that slips stays slipped. Traktor MK2 vinyl.
 - **PHASE**: an MWM Phase remote instead of control vinyl. See
-  [MWM Phase](/hardware#mwm-phase-beta).
+  [MWM Phase](/hardware#mwm-phase).
 
 ## The output meters
 

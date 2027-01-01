@@ -17,6 +17,8 @@ struct RipRecordState: Equatable {
     var clippedSecsAgo: Double?
     /// Where sound went missing because the Mac did not keep up.
     var dropoutSecs: [Double] = []
+    /// A side from before that still wants importing, offered while armed.
+    var unfinished: RipUnfinished?
 
     /// Held for a moment: a clip lasts a fraction of a second, and the DJ is
     /// watching the record.
@@ -45,12 +47,18 @@ extension RipRecordState {
 /// so nothing around it is drawn again for it.
 struct RipRecordPane: View {
     @ObservedObject var live: RipLive
+    let unfinished: RipUnfinished?
     let onStop: () -> Void
+    let onReview: () -> Void
 
     var body: some View {
-        RipRecordPanel(
-            state: live.status.map(RipRecordState.init) ?? RipRecordState(armed: true),
-            onStop: onStop)
+        RipRecordPanel(state: state, onStop: onStop, onReview: onReview)
+    }
+
+    private var state: RipRecordState {
+        var state = live.status.map(RipRecordState.init) ?? RipRecordState(armed: true)
+        state.unfinished = unfinished
+        return state
     }
 }
 
@@ -62,6 +70,7 @@ struct RipRecordPanel: View {
 
     let state: RipRecordState
     var onStop: () -> Void = {}
+    var onReview: () -> Void = {}
 
     var body: some View {
         HStack(spacing: DubSpacing.xl) {
@@ -105,7 +114,24 @@ struct RipRecordPanel: View {
 
     private var signal: Color { state.armed ? DubColor.stateTentative : DubColor.stateError }
 
+    @ViewBuilder
     private var note: some View {
+        if state.armed, let unfinished = state.unfinished {
+            let offer = RipUnfinishedOffer(rip: unfinished, onReview: onReview)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: DubSpacing.lg) {
+                    warnings.fixedSize()
+                    Spacer(minLength: 0)
+                    offer
+                }
+                offer
+            }
+        } else {
+            warnings
+        }
+    }
+
+    private var warnings: some View {
         HStack(spacing: DubSpacing.lg) {
             if state.isClipping {
                 Text("TOO LOUD")

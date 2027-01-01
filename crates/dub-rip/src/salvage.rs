@@ -353,6 +353,10 @@ pub struct ResplittableRip {
     pub sample_rate: u32,
     /// Tracks the last split produced.
     pub track_count: u32,
+    /// Who is on it, where every named track says the same.
+    pub artist: Option<String>,
+    /// The titles its tracks were given, in the order they play.
+    pub titles: Vec<String>,
     /// How many times this side has been split (1 = the first commit).
     pub split_generation: u32,
 }
@@ -382,7 +386,20 @@ pub fn list_resplittable(parent: &Path) -> Vec<ResplittableRip> {
             if !dir.join(archive).is_file() {
                 return None;
             }
+            let named = |of: fn(&crate::TrackMeta) -> Option<&String>| -> Vec<String> {
+                manifest
+                    .tracks
+                    .iter()
+                    .filter_map(|t| of(&t.meta))
+                    .filter(|name| !name.trim().is_empty())
+                    .cloned()
+                    .collect()
+            };
+            let mut artists = named(|meta| meta.artist.as_ref());
+            artists.dedup();
             Some(ResplittableRip {
+                artist: (artists.len() == 1).then(|| artists.remove(0)),
+                titles: named(|meta| meta.title.as_ref()),
                 session_dir: dir,
                 frames: manifest.recorded_frames,
                 sample_rate: manifest.sample_rate,
@@ -574,6 +591,22 @@ mod tests {
         );
         assert_eq!(found[0].track_count, 4);
         assert_eq!(found[1].track_count, 3);
+        assert_eq!((&found[1].artist, &found[1].titles), (&None, &Vec::new()));
+
+        // Whose side it is, from the names its tracks were given.
+        let name = |i: usize, artist: Option<&str>, title: Option<&str>| {
+            let dir = root.path().join("20260101-120000");
+            let mut m = crate::manifest::load(&dir).unwrap();
+            m.tracks[i].meta.artist = artist.map(str::to_owned);
+            m.tracks[i].meta.title = title.map(str::to_owned);
+            crate::manifest::save(&dir, &m).unwrap();
+            list_resplittable(root.path()).remove(1)
+        };
+        name(0, Some("Cypress Hill"), Some("Checkmate"));
+        let side = name(2, Some("Cypress Hill"), Some("A to the K"));
+        assert_eq!(side.artist.as_deref(), Some("Cypress Hill"));
+        assert_eq!(side.titles, ["Checkmate", "A to the K"]);
+        assert_eq!(name(1, Some("Sonny Cheeba"), None).artist, None, "various");
 
         // And the unfinished one is the other listing's business.
         let recoverable = list_recoverable(root.path());

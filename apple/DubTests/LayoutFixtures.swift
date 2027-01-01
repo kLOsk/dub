@@ -46,7 +46,7 @@ extension DeckColumnState {
                 timeRow: .remainingOnly,
                 isMaster: side == .a, isPlaying: true,
                 isPanicPlay: false, useTimecodeToggle: false,
-                gridLocked: false, gridDriftQuality: nil)),
+                gridLocked: false)),
             cues: cueFixture(side: side),
             activeLoopBeats: 2, loopEngaged: true,
             loopLegends: side == .a
@@ -105,7 +105,7 @@ extension DeckTempoState {
             key: key, formatChip: nil, timeRow: nil,
             isMaster: true, isPlaying: pitch != nil,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: locked, gridDriftQuality: nil)
+            gridLocked: locked)
         header.followingGrid = moves
         header.thruTempo = thru
         header.keyLockOn = keyLock

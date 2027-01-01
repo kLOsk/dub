@@ -75,9 +75,6 @@ struct LibraryColumnCell: View {
 
     private var bpmCell: some View {
         let moving = state.movingGridsShown && track.tempoMapKind == "followed"
-        let issues = LibraryCellFormat.bpmIssues(
-            disagreement: track.bpmDisagreement, locked: track.gridLocked,
-            drift: moving ? nil : track.gridDriftQuality)
         return HStack(spacing: 4) {
             // A moving grid's BPM in its colour; its padlock too, once
             // locked: moving, and accepted.
@@ -85,14 +82,11 @@ struct LibraryColumnCell: View {
                 .foregroundStyle(moving ? DubColor.gridMoving : DubColor.textSecondary)
                 .help(moving ? LibraryCellFormat.movingGridHelp(
                     min: track.tempoBpmMin, max: track.tempoBpmMax, locked: track.gridLocked) : "")
-            // One mark, never two side by side (Daniel, 2026-11-16: the
-            // double ⚠ "is bad"). It takes the colour of the worse
-            // problem and its tooltip names every one.
-            if let worst = issues.first {
+            if track.bpmDisagreement, !track.gridLocked {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 9))
-                    .foregroundStyle(worst == .disagreement ? DubColor.stateTentative : .orange)
-                    .help(issues.map(\.sentence).joined(separator: "\n"))
+                    .foregroundStyle(DubColor.stateTentative)
+                    .help(LibraryCellFormat.bpmDisagreementHelp)
             }
             if track.gridLocked {
                 Image(systemName: "lock.fill")
@@ -283,49 +277,16 @@ enum LibraryCellFormat {
         return text + (locked ? " · locked: plays as saved" : " · lock to accept it")
     }
 
-    /// What can be wrong with a track's grid, worst first.
-    enum BpmIssue: Equatable {
-        /// Two sources' grids disagree on the tempo or the downbeat (PRD
-        /// §8.3) — "Serato says 92, the audio looks like 184".
-        case disagreement
-        /// The grid may wander late in a long track.
-        case drift
-
-        var sentence: String {
-            switch self {
-            case .disagreement:
-                return "Imported and analysed grids disagree · "
-                    + "enable the per-source BPM columns to compare"
-            case .drift:
-                return "The grid's tempo is slightly off, so its lines slide over a long mix · "
-                    + "right-click → Re-analyze to correct it, or Lock grid to accept"
-            }
-        }
-    }
-
-    /// The drift, in ms per minute either way, from which a grid is
-    /// marked as drifting. `GridQuality::DRIFT_WARNING_MS_PER_MIN` in
-    /// `dub-bpm` is the same number and carries the measurement behind
-    /// it; change the two together. It was 3 until 2026-11-19, which
-    /// marked *Hey Ya* at 5.6 — a grid Daniel called perfect — and would
-    /// have marked 28 % of the grids he locked in Traktor.
-    static let driftWarningMsPerMin: Float = 8
-
-    /// Whether a stored drift reading is worth the mark.
-    static func drifts(_ drift: Float?) -> Bool {
-        guard let drift else { return false }
-        return abs(drift) >= driftWarningMsPerMin
-    }
-
-    /// The BPM cell's problems, worst first; the cell draws one mark for
-    /// all of them. A locked grid has been accepted, so it never warns of
-    /// drift — but a disagreement is about the sources, and still shows.
-    static func bpmIssues(disagreement: Bool, locked: Bool, drift: Float?) -> [BpmIssue] {
-        var out: [BpmIssue] = []
-        if disagreement { out.append(.disagreement) }
-        if !locked, drifts(drift) { out.append(.drift) }
-        return out
-    }
+    /// Two sources' grids disagree on the tempo or the downbeat (PRD §8.3) —
+    /// "Serato says 92, the audio looks like 184". The one thing the BPM cell
+    /// warns of. A grid that slides by a few ms a minute was the other until
+    /// 2026-12-31: Dub now takes the slide out itself (`without_the_drift`),
+    /// and there was nothing in it for a DJ to do. A locked grid is not
+    /// warned of: whoever locked it, here or in Traktor, has decided (Daniel,
+    /// 2027-01-01; *All Night* is 133 in Traktor and 66.5 by the audio, the
+    /// same beats counted double, and 50 of 67 marked songs were locked).
+    static let bpmDisagreementHelp =
+        "Imported and analysed grids disagree · enable the per-source BPM columns to compare"
 
     static func duration(_ ms: UInt32) -> String {
         guard ms > 0 else { return "—" }

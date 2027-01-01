@@ -74,7 +74,7 @@ struct Row {
     /// Where the needle is on the record, when its code is locked.
     truth: Option<f64>,
     playhead: f64,
-    /// The same engine with Phase counting on (Preferences ▸ Beta).
+    /// The same engine with Phase counting on, as the app runs it.
     counted: f64,
     integral: f64,
     count: f64,
@@ -226,7 +226,7 @@ fn rows(sr: u32, a: &[f32], b: &[f32], record: Format, phase: Format) -> Vec<Row
     let srf32 = sr as f32;
 
     let engine_with = |count: bool| {
-        let mut engine = Engine::new(srf32, BLOCK);
+        let (mut engine, handle) = Engine::new_with_handle(srf32, BLOCK);
         let (tx, rx) = HeapRb::<f32>::new(sr as usize * 2).split();
         let cfg = TimecodeInputConfig {
             input_sample_rate: srf32,
@@ -240,10 +240,10 @@ fn rows(sr: u32, a: &[f32], b: &[f32], record: Format, phase: Format) -> Vec<Row
             Track::from_interleaved(silence, sr, 2).expect("track"),
         ));
         engine.deck_mut(0).set_position_frames(srf * 450.0);
-        (engine, tx)
+        (engine, tx, handle)
     };
-    let (mut engine, mut tx) = engine_with(false);
-    let (mut counted_engine, mut counted_tx) = engine_with(true);
+    let (mut engine, mut tx, _handle) = engine_with(false);
+    let (mut counted_engine, mut counted_tx, counted_handle) = engine_with(true);
 
     let mut truth_dec = Decoder::with_absolute(record, srf32);
     let mut raw_dec = Decoder::new(phase, srf32);
@@ -293,6 +293,16 @@ fn rows(sr: u32, a: &[f32], b: &[f32], record: Format, phase: Format) -> Vec<Row
         engine.render(&mut rt, &mut out);
         assert_eq!(counted_tx.push_slice(qb), qb.len());
         counted_engine.render(&mut rt, &mut out);
+        // Every stop in these takes is a hand's, and silent.
+        assert!(
+            !counted_handle
+                .deck_shared(0)
+                .expect("deck A")
+                .load_timecode_telemetry()
+                .phase_lost,
+            "a lost connection at {:.2} s",
+            (i * BLOCK) as f64 / srf
+        );
         #[allow(clippy::cast_precision_loss)]
         rows.push(Row {
             t: ((i + 1) * BLOCK) as f64 / srf,
@@ -304,6 +314,11 @@ fn rows(sr: u32, a: &[f32], b: &[f32], record: Format, phase: Format) -> Vec<Row
             rec_count: rec_cycles / rec_carrier,
         });
     }
+    let named = counted_handle
+        .deck_shared(0)
+        .expect("deck A")
+        .load_timecode_telemetry();
+    assert!(named.counting, "deck B was not named Phase");
     rows
 }
 

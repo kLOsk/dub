@@ -22,8 +22,11 @@ struct GuideRig: Equatable {
         var record: ControlRecord?
 
         /// Once right it stays right: the DJ goes on to the other turntable
-        /// and this needle comes up.
-        var isRight: Bool { record != nil || check.isGood }
+        /// and this needle comes up. Not while its input is cut off.
+        var isRight: Bool { check != .tooLoud && (record != nil || check.isGood) }
+
+        /// A remote on the record, and the needle up.
+        var isPhase: Bool { record?.synthetic == true }
     }
 
     /// The interface, as Dub calls it.
@@ -44,9 +47,20 @@ struct GuideRig: Equatable {
 
     var isAllRight: Bool { a.isRight && b?.isRight != false }
 
+    var phase: GuidePhase? {
+        guard hearing == .allowed, isOpen, !isMaybeController else { return nil }
+        let decks = [a] + (b.map { [$0] } ?? [])
+        let remotes = decks.filter(\.isPhase).compactMap(\.record)
+        guard !remotes.isEmpty else { return decks.contains(where: \.isRight) ? nil : .maybe }
+        return remotes.allSatisfy { $0.vinyl == 1 } ? nil : .traktorMode
+    }
+
     var lead: String {
         guard isRouted else {
             return "The turntables stay in your hands and your mixer does the mixing. Dub only has to hear the records."
+        }
+        if let loud = a.check == .tooLoud ? "Deck A" : b?.check == .tooLoud ? "Deck B" : nil {
+            return "\(loud) is far too loud. \(Self.quieter)"
         }
         guard !isAllRight else { return "The \(name) is set up: Dub keeps these channels for it." }
         let drop = "Drop a needle: the meter moves on the inputs that carry its record."
@@ -89,13 +103,20 @@ struct GuideRig: Equatable {
             : GuideLine(kind: .wait, head: name, text: "New to Dub. You show it the channels in a moment.")
     }
 
+    private static let quieter = "Switch its input from PHONO to LINE, or turn its gain down."
+
     private static func line(_ name: String, _ deck: Deck, isOtherRight: Bool) -> GuideLine {
         guard !deck.isRight else {
+            guard !deck.isPhase else {
+                return GuideLine(kind: .good, head: "\(name): MWM Phase", text: "The remote arrives. This side is right.")
+            }
             return GuideLine(
                 kind: .good, head: "\(name): timecode",
                 text: (deck.record.map { $0.words + ". " } ?? "") + "This side is right.")
         }
         switch deck.check {
+        case .tooLoud:
+            return GuideLine(kind: .ask, head: "\(name): far too loud", text: quieter)
         case .music:
             return GuideLine(
                 kind: .ask, head: "\(name): music, not timecode",

@@ -142,6 +142,9 @@ struct DeckColumnHeader: Equatable {
     var sourceControl: SourceControlStatus?
     var sourceControlOverridden: Bool
     var timecodeReadiness: TimecodeReadiness
+    /// Phase has stopped sending: said where the title is, because the
+    /// record on the platter turns and the song does not.
+    var phaseLost: Bool
     /// Set while Quick Scratch has a sample on the deck: what is parked
     /// underneath and where it is. The identity block then shouts.
     var scratch: ScratchBadge?
@@ -157,6 +160,7 @@ struct DeckColumnHeader: Equatable {
         sourceControl = state.sourceControl
         sourceControlOverridden = state.sourceControlOverridden
         timecodeReadiness = state.timecodeReadiness
+        phaseLost = state.phaseLost
         self.scratch = scratch
         isMaster = state.isMaster
     }
@@ -662,6 +666,26 @@ struct DeckColumn<Overview: View>: View {
             .fixedSize()
     }
 
+    /// In the artist's row and at its height, so nothing under it moves:
+    /// the song goes on by itself, and the DJ still wants to see which.
+    private var phaseLost: some View {
+        HStack(spacing: DubSpacing.sm) {
+            Text("PHASE LOST")
+                .font(.system(size: 14, weight: .heavy))
+                .tracking(DubFont.capsTracking)
+                .foregroundStyle(DubColor.stateError)
+                .fixedSize()
+            Text("Check the receiver and the battery.")
+                .font(DubFont.body)
+                .foregroundStyle(DubColor.textPrimary)
+                .minimumScaleFactor(0.8)
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 19)
+        .allowsHitTesting(false)
+    }
+
     /// One line each: the numbers that shared these rows are over the
     /// strip now. The names let presses through to the header's drag; the
     /// suggestion takes its own.
@@ -670,20 +694,24 @@ struct DeckColumn<Overview: View>: View {
             titleLine
                 .frame(height: 25)
                 .allowsHitTesting(false)
-            HStack(spacing: 0) {
-                Text(subtitle)
-                    .font(DubFont.body)
-                    .foregroundStyle(DubColor.textSecondary)
-                    .lineLimit(1)
-                    .allowsHitTesting(false)
-                // Last in line for the width, or it takes what a name needs.
-                Spacer(minLength: DubSpacing.lg)
-                    .layoutPriority(-1)
-                suggestion
-            }
-            .frame(height: 19)
+            if state.header.phaseLost { phaseLost } else { artistLine }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var artistLine: some View {
+        HStack(spacing: 0) {
+            Text(subtitle)
+                .font(DubFont.body)
+                .foregroundStyle(DubColor.textSecondary)
+                .lineLimit(1)
+                .allowsHitTesting(false)
+            // Last in line for the width, or it takes what a name needs.
+            Spacer(minLength: DubSpacing.lg)
+                .layoutPriority(-1)
+            suggestion
+        }
+        .frame(height: 19)
     }
 
     private var titleLine: some View {

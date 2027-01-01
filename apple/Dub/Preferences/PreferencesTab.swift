@@ -13,7 +13,6 @@ enum PreferencesTab: String, CaseIterable, Identifiable {
     case browsing
     case recording
     case keys
-    case beta
     case alpha
 
     var id: String { rawValue }
@@ -27,7 +26,6 @@ enum PreferencesTab: String, CaseIterable, Identifiable {
         case .browsing: return "Browsing"
         case .recording: return "Recording"
         case .keys: return "Keys"
-        case .beta: return "Beta"
         case .alpha: return "Alpha"
         }
     }
@@ -42,7 +40,6 @@ enum PreferencesTab: String, CaseIterable, Identifiable {
         case .browsing: return "How the library looks, and what Dub offers you to play next."
         case .recording: return "Recording records into the library, and naming what you ripped."
         case .keys: return "What each key plays, and each button of a MIDI controller. Click a cap to change it."
-        case .beta: return "Finished and measured, but not yet played on many rigs. Each switch says how to set it up."
         case .alpha: return "Features that work but aren't finished. They will change; leave them off at a gig."
         }
     }

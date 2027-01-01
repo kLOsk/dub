@@ -37,9 +37,9 @@ pub const USER_AGENT: &str = concat!(
     " ( https://github.com/kLOsk/dub )"
 );
 
-pub use acoustid::Candidate;
+pub use acoustid::{Album, Candidate};
 pub use discogs::DiscogsRelease;
 pub use error::RecognizeError;
 pub use fingerprint::{fingerprint, AcoustIdFingerprint, MIN_DURATION_SECS};
-pub use musicbrainz::{Release, ReleaseRef, Track};
+pub use musicbrainz::{AlbumFacts, Release, ReleaseRef, Track};
 pub use side::{NamedTrack, Recognizer, SegmentAudio, SegmentMatch, SideRecognition};

@@ -553,8 +553,8 @@ Open:
 * **How long one beat can carry the room.** Daniel cues the next record in the
   headphones, and maybe a third one (2026-12-25), so CHANGE may hold for a
   minute or more. It holds one beat; a bar may be better. By ear.
-* **The manual's picture** (`site/images/dub-fx.png`) with the next set of
-  screenshots.
+* ~~The manual's picture.~~ Taken from today's app on 2027-01-01
+  (`site/images/dub-fx.webp`).
 
 ---
 
@@ -571,7 +571,9 @@ flipping together at the end.
 Shipped: `RipSession::from_session_dir` + `list_recoverable_rip_sessions` /
 `resume_rip_session`, and a quiet "Unfinished rip — Review / Later" row above
 the rip bar on Prep entry. "Later" never deletes; the audio is irreplaceable
-without setting the needle back down.
+without setting the needle back down. Since 2026-12-31 the offer stands in the
+recording panel instead (`RipUnfinishedOffer`): Daniel looked for it in REC and in
+Real Records, not in Prep.
 
 ### R-44. Re-split has no app entry point (M26b) — **done**
 

@@ -12,8 +12,8 @@ foundations (M0 → M10.8), the Apple shell, the full library stack
 (schema / import / dedupe / browser / scanner / analysis / key detection /
 beat grid / crates / importers) through M12f, hot cues and looping (M13),
 key lock (M14), echo-out (M15), the dub siren (M16), the trigger FX (M17),
-export (M11f), vinyl rip with recognition (M26a → M26c), and the
-1.0.0-alpha.1 and alpha.2 pre-releases. Build/test status lives
+export (M11f), vinyl rip with recognition (M26a → M26c), the alphas and
+rc.1 before it, and **1.0.0** on 2027-01-01. Build/test status lives
 in the latest commit or PR, not here.
 
 ---

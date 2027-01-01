@@ -428,7 +428,7 @@ struct RendererAppearance {
     var platterRate: Double? = 1.0
     var beatGridEnabled: Bool = true
     /// How far in the play line lies, `0...1`. A side being recorded has
-    /// nothing to come, so its line is at the far end.
+    /// nothing to come, so what is heard now is at the far end.
     var playheadFraction: Double = WaveformRenderer.pastRegionFraction
 
     /// A gain folded into the drawn amplitude — the deck's load gain,
@@ -1327,6 +1327,9 @@ final class WaveformRenderer: NSObject, MetalLayerRenderer, @unchecked Sendable 
     func setTimeAxisZoom(_ value: Double) {
         appearance.withLock { $0.timeAxisZoom = value }
     }
+
+    /// What the next draw goes by.
+    var currentAppearance: RendererAppearance { appearance.withLock { $0 } }
 
     func setPlayheadFraction(_ value: Double) {
         appearance.withLock { $0.playheadFraction = value }

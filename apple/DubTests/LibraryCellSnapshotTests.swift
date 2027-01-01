@@ -156,9 +156,9 @@ final class LibraryCellSnapshotTests: XCTestCase {
 
     // MARK: - BPM glyph states
 
-    /// The glyph states. One warning mark at most — a disagreement and a
-    /// drift together draw a single amber ⚠, not two (Daniel,
-    /// 2026-11-16) — and the padlock beside it when the grid is locked.
+    /// The glyph states: an amber ⚠ where the sources disagree, or the
+    /// padlock when the grid is locked, never both: a locked grid is decided
+    /// (Daniel, 2027-01-01). A grid that slides a little says nothing.
     func test_bpmCell_glyphStates() {
         let states: [(String, LibraryTrack)] = [
             ("plain", .fixture(bpm: 174)),
@@ -167,8 +167,6 @@ final class LibraryCellSnapshotTests: XCTestCase {
             ("disagreement", .fixture(bpm: 92, bpmDisagreement: true)),
             ("disagreement-locked",
              .fixture(bpm: 92, gridLocked: true, bpmDisagreement: true)),
-            ("disagreement-drifting",
-             .fixture(bpm: 92, gridDriftQuality: 12, bpmDisagreement: true)),
             ("none", .fixture(bpm: nil)),
         ]
         let row = HStack(spacing: 0) {
@@ -176,13 +174,12 @@ final class LibraryCellSnapshotTests: XCTestCase {
                 self.cell(.bpm, entry.1).frame(width: 90, alignment: .leading)
             }
         }
-        snap(row, width: 630, named: "bpm-glyph-states")
+        snap(row, width: 540, named: "bpm-glyph-states")
     }
 
     /// A moving grid (the following grid, saved — schema v11): its BPM in
     /// `DubColor.gridMoving`; locked, the padlock too — moving, accepted.
-    /// Drift is not warned of: the grid follows the band. With the
-    /// following grid off, the same tracks read as even ones.
+    /// With the following grid off, the same tracks read as even ones.
     func test_bpmCell_movingGrid() {
         let follows = LibraryTrack.fixture(
             bpm: 92, gridDriftQuality: 12, tempoMapKind: "followed",
@@ -209,27 +206,6 @@ final class LibraryCellSnapshotTests: XCTestCase {
         XCTAssertEqual(
             LibraryCellFormat.movingGridHelp(min: nil, max: nil, locked: false),
             "Follows the band · lock to accept it")
-    }
-
-    /// Worst first: a disagreement outranks drift, and a locked grid never
-    /// warns of drift — it has been accepted.
-    func test_bpmIssues_rankAndLock() {
-        XCTAssertEqual(
-            LibraryCellFormat.bpmIssues(disagreement: true, locked: false, drift: 12),
-            [.disagreement, .drift])
-        XCTAssertEqual(
-            LibraryCellFormat.bpmIssues(disagreement: false, locked: false, drift: -9), [.drift])
-        XCTAssertEqual(
-            LibraryCellFormat.bpmIssues(disagreement: true, locked: true, drift: 12),
-            [.disagreement])
-        // Hey Ya read 5.6 and Daniel found its grid perfect: under the
-        // limit, no mark.
-        XCTAssertEqual(
-            LibraryCellFormat.bpmIssues(disagreement: false, locked: false, drift: 5.6), [])
-        XCTAssertEqual(
-            LibraryCellFormat.bpmIssues(disagreement: false, locked: false, drift: 8), [.drift])
-        XCTAssertEqual(
-            LibraryCellFormat.bpmIssues(disagreement: false, locked: false, drift: nil), [])
     }
 
     // MARK: - Key notation

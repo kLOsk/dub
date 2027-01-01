@@ -21,9 +21,9 @@ Dub sits between your turntables and your mixer. For the two-deck
 | --- | --- | --- |
 | Serato SL 3 | Interface (reference rig) | Tested |
 | Serato Control CV02 vinyl | Timecode | Tested |
-| Traktor Scratch MK1 vinyl | Timecode | Decoder tested on recordings, not yet played in the app |
+| Traktor Scratch MK1 vinyl | Timecode | Tested |
 | Traktor Scratch MK2 vinyl | Timecode, speed only | Decoder shipped, not yet confirmed on a real pressing |
-| MWM Phase Essential | Beta: see [MWM Phase](#mwm-phase-beta) | Measured against a record on the rig, not yet played in the app |
+| MWM Phase Essential | Wireless, instead of control vinyl: see [MWM Phase](#mwm-phase) | Tested |
 | Native Instruments Traktor Audio 6 | Interface | Tested |
 | Any external mixer with line inputs | The mixer | Works |
 | Other MIDI controllers | Buttons and knobs: see [Map mode](/map-mode#midi) | Built, not yet tried with a real controller |
@@ -92,17 +92,12 @@ parts, which takes a few minutes and is kept. Plug it in without an interface, c
 behaves as described above: a crossfader that cuts, a CDJ's **CUE**, no sync, and
 nothing of its mixer on screen. Its pads start empty.
 
-## MWM Phase (beta)
-
-<Note>
-**Beta.** Switch it on in **Preferences ▸ Beta ▸ Count Phase's signal**. The
-setup steps are beside the switch too.
-</Note>
+## MWM Phase
 
 Phase replaces control vinyl with a remote on each record. Its receiver sends
-Dub how fast the record turns, as a signal on its outputs. With the beta
-switch on, Dub also counts that signal to know where the record is, so a
-sample stays under your sticker through juggles, scratches and spin backs.
+Dub how fast the record turns, as a signal on its outputs. Dub recognizes
+that signal by itself and counts it to know where the record is, so a sample
+stays under your sticker through juggles, scratches and spin backs.
 
 1. Plug the Phase receiver into the Mac by USB and open Phase Manager. Check
    that the DVS software is **Serato**, its factory setting. Phase reads the
@@ -110,12 +105,14 @@ sample stays under your sticker through juggles, scratches and spin backs.
    sticker drifted when we juggled.
 2. Run the receiver's two outputs into your interface's deck inputs, in place
    of the turntables, and switch those inputs to **LINE**. On PHONO the signal
-   clips.
+   is cut off, the deck's **SIGNAL** panel says **TOO LOUD**, and Dub can't
+   tell it from a record. On the Serato SL 3 these are the small switches on
+   the box: **down** is LINE, **up** is PHONO, for when you go back to vinyl.
 3. Put each remote on its record. The needle can stay up: Phase doesn't read
    the groove.
-4. Turn the beta switch on, set the deck to **TC**, start the platter at 33
-   with the pitch at 0, and let it play a few seconds while the deck
-   calibrates.
+4. Set the deck to **TC**, start the platter at 33 with the pitch at 0, and
+   let it play a few seconds while the deck calibrates. If the deck had
+   control vinyl on it before, press **CALIBRATE**.
 5. The deck's **SIGNAL** panel is open while it calibrates. **VINYL** reads
    **PHASE · 33**, with **Counted · the sticker holds** under it, and the
    panel slides away when it's done.
@@ -131,15 +128,17 @@ What to expect:
   is why Dub asks for Serato mode.
 - **No needle troubles.** Skips, dust and worn records stop mattering.
 - **No safety net.** Phase sends no position code, so whatever the count
-  gains or loses stays until you recalibrate. What a flat battery or a lost
-  radio link does isn't tested yet.
+  gains or loses stays until you recalibrate.
+- **The track outlives it.** If the receiver loses power, the deck switches to
+  **INT** by itself, plays on at the pitch it had and reads **PHASE LOST**.
+  Press **TC** when the signal is back. If the link drops while the record stands still, Dub can't tell
+  until you play. What a flat battery in one remote does isn't tested yet.
 - **Cables, not USB.** Phase can also connect over USB without the audio
   cables, but only with a key from MWM for each app, and MWM isn't issuing
   new keys. Dub reads Phase through its RCA outputs.
 
-If **VINYL** says **Speed only · Preferences ▸ Beta**, the switch is off. If
-it says **Set Phase Manager to Serato**, Phase is in Traktor mode. Either way
-the panel stays open until you fix it or close it.
+If **VINYL** says **Set Phase Manager to Serato**, Phase is in Traktor mode.
+Change it there and press **CALIBRATE**.
 
 ## Setting up your interface
 

@@ -34,6 +34,46 @@ final class RipLiveTests: XCTestCase {
         XCTAssertEqual(RipMeterScale.fraction(0.01), 1 - 40.0 / 48, accuracy: 1e-6)
     }
 
+    /// A strip that comes up already recording draws by that from its first
+    /// frame. It kept the quarter it starts with while the view had the line
+    /// at the far end (Daniel, 2026-12-31): a renderer is built from what the
+    /// view last said, and this was not in it.
+    @MainActor
+    func testAStripIsBuiltWithWhatTheViewSaid() throws {
+        guard let device = WaveformMetalView.preferredDevice() else { throw XCTSkip("no Metal here") }
+        let coordinator = WaveformMetalView.Coordinator()
+        let host = WaveformMetalHostView(frame: CGRect(x: 0, y: 0, width: 800, height: 100))
+        coordinator.hostView = host
+        coordinator.engine = DubEngine()
+        func say(line: Double, zoom: Double) -> Bool {
+            coordinator.stampRenderer(
+                palette: .serato, orientation: .horizontal, side: .b, timeAxisZoom: zoom,
+                platterRate: nil, displayGain: 0.5, seekGeneration: 0, peaksGeneration: 0,
+                hotCues: [], loopActive: false, loopInSecs: 0, loopOutSecs: 0, heldSecs: nil,
+                playheadFraction: line)
+        }
+        _ = say(line: 1, zoom: 2)
+        coordinator.build(device: device)
+        defer { coordinator.renderThread?.shutdown() }
+        let built = try XCTUnwrap(coordinator.renderer).currentAppearance
+        XCTAssertEqual(built.playheadFraction, 1)
+        XCTAssertEqual(built.timeAxisZoom, 2)
+        XCTAssertEqual(built.orientation, .horizontal)
+        XCTAssertEqual(built.side, .b)
+        XCTAssertNil(built.platterRate)
+        XCTAssertEqual(built.displayGain, 0.5)
+
+        XCTAssertTrue(say(line: 0.25, zoom: 2), "the side is over: back to a quarter in")
+        XCTAssertEqual(coordinator.renderer?.currentAppearance.playheadFraction, 0.25)
+    }
+
+    func testARecordingHasNoPlayLine() {
+        let engine = DubEngine()
+        XCTAssertFalse(WaveformView(engine: engine, playheadFraction: 1).showsPlayhead)
+        XCTAssertTrue(WaveformView(engine: engine).showsPlayhead)
+        XCTAssertFalse(WaveformView(engine: engine, heldSecs: 3).showsPlayhead)
+    }
+
     /// With the line at the far end the newest sound lies right on it and
     /// the whole strip behind it is what was heard.
     func testARecordingFillsTheStripUpToTheLine() {

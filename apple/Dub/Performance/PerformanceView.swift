@@ -1063,6 +1063,7 @@ struct PerformanceView: View {
                                 label: ripTrackNameStarting(atSecs: $0.secs))
                         },
                         durationSecs: ripSideDurationSecs,
+                        openingLabel: ripTrackNameStarting(atSecs: ripTrim?.startSecs ?? 0),
                         trim: ripTrim,
                         dropoutSecs: model.ripStatus?.dropoutSecs ?? [],
                         callbacks: RipSplitOverlayCallbacks(
@@ -1159,7 +1160,10 @@ struct PerformanceView: View {
                 // Nobody jumps to a cue or fires a sample while a side is
                 // being recorded; they stand at the turntable and want to
                 // see from there that it runs, and how loud it comes in.
-                RipRecordPane(live: model.ripLive, onStop: { model.stopRip() })
+                RipRecordPane(
+                    live: model.ripLive, unfinished: model.ripUnfinished,
+                    onStop: { model.stopRip() },
+                    onReview: { _ = model.returnToUnfinishedRip() })
             } else {
                 prepPadRows
             }
@@ -1181,7 +1185,6 @@ struct PerformanceView: View {
             return RipRecordPanel.height + 2 * DubSpacing.sm - DubLayout.prepPadBarMinHeight
         }
         var extra: CGFloat = 0
-        if model.ripRecoverable.first != nil { extra += 56 }
         if ripFailure != nil { extra += 56 }
         // The review panel replaces the pad rows and needs ~115 pt more
         // than they do; unasked for, its bottom was drawn under the
@@ -1196,17 +1199,6 @@ struct PerformanceView: View {
     @ViewBuilder
     private var prepPadRows: some View {
         VStack(alignment: .leading, spacing: DubSpacing.sm) {
-            // `RipRecoveryBanner` is by its own contract offered back
-            // before anything else in the rip surface.
-            if let first = model.ripRecoverable.first {
-                RipRecoveryBanner(
-                    state: RipRecoveryBannerState(
-                        recordedSecs: first.recordedSecs,
-                        wasInterrupted: first.wasInterrupted,
-                        others: model.ripRecoverable.count - 1),
-                    onReview: { model.resumeRip(first) },
-                    onDismiss: { model.dismissRecoverableRips() })
-            }
             if let ripFailure {
                 RipFailedBar(message: ripFailure, onDismiss: { model.dismissRip() })
             }
@@ -1312,7 +1304,8 @@ struct PerformanceView: View {
             playingIndex: model.ripPlayingSegment,
             genres: model.ripGenres,
             metadataRevision: model.ripMetadataRevision,
-            isResplit: model.ripIsResplit)
+            isResplit: model.ripIsResplit,
+            canRecordNext: model.canRecordVinyl)
     }
 
     private var ripReviewPanelCallbacks: RipReviewPanelCallbacks {
@@ -1334,6 +1327,7 @@ struct PerformanceView: View {
                     year: Int32(meta.year.trimmingCharacters(in: .whitespaces)))
             },
             cancel: { model.cancelRip() },
+            recordNext: { model.recordNextSide() },
             identify: { model.identifyRip() },
             applyRecognition: { model.applyRipRecognition() },
             encode: { model.confirmRip() },

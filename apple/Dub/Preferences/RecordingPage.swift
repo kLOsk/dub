@@ -21,18 +21,12 @@ struct RecordingPage: View {
         PreferenceGroup("Identify ripped tracks") {
             PreferenceField(
                 "AcoustID key",
-                "Free from acoustid.org/new-application. Without it, Identify in the rip review panel does nothing. Naming a track costs one request and never contacts MusicBrainz.",
+                "Free from acoustid.org/new-application. Without it, Identify in the rip review panel does nothing. With it, a track gets its title, artist, album and genre.",
                 text: $model.acoustIdKey)
-            PreferenceSwitch(
-                "Also identify the pressing",
-                "Adds album, label and catalogue number by asking MusicBrainz at one request a second. Slower, and it often cannot settle on one release for a compilation — artist and title arrive without it.",
-                isOn: $model.ripIdentifyPressing, last: !model.ripIdentifyPressing)
-            if model.ripIdentifyPressing {
-                PreferenceField(
-                    "Discogs token",
-                    "Optional. Adds Discogs' style tags and pressing detail. Kept in your login Keychain, not in Dub's preferences.",
-                    text: $model.discogsToken, last: true)
-            }
+            PreferenceField(
+                "Discogs token",
+                "Optional. Also looks for the exact pressing and takes genre and year from Discogs, which is slower. Kept in your login Keychain, not in Dub's preferences.",
+                text: $model.discogsToken, last: true)
         }
     }
 }

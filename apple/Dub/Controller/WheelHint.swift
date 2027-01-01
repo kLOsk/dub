@@ -96,7 +96,8 @@ private struct BothWays: Shape {
     func path(in rect: CGRect) -> Path {
         let middle = CGPoint(x: rect.midX, y: rect.midY), radius = rect.width / 2
         func on(_ degrees: Double, _ radius: CGFloat) -> CGPoint {
-            let angle = Angle.degrees(degrees).radians
+            // `cos` beside a CGFloat is ambiguous on Apple Silicon otherwise.
+            let angle = CGFloat(Angle.degrees(degrees).radians)
             return CGPoint(x: middle.x + radius * cos(angle), y: middle.y + radius * sin(angle))
         }
         var path = Path()

@@ -48,6 +48,17 @@ struct RipSegmentMetadata: Equatable {
     var album: String
     var genre: String
     var year: String
+
+    /// These names with Identify's taken over: title and artist are
+    /// replaced, the rest only fills what is empty. A genre the DJ typed is
+    /// their own filing, and the field shows a suggestion only while empty.
+    func taking(_ found: Self) -> Self {
+        func fill(_ mine: String, _ theirs: String) -> String { mine.isEmpty ? theirs : mine }
+        return Self(
+            title: fill(found.title, title), artist: fill(found.artist, artist),
+            album: fill(album, found.album), genre: fill(genre, found.genre),
+            year: fill(year, found.year))
+    }
 }
 
 /// What re-seeds a row's fields: a re-cut, or names landing from outside
@@ -155,6 +166,8 @@ struct RipReviewPanelState: Equatable {
     /// nothing — the rip goes back as it was — so its button is a plain
     /// "Leave re-split", with no "really?" step (Daniel, 2026-11-28).
     var isResplit: Bool = false
+    /// There is an interface to record another side from.
+    var canRecordNext: Bool = false
 
     /// The label on the button that ends the review without importing.
     static func leaveTitle(isResplit: Bool, armed: Bool) -> String {
@@ -186,14 +199,14 @@ struct RipReviewPanelState: Equatable {
         return "very short for a track"
     }
 
-    /// What Identify suggests for a segment, when it differs from what
-    /// the row already says.
+    /// What Identify suggests for a segment, when taking it would change
+    /// what the row says.
     func suggestion(for segment: RipSegmentUi) -> RipSegmentMetadata? {
         guard let s = recognition?.suggestions[segment.index] else { return nil }
         let current = RipSegmentMetadata(
             title: segment.title, artist: segment.artist, album: segment.album,
             genre: segment.genre, year: segment.year)
-        return s == current ? nil : s
+        return current.taking(s) == current ? nil : s
     }
 
     /// The genres a row's field completes from: those typed on the
@@ -287,6 +300,8 @@ struct RipReviewPanelCallbacks {
     var togglePlay: (UInt32) -> Void = { _ in }
     var setMetadata: (UInt32, RipSegmentMetadata) -> Void = { _, _ in }
     var cancel: () -> Void = {}
+    /// Keep this side for later and arm for the next one.
+    var recordNext: () -> Void = {}
     /// Ask AcoustID what these tracks are (M26c).
     var identify: () -> Void = {}
     /// Write the recognised names into the metadata cards.
@@ -402,6 +417,9 @@ struct RipReviewPanel: View {
                           + "Listen there, and play the track again if you hear it.")
             }
             Spacer(minLength: 0)
+            if state.mode == .review, state.canRecordNext, !state.isResplit {
+                recordNextButton
+            }
             if state.mode != .encoding, state.mode != .done {
                 discardButton
             }
@@ -421,7 +439,7 @@ struct RipReviewPanel: View {
             divider
             tool("magnifyingglass",
                  state.recognition?.running == true ? "Identifying…" : "Identify",
-                 help: "Ask AcoustID for the artist and title of each track",
+                 help: "Look up title, artist, album and genre of each track",
                  action: callbacks.identify)
                 .disabled(state.recognition?.running == true)
             if state.recognition?.canApply == true {
@@ -478,16 +496,13 @@ struct RipReviewPanel: View {
 
     private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.system(size: 14, weight: .semibold))
-                Text("▸").font(.system(size: 12))
-            }
-            .foregroundStyle(DubColor.surface0)
-            .padding(.horizontal, DubSpacing.lg)
-            .frame(height: 32)
-            .background(DubColor.textPrimary)
-            .clipShape(Capsule())
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(DubColor.surface0)
+                .padding(.horizontal, DubSpacing.lg)
+                .frame(height: 32)
+                .background(DubColor.textPrimary)
+                .clipShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -504,6 +519,20 @@ struct RipReviewPanel: View {
                 .tracking(1.0)
                 .foregroundStyle(color)
         }
+    }
+
+    private var recordNextButton: some View {
+        Button(action: callbacks.recordNext) {
+            Text("Record next side")
+                .font(DubFont.body)
+                .foregroundStyle(DubColor.textSecondary)
+                .padding(.horizontal, DubSpacing.md)
+                .frame(height: 28)
+                .contentShape(Rectangle())
+                .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .help("Keep this side for later. Prep offers it back")
     }
 
     private var discardButton: some View {
@@ -784,9 +813,10 @@ struct RipTrackRow: View {
                 .font(.system(size: 15, weight: .semibold, design: .monospaced))
                 .foregroundStyle(isPlaying ? DubColor.deckATint : DubColor.textSecondary)
                 .frame(width: Self.positionWidth, alignment: .leading)
-            RipField(placeholder: "Title", text: $title, suggested: suggestion?.title, large: true)
-                .overlay(alignment: .trailing) { titleAccessory }
-                .frame(maxWidth: .infinity)
+            RipField(placeholder: "Title", text: $title, suggested: suggestion?.title, large: true) {
+                titleAccessory
+            }
+            .frame(maxWidth: .infinity)
             RipField(placeholder: "Artist", text: $artist, suggested: suggestion?.artist)
                 .frame(maxWidth: .infinity)
             RipField(placeholder: "Album", text: $album, suggested: suggestion?.album)
@@ -828,8 +858,9 @@ struct RipTrackRow: View {
         .onChange(of: RipRowSeed(segment: segment, revision: revision)) { reseed($0.names) }
     }
 
-    /// Inside the title field's trailing edge: Use for a suggestion, or
-    /// the short-piece hint — either is about this row's name.
+    /// At the title field's trailing edge, beside the text and not over it:
+    /// Use for a suggestion, or the short-piece hint — either is about this
+    /// row's name.
     @ViewBuilder
     private var titleAccessory: some View {
         if let suggestion {
@@ -841,10 +872,11 @@ struct RipTrackRow: View {
                 .foregroundStyle(DubColor.stateTentative)
                 .padding(.horizontal, 8)
                 .frame(height: 22)
-                .overlay(Capsule().stroke(DubColor.stateTentative.opacity(0.8), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(DubColor.stateTentative.opacity(0.8), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 5)
+            .fixedSize()
+            .overlay(HandCursor())
             .help("Take the names Identify found for this track")
         } else if let shortReason {
             Button(action: onLeaveOut) {
@@ -853,10 +885,11 @@ struct RipTrackRow: View {
                     .foregroundStyle(DubColor.stateTentative)
                     .padding(.horizontal, 8)
                     .frame(height: 22)
-                    .overlay(Capsule().stroke(DubColor.stateTentative.opacity(0.6), lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(DubColor.stateTentative.opacity(0.6), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 5)
+            .fixedSize()
+            .overlay(HandCursor())
             .help("\(shortReason.prefix(1).uppercased() + shortReason.dropFirst()) — a piece this short is usually not a track")
         }
     }
@@ -869,11 +902,13 @@ struct RipTrackRow: View {
     }
 
     private func take(_ s: RipSegmentMetadata) {
-        if !s.title.isEmpty { title = s.title }
-        if !s.artist.isEmpty { artist = s.artist }
-        if !s.album.isEmpty { album = s.album }
-        if !s.genre.isEmpty { genre = s.genre }
-        if !s.year.isEmpty { year = s.year }
+        let names = RipSegmentMetadata(
+            title: title, artist: artist, album: album, genre: genre, year: year).taking(s)
+        title = names.title
+        artist = names.artist
+        album = names.album
+        genre = names.genre
+        year = names.year
     }
 
     private func reseed(_ names: RipSegmentMetadata) {
@@ -900,13 +935,28 @@ struct RipTrackRow: View {
 /// A text field whose empty state can show Identify's suggestion, in
 /// amber, where the placeholder would be — a suggestion reads as one,
 /// never as what the track is called, until it is taken.
-struct RipField: View {
+struct RipField<Accessory: View>: View {
     let placeholder: String
     @Binding var text: String
     var suggested: String? = nil
     var large: Bool = false
+    /// Buttons at the trailing edge. Beside the text, never over it: over it
+    /// they got the text's cursor, and a long name ran underneath.
+    @ViewBuilder var accessory: Accessory
 
     var body: some View {
+        HStack(spacing: DubSpacing.sm) {
+            field
+            accessory
+        }
+        .padding(.leading, DubSpacing.sm)
+        .padding(.trailing, Accessory.self == EmptyView.self ? DubSpacing.sm : 5)
+        .frame(height: 30)
+        .background(DubColor.surface0.opacity(0.55))
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+    }
+
+    private var field: some View {
         ZStack(alignment: .leading) {
             if text.isEmpty {
                 let s = suggested ?? ""
@@ -922,10 +972,14 @@ struct RipField: View {
                 .foregroundStyle(DubColor.textPrimary)
                 .accessibilityLabel(placeholder)
         }
-        .padding(.horizontal, DubSpacing.sm)
-        .frame(height: 30)
-        .background(DubColor.surface0.opacity(0.55))
-        .clipShape(RoundedRectangle(cornerRadius: 5))
+    }
+}
+
+extension RipField where Accessory == EmptyView {
+    init(placeholder: String, text: Binding<String>, suggested: String? = nil, large: Bool = false) {
+        self.init(placeholder: placeholder, text: text, suggested: suggested, large: large) {
+            EmptyView()
+        }
     }
 }
 

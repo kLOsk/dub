@@ -2,9 +2,10 @@
 //  RipPastSessionsPane.swift
 //  Dub
 //
-//  M26b — the "Real Records" browser pane: every committed rip
+//  M26b — the sides behind "Real Records": every committed rip
 //  session, newest first, each re-splittable from its lossless
-//  `side.flac` archive (UI-BACKLOG R-44).
+//  `side.flac` archive (UI-BACKLOG R-44). The node opens on the tracks;
+//  SIDES in its caption line turns to this (`RealRecordsCaption`).
 //
 //  Re-splitting reopens the side into the *existing* review panel in
 //  the Prep column above, which is on screen at the same time as this
@@ -29,15 +30,26 @@ struct RipPastSessionUi: Equatable, Identifiable {
     let name: String
     var recordedSecs: Double
     var trackCount: UInt32
+    /// Who is on it, where all its tracks say the same.
+    var artist: String? = nil
+    var titles: [String] = []
     /// How many times this side has been split; 1 is the first commit.
     var splitGeneration: UInt32
 
     var id: String { sessionDir }
 
-    /// `20260828-221148` → `28 Aug 2026, 22:11`. Falls back to the raw
-    /// name rather than inventing a date, so an unexpected directory
-    /// name is visible instead of silently mislabelled.
-    var dateText: String {
+    /// What a DJ knows a side by. One that was never named goes by its date.
+    var nameText: String {
+        let parts = [artist, titles.isEmpty ? nil : titles.joined(separator: ", ")]
+        let named = parts.compactMap { $0 }.joined(separator: " — ")
+        return named.isEmpty ? dateText() : named
+    }
+
+    /// `20260828-221148` → `28 Aug 2026, 22:11` on a Mac in London: the
+    /// folder is named in UTC. Falls back to the raw name rather than
+    /// inventing a date, so an unexpected directory name is visible instead
+    /// of silently mislabelled.
+    func dateText(in zone: TimeZone = .current) -> String {
         let parts = name.split(separator: "-")
         guard parts.count == 2, parts[0].count == 8, parts[1].count >= 4,
               let year = Int(parts[0].prefix(4)),
@@ -52,8 +64,10 @@ struct RipPastSessionUi: Equatable, Identifiable {
         components.day = day
         components.hour = hour
         components.minute = minute
-        guard let date = Calendar.current.date(from: components) else { return name }
+        components.timeZone = TimeZone(identifier: "UTC")
+        guard let date = Calendar(identifier: .gregorian).date(from: components) else { return name }
         let formatter = DateFormatter()
+        formatter.timeZone = zone
         formatter.dateFormat = "d MMM yyyy, HH:mm"
         return formatter.string(from: date)
     }
@@ -140,10 +154,16 @@ struct RipPastSessionsPane: View {
                 .frame(width: 16)
                 .foregroundStyle(DubColor.textSecondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(session.dateText)
+                Text(session.nameText)
                     .font(DubFont.body)
                     .foregroundStyle(DubColor.textPrimary)
+                    .lineLimit(1)
+                    .help(session.nameText)
                 HStack(spacing: DubSpacing.sm) {
+                    if session.nameText != session.dateText() {
+                        Text(session.dateText())
+                        Text("·")
+                    }
                     Text(session.durationText)
                     Text("·")
                     Text(session.trackCountText)

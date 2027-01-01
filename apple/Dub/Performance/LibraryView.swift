@@ -921,9 +921,7 @@ private enum LibrarySource: Hashable, Identifiable {
         case .allTracks, .recentlyPlayed, .sessionHistory, .justImported, .matching: return true
         case .missing: return true
         case .dubCrate, .importedSource, .importedCrate, .favoriteSlot: return true
-        // M26b: no longer a placeholder — it lists committed rips and
-        // hands one back for re-splitting (R-44).
-        case .realRecords:                               return true
+        case .realRecords: return true
         }
     }
 
@@ -944,9 +942,10 @@ private enum LibrarySource: Hashable, Identifiable {
         // the user just dragged into place, exactly like the smart
         // crates' recency order. Session History is the set's
         // play order — same contract.
-        // Matching is ranked: the nearest key and tempo first.
+        // Matching is ranked: the nearest key and tempo first. Real
+        // Records is side by side, as they were recorded.
         case .recentlyPlayed, .sessionHistory, .justImported, .dubCrate, .importedCrate,
-            .favoriteSlot, .matching:
+            .favoriteSlot, .matching, .realRecords:
             return true
         default: return false
         }
@@ -1000,6 +999,8 @@ struct LibraryView: View {
     /// Currently selected source-tree node. Drives which query the
     /// track list runs against.
     @State private var selectedSource: LibrarySource = .allTracks
+    /// Real Records shows the sides instead of their tracks.
+    @State private var realRecords: RealRecordsCaption.Shown = .tracks
 
     /// What is folded in the sidebar — sections, imported sources and
     /// the folders inside them (`SidebarFolding`). Persisted, so the
@@ -1310,16 +1311,14 @@ struct LibraryView: View {
             // list's selections are not values it has. `refreshTracks`
             // rebuilds the facets from the new `tracks`.
             filterState = remembered?.filter ?? LibraryFilterState()
-            if newSource == .realRecords {
-                model.refreshPastRips()
-            } else {
-                refreshTracks()
-            }
+            if newSource == .realRecords { model.refreshPastRips() }
+            refreshTracks()
         }
         .onChange(of: model.ripPhase) { phase in
             // A rip that just committed is re-splittable from now on.
             if phase == .done && selectedSource == .realRecords {
                 model.refreshPastRips()
+                refreshTracks(preserveSelection: true)
             }
         }
         .onChange(of: libraryModel.libraryIsOpen) { _ in
@@ -1939,17 +1938,23 @@ struct LibraryView: View {
 
     private var rightPane: some View {
         VStack(spacing: 0) {
+            if libraryModel.libraryIsOpen {
+                favoritesStrip
+                Divider().overlay(DubColor.divider)
+            }
+            // Under the quick slots and over all that changes with it, so
+            // neither they nor the switch move when it is pressed.
             if selectedSource == .realRecords {
-                // Past rips are not tracks: they have no fingerprint,
-                // no grid and nothing to load on a deck, so they get
-                // the pane rather than being forced through the
-                // track table's `LibraryTrack` column model.
+                RealRecordsCaption(shown: realRecords) { realRecords = $0 }
+                Divider().overlay(DubColor.divider)
+            }
+            if showsSides {
+                // A side is not a track: it has no fingerprint, no grid
+                // and nothing to load on a deck, so it gets the pane
+                // rather than being forced through the track table's
+                // `LibraryTrack` column model.
                 pastRipsPane
             } else {
-                if libraryModel.libraryIsOpen {
-                    favoritesStrip
-                    Divider().overlay(DubColor.divider)
-                }
                 if showsFilterBar {
                     filterBar
                     Divider().overlay(DubColor.divider)
@@ -1962,7 +1967,7 @@ struct LibraryView: View {
                     .overlay(alignment: .bottomTrailing) { statusTab }
             }
             // The past-rips pane has no track list to carry the status.
-            if selectedSource == .realRecords {
+            if showsSides {
                 Divider().overlay(DubColor.divider)
                 footer
             }
@@ -2011,7 +2016,9 @@ struct LibraryView: View {
         abs(bpm - bpm.rounded()) < 0.05 ? String(format: "%.0f", bpm) : String(format: "%.1f", bpm)
     }
 
-    /// The "Real Records" pane: committed rips, each re-splittable
+    private var showsSides: Bool { selectedSource == .realRecords && realRecords == .sides }
+
+    /// The sides behind Real Records: committed rips, each re-splittable
     /// from its archive. Re-split opens the side in the review panel
     /// in the column *above* this one — both are on screen at once —
     /// so it is gated on Prep mode, which is where that panel mounts
@@ -3925,7 +3932,7 @@ struct LibraryView: View {
 
     /// Whether the FILTER line is drawn — and so carries the status.
     private var showsFilterBar: Bool {
-        selectedSource != .realRecords && libraryModel.libraryIsOpen && !enabledFilterFields.isEmpty
+        !showsSides && libraryModel.libraryIsOpen && !enabledFilterFields.isEmpty
     }
 
     /// The status in a tab over the right end of the track list's last
@@ -4101,8 +4108,8 @@ struct LibraryView: View {
             return "This playlist is empty."
         case .favoriteSlot:
             return "This favourite is empty."
-        default:
-            return "Not available in this build."
+        case .realRecords:
+            return "Nothing recorded yet."
         }
     }
 
@@ -4127,9 +4134,9 @@ struct LibraryView: View {
             return "Drag tracks onto the crate in the sidebar to add them."
         case .importedSource(let kind):
             return "Enable and scan \(kind.label) in Preferences ▸ Library."
-        case .importedCrate:
-            return nil
-        default:
+        case .realRecords:
+            return "Record a side with REC in the top bar and its tracks show up here."
+        case .importedCrate, .favoriteSlot:
             return nil
         }
     }
@@ -4305,6 +4312,8 @@ struct LibraryView: View {
                         fetched = try library.importedCrateTracks(importedCrateId: id)
                     case .favoriteSlot(let slot):
                         fetched = try library.favoriteSlotTracks(slot: slot)
+                    case .realRecords:
+                        fetched = try library.rippedTracks(limit: limit)
                     case .matching:
                         // The whole library, not the browser's page: a
                         // match can be anywhere in 30 000 tracks. Off the
@@ -4317,8 +4326,6 @@ struct LibraryView: View {
                         } else {
                             fetched = []
                         }
-                    default:
-                        fetched = []
                     }
                     if !query.isEmpty {
                         let matched = Set(try library.searchTrackIds(

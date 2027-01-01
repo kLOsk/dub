@@ -19,11 +19,4 @@ final class GridFollowChoiceTests: XCTestCase {
             GridFollowChoice.allCases.map(\.title),
             ["Automatic", "Follow the band", "Even grid"])
     }
-
-    func testTheDriftWarningSaysWhatIsWrongAndWhatToDo() {
-        let sentence = LibraryCellFormat.BpmIssue.drift.sentence
-        XCTAssertTrue(sentence.contains("tempo is slightly off"))
-        XCTAssertTrue(sentence.contains("Re-analyze"))
-        XCTAssertTrue(sentence.contains("Lock grid"))
-    }
 }

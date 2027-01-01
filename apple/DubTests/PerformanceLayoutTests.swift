@@ -45,7 +45,7 @@ final class PerformanceLayoutTests: XCTestCase {
             timeRow: .remainingOnly,
             isMaster: true, isPlaying: true,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)),
+            gridLocked: false)),
         cues: (0..<8).map {
             CueSlotState(
                 index: $0,

@@ -11,7 +11,9 @@ the beat doesn't stop:
 
 <Steps>
   <Step title="Switch the deck to INT">
-    The track keeps playing on Dub's own clock from exactly where it was.
+    While the record still turns under the needle, the track plays on from
+    exactly where it was, at the pitch the deck shows. With the needle off the
+    record the track has stopped, and **▶** plays it on at its own tempo.
     The deck stays on INT until you switch it back; the record can't take it
     over by accident.
   </Step>
@@ -48,6 +50,21 @@ Open the deck's **SIGNAL** panel and read its word:
     it with left and right the wrong way round, and a side wired backward
     takes the bass out of it on a mono system. After fixing it, press
     **CALIBRATE** with the record playing forward.
+  </Accordion>
+  <Accordion title="TOO LOUD">
+    The signal is so loud that its tops are cut off, and the scope shows a
+    square instead of a circle. That is a line source, such as
+    [MWM Phase](/hardware#mwm-phase), on an input set to **PHONO**. Switch
+    that input to **LINE**, or turn its gain down. When the level is right,
+    Dub calibrates the deck again by itself.
+  </Accordion>
+  <Accordion title="PHASE LOST">
+    [MWM Phase](/hardware#mwm-phase) stopped sending in the middle of a
+    record. The track doesn't stop: the deck switches to **INT** by itself and
+    plays on at the pitch it had, and the message stands under the title.
+    Check the receiver's power, its audio cables and the remote's battery. The
+    message goes when the signal is back. The deck stays on **INT** until you
+    press **TC**.
   </Accordion>
   <Accordion title="WEAK">
     One channel is low or the signal is noisy. The panel names the low
@@ -132,8 +149,8 @@ and choose **×1.5**, or tap the tempo.
 
 ## macOS won't open Dub
 
-From 1.0.0-rc.1 on, Dub is signed and checked by Apple and opens like any other
-app. The alphas weren't: get the newest version from [Install Dub](/install).
+Since 1.0, Dub is signed and checked by Apple and opens like any other app. The
+alphas weren't: get the newest version from [Install Dub](/install).
 
 ## Dub crashed
 

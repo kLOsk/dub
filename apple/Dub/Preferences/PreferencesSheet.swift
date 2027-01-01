@@ -87,7 +87,6 @@ struct PreferencesSheet: View {
         case .browsing: BrowsingPage(model: model, library: model.libraryModel)
         case .recording: RecordingPage(model: model)
         case .keys: KeysPage(model: model, keymap: .shared, midi: model.midi)
-        case .beta: BetaPage(model: model)
         case .alpha: AlphaPage(model: model)
         }
     }

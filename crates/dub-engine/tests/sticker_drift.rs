@@ -540,8 +540,7 @@ fn a_scratch_takes_its_drift_out_before_the_drop() {
 
 /// MWM Phase, juggled: its tone is flat at any speed, silent while the
 /// remote is still, and carries no position code. With counting on (as
-/// Preferences ▸ Beta ▸ MWM Phase sets it) the deck follows the tone's
-/// own cycles and every pass lands on the sticker; adding up its speed
+/// the app always has it) the deck follows the tone's own cycles and every pass lands on the sticker; adding up its speed
 /// instead is what Daniel heard on Traktor as "always off".
 fn phase_juggle(count: bool, play: f64, spin: f64, passes: usize) -> Vec<f64> {
     let mut engine = Engine::new(SR, BLOCK);

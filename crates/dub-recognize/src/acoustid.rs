@@ -1,8 +1,9 @@
 //! AcoustID: fingerprint in, candidate recordings out.
 //!
-//! One POST per track to `/v2/lookup`, asking for `recordings` metadata
-//! so a match arrives with its MusicBrainz recording ids attached and we
-//! do not pay a second round trip to learn what matched.
+//! One POST per track to `/v2/lookup`, asking for `recordings` and
+//! `releasegroups` metadata, so a match arrives with its MusicBrainz
+//! recording ids and the albums it is on, and we do not pay a second
+//! round trip to learn what matched.
 //!
 //! A refusal has to be told apart from "no match", because turning
 //! "your API key is wrong" into "this record is unknown" sends someone
@@ -33,6 +34,25 @@ pub struct Candidate {
     pub title: Option<String>,
     /// Credited artist, joined as AcoustID presents it.
     pub artist: Option<String>,
+    /// The albums, singles and compilations it is on, in no useful order.
+    pub albums: Vec<Album>,
+}
+
+/// An album a recording is on: a MusicBrainz release group, so every
+/// pressing of it is the one entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Album {
+    /// MusicBrainz release-group id.
+    pub mbid: String,
+    /// Album title.
+    pub title: String,
+    /// Credited artist, when AcoustID says.
+    pub artist: Option<String>,
+    /// `Album`, `EP`, `Single`, …
+    pub kind: Option<String>,
+    /// What else it is: `Compilation`, `Live`, `Soundtrack`, … Empty for a
+    /// plain studio record.
+    pub also: Vec<String>,
 }
 
 // --- wire types -------------------------------------------------------
@@ -66,11 +86,36 @@ struct RecordingRow {
     title: Option<String>,
     #[serde(default)]
     artists: Vec<ArtistRow>,
+    #[serde(default)]
+    releasegroups: Vec<AlbumRow>,
 }
 
 #[derive(Deserialize)]
 struct ArtistRow {
     name: String,
+}
+
+#[derive(Deserialize)]
+struct AlbumRow {
+    id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    artists: Vec<ArtistRow>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    secondarytypes: Vec<String>,
+}
+
+fn credit(artists: Vec<ArtistRow>) -> Option<String> {
+    (!artists.is_empty()).then(|| {
+        artists
+            .into_iter()
+            .map(|a| a.name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 
 // ----------------------------------------------------------------------
@@ -98,7 +143,9 @@ pub fn lookup(
             ("client", api_key),
             ("duration", &duration),
             ("fingerprint", &fp.encoded),
-            ("meta", "recordings"),
+            // A space between the two: the form encoder makes it the `+`
+            // AcoustID's documentation shows.
+            ("meta", "recordings releasegroups"),
         ],
         &[("User-Agent", crate::USER_AGENT)],
     ) {
@@ -151,13 +198,20 @@ fn parse(body: &str) -> Result<Vec<Candidate>, RecognizeError> {
                 recording_mbid: rec.id,
                 score,
                 title: rec.title,
-                artist: (!rec.artists.is_empty()).then(|| {
-                    rec.artists
-                        .into_iter()
-                        .map(|a| a.name)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                }),
+                artist: credit(rec.artists),
+                albums: rec
+                    .releasegroups
+                    .into_iter()
+                    .filter_map(|g| {
+                        Some(Album {
+                            mbid: g.id,
+                            title: g.title.filter(|t| !t.trim().is_empty())?,
+                            artist: credit(g.artists),
+                            kind: g.kind,
+                            also: g.secondarytypes,
+                        })
+                    })
+                    .collect(),
             })
         })
         .collect();
@@ -188,6 +242,27 @@ mod tests {
             encoded: "AQAAtestfingerprint".into(),
             duration_secs: 253,
         }
+    }
+
+    /// The album comes in the same answer as the name (2026-12-31).
+    #[test]
+    fn the_albums_come_with_the_match() {
+        let body = r#"{"status":"ok","results":[{"score":0.98,"recordings":[
+          {"id":"rec","title":"A to the K","artists":[{"name":"Cypress Hill"}],
+           "releasegroups":[
+             {"id":"rg-iv","title":"IV","type":"Album","artists":[{"name":"Cypress Hill"}]},
+             {"id":"rg-mix","title":"Tape 5","type":"Album","secondarytypes":["Compilation"]},
+             {"id":"rg-blank"}]}]}]}"#;
+        let http = StubHttp::new().on("acoustid.org", body);
+        let got = lookup(&http, "test-key", &fp()).unwrap();
+        let albums = &got[0].albums;
+        assert_eq!(albums.len(), 2, "one without a title is no use: {albums:?}");
+        assert_eq!(albums[0].title, "IV");
+        assert_eq!(albums[0].artist.as_deref(), Some("Cypress Hill"));
+        assert_eq!(albums[0].kind.as_deref(), Some("Album"));
+        assert_eq!(albums[1].also, ["Compilation"]);
+        let asked = http.requests().join(" ");
+        assert!(asked.contains("releasegroups"), "{asked}");
     }
 
     #[test]

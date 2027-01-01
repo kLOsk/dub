@@ -178,7 +178,7 @@ final class SignalScopeNSView: NSView {
             + "/\(t.calibrated)/\(t.pitchSettled)/\(String(format: "%.2f", t.pitchPercent))"
             + "/\(SignalStatus.levelFigure(t.inputRmsLeft))/\(SignalStatus.levelFigure(t.inputRmsRight))"
             + "/\(t.vinyl)/\(t.platterRpm)/\(t.vinylPositionCode)/\(t.detectingVinyl)"
-            + "/\(t.vinylSynthetic)/\(t.vinylCounted)/\(Int(t.measureProgress * 100))"
+            + "/\(t.vinylSynthetic)/\(t.phaseLost)/\(Int(t.measureProgress * 100))"
         guard key != lastKey else { return false }
         lastKey = key
         return true
@@ -190,9 +190,7 @@ final class SignalScopeNSView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let t = telemetry ?? engine.deckTelemetry(deckIdx: deckIdx)
         let w = bounds.width
-        let status = SignalStatus.of(
-            hasInput: t.hasTimecodeInput, lockState: t.lockState, weakChannel: t.weakChannel,
-            wiring: t.wiring, rms: (t.inputRmsLeft, t.inputRmsRight), pitchPercent: t.pitchPercent)
+        let status = SignalStatus.of(t)
         let tint = NSColor(status.colour)
 
         // The state, big, and what to do about it.
@@ -226,23 +224,25 @@ final class SignalScopeNSView: NSView {
         // The two sides of the pair and how well the carrier decodes.
         let weak = SignalStatus.weakSide(
             weakChannel: t.weakChannel, rms: (t.inputRmsLeft, t.inputRmsRight))
-        let sideColour: (String) -> NSColor = { side in
+        // What is not at fault keeps the colour of a signal that is fine.
+        let fine = status.kind == .loud || status.kind == .weak ? NSColor(DubColor.stateLocked) : tint
+        let sideColour: (String, Float) -> NSColor = { side, rms in
             weak == side ? NSColor(DubColor.stateTentative)
-                : status.kind == .weak ? NSColor(DubColor.stateLocked) : tint
+                : SignalStatus.isTooLoud(rms) ? NSColor(DubColor.stateError) : fine
         }
         var y = metersTop
         meter("LEVEL L", fraction: SignalStatus.levelFraction(t.inputRmsLeft),
-              figure: SignalStatus.levelFigure(t.inputRmsLeft), colour: sideColour("Left"),
+              figure: SignalStatus.levelFigure(t.inputRmsLeft), colour: sideColour("Left", t.inputRmsLeft),
               top: y, width: w, ctx: ctx)
         y += Self.meterRow
         meter("LEVEL R", fraction: SignalStatus.levelFraction(t.inputRmsRight),
-              figure: SignalStatus.levelFigure(t.inputRmsRight), colour: sideColour("Right"),
+              figure: SignalStatus.levelFigure(t.inputRmsRight), colour: sideColour("Right", t.inputRmsRight),
               top: y, width: w, ctx: ctx)
         y += Self.meterRow
         let quality = t.hasTimecodeInput ? Double(t.carrierConfidence) : 0
         meter("QUALITY", fraction: quality,
               figure: t.hasTimecodeInput ? "\(Int((quality * 100).rounded())) %" : "—",
-              colour: tint, top: y, width: w, ctx: ctx)
+              colour: status.kind == .loud ? fine : tint, top: y, width: w, ctx: ctx)
 
         // Pitch.
         ctx.setFillColor(NSColor(DubColor.divider).cgColor)
@@ -259,7 +259,7 @@ final class SignalScopeNSView: NSView {
         let vinyl = SignalStatus.vinyl(
             hasInput: t.hasTimecodeInput, vinyl: t.vinyl, rpm: t.platterRpm,
             positionCode: t.vinylPositionCode, detecting: t.detectingVinyl,
-            synthetic: t.vinylSynthetic, counted: t.vinylCounted)
+            synthetic: t.vinylSynthetic, tooLoud: status.kind == .loud)
         draw("VINYL", at: CGPoint(x: 0, y: vinylTop + 3), font: Self.label,
              colour: DubColor.textSecondary, tracking: 1)
         draw(vinyl.name, at: CGPoint(x: w, y: vinylTop),
@@ -311,7 +311,8 @@ final class SignalScopeNSView: NSView {
             // A refused calibration fills red: it is not going on until
             // the weak side is fixed.
             let filled = refused ? track.width : max(barHeight, track.width * progress)
-            ctx.setFillColor(refused ? NSColor(DubColor.stateError).cgColor : tint.cgColor)
+            ctx.setFillColor(refused ? NSColor(DubColor.stateError).cgColor
+                : (status.kind == .loud ? fine : tint).cgColor)
             ctx.addPath(CGPath(
                 roundedRect: CGRect(x: track.minX, y: track.minY, width: filled, height: barHeight),
                 cornerWidth: 3, cornerHeight: 3, transform: nil))

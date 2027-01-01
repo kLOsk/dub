@@ -41,7 +41,7 @@ final class GuideArt: ObservableObject {
     }
 
     static let names = [
-        "table-a", "table-b", "mixer", "arm", "ring", "crate-full", "crate-empty", "play", "prep",
+        "table-a", "table-b", "mixer", "arm", "ring", "remote", "crate-full", "crate-empty", "play", "prep",
     ]
 
     let places: Places?

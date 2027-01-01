@@ -38,13 +38,26 @@ struct GuideRigPage: View {
             if rig.isRouted, inputs > 0 {
                 VStack(alignment: .leading, spacing: 10) {
                     GuideRouting(model: model, device: device, inputs: inputs, rig: rig, levels: levels)
-                    if let offer = InterfaceOffer.State(interfaces, isTried: false), offer != .waiting {
+                    // One line has room under the channels, and Phase's is
+                    // about playing.
+                    if let phase = rig.phase {
+                        phaseRow(phase)
+                    } else if let offer = InterfaceOffer.State(interfaces, isTried: false), offer != .waiting {
                         InterfaceOffer(name: rig.name, state: offer) { shown = interfaces.report }
                     }
                 }
             } else {
-                GuideLines(lines: rig.lines, onAsk: onAsk)
+                VStack(alignment: .leading, spacing: 20) {
+                    GuideLines(lines: rig.lines, onAsk: onAsk)
+                    rig.phase.map(phaseRow)
+                }
             }
+        }
+    }
+
+    private func phaseRow(_ phase: GuidePhase) -> some View {
+        GuidePhaseRow(phase: phase) {
+            for side in [DeckSide.a, .b] { try? model.engine.calibrateDeck(deckIdx: side.ffiDeckIdx) }
         }
     }
 
@@ -61,7 +74,8 @@ struct GuideRigPage: View {
         return Reading(
             side: side,
             deck: GuideRig.Deck(
-                check: .of(hasInput: t.hasTimecodeInput, rms: t.inputRms, sourceClass: t.sourceClass, lockState: t.lockState),
+                check: .of(
+                    hasInput: t.hasTimecodeInput, rms: max(t.inputRmsLeft, t.inputRmsRight), sourceClass: t.sourceClass, lockState: t.lockState),
                 record: interfaces.heard[side]),
             level: GuideMeter.level(rms: t.inputRms))
     }

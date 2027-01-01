@@ -60,6 +60,7 @@ try {
       },
     };
     await part('ring', rig.ring(), undefined, ringBox);
+    await part('remote', rig.remote(), undefined, ringBox);
     await part('arm', rig.arm(), undefined, [-ARM.left, -ARM.up, ARM.left + ARM.right, ARM.up + ARM.down], 3);
   }
 

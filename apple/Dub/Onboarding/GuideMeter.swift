@@ -30,10 +30,24 @@ struct GuideMeter: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Signal")
-        .accessibilityValue(check.isGood ? "timecode" : check == .music ? "music" : lit > 0 ? "something" : "nothing")
+        .accessibilityValue(words)
+    }
+
+    private var words: String {
+        switch check {
+        case .timecode, .locked: return "timecode"
+        case .tooLoud: return "too loud"
+        case .music: return "music"
+        case .signal, .nothing, .notOpen: return level > 0 ? "something" : "nothing"
+        }
     }
 
     private var colour: Color {
-        check.isGood ? DubColor.stateLocked : check == .music ? DubColor.stateTentative : DubColor.textSecondary
+        switch check {
+        case .timecode, .locked: return DubColor.stateLocked
+        case .tooLoud: return DubColor.stateError
+        case .music: return DubColor.stateTentative
+        case .signal, .nothing, .notOpen: return DubColor.textSecondary
+        }
     }
 }

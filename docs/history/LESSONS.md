@@ -442,8 +442,17 @@
   with least squares it marked only tempos it had rounded to a whole
   number, because the fit that sets a tempo minimises that slope; the
   median is not what the fit minimises, so it can disagree with it.
-  **A limit lives in two places** — Rust and
-  `LibraryCellFormat.driftWarningMsPerMin` — change both.
+  Since 2026-12-31 the reading is **used instead of shown**: the tempo moves
+  by it (`without_the_drift`), 58 of 74 marked grids came nearer to Traktor's,
+  10 went further off, and the ⚠ is gone.
+- **When the app can name the error and its size, let it make the
+  correction.** The drift ⚠ said "slightly off, re-analyse" for six weeks, and
+  re-analysing gave the same grid. Correct only what was read, though: laying
+  the lines anew by the mean of the hits at the same time put a one-drop 70 ms
+  off its skank; the tempo turns about the middle of the song and the lines stay.
+- **A record's tempo is never a whole number.** Songs made at 93, 98 and 113
+  came off Daniel's turntable at 93.012, 98.015 and 113.007. Rounding is for
+  files, and hits that scatter by 28 ms hide the difference from an RMS test.
 - **"Set the 1" RE-ANCHORS the whole grid, it does not rotate `bar_phase`.**
   A 1–2 tap on the deck-header BPM re-phases every beat onto the tapped kick
   (`relatch_grid_at_downbeat_tap`), keeping BPM bit-exact. Pure rotation
@@ -1532,6 +1541,20 @@
   (no FFI) snapshot for free. The UI regressions each round (footer pill,
   locked-grid BPM colour, stale multi-select label) are exactly the class
   they catch.
+- **A value read at the moment something breaks is a value of the breaking.** INT
+  took a deck over at its rate of that instant. With the record turning that is its
+  pitch; after a needle came off it is wherever the smoothing stood when the carrier
+  went, 0.03 to 0.90 of it, and everything over 0.5 was believed. The rescue for a
+  broken needle played the song on 15 % slow (found 2026-12-31 while testing a
+  pulled Phase plug). The test for it had switched over with the record still
+  turning. Take what was held while things were in order, and test the rescue with
+  the thing it is for. And with everything ▶ sends: the app sends the switch and
+  then a second command, which read the same broken value again and undid the first
+  fix, while its test sent the switch alone and passed.
+- **The decoder's confidence says the wave is round, not that it is the record's.** Hum is
+  a fine sine: confidence 0.99 at a wrong speed (2026-12-31). A rule for "the signal is
+  broken" built on it is silent in exactly those cases. Try a detector on the fault it is
+  for before counting its false alarms.
 - **A whole evening can be played without hands** (`dub-ffi/src/controller_tests.rs`,
   2026-12-26): a DDJ-FLX2's messages go into the engine the app uses, and what
   reaches the speakers is measured. Put a new feature in it. Its first run found a

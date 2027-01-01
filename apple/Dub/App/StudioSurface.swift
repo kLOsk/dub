@@ -30,8 +30,10 @@ enum StudioSurfaceRules {
     /// - `armed`: the recording is waiting for the needle; nothing has
     ///   been captured, so leaving cancels it.
     /// - `canRecord`: vinyl recording is on and there is an input.
+    /// - `parked`: a side was left in review, or never got there; going
+    ///   back to it needs no interface.
     static func disabled(
-        ripPhase: RipUiPhase, armed: Bool, canRecord: Bool
+        ripPhase: RipUiPhase, armed: Bool, canRecord: Bool, parked: Bool = false
     ) -> [StudioSurface: String] {
         var out: [StudioSurface: String] = [:]
         switch ripPhase {
@@ -44,7 +46,7 @@ enum StudioSurfaceRules {
         }
         if ripPhase != .none {
             out[.perf] = "Finish or leave the recording first"
-        } else if !canRecord {
+        } else if !canRecord, !parked {
             out[.record] = "Connect a DJ interface to record vinyl"
         }
         return out
@@ -54,8 +56,7 @@ enum StudioSurfaceRules {
     enum Leave: Equatable {
         /// Armed, nothing captured: cancel it.
         case cancel
-        /// A take to review: keep it on disk; the recovery banner offers
-        /// it back.
+        /// A take to review: keep it. REC goes back to it.
         case park
         /// Imported, or failed with nothing kept: close it.
         case dismiss

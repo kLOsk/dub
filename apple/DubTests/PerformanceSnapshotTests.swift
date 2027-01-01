@@ -71,7 +71,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             timeRow: .remainingOnly,
             isMaster: true, isPlaying: true,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
         snap(deckBg(DeckHeader(side: .a, state: state)),
              width: 720, height: 108, named: "file-timecode-playing")
     }
@@ -90,7 +90,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             timeRow: .elapsedAndRemaining,
             isMaster: true, isPlaying: false,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
         snap(deckBg(DeckHeader(side: .a, state: state, prepMode: true,
                                hidesTempoAndKey: true)),
              width: 720, height: 108, named: "prep-while-ripping")
@@ -104,7 +104,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             formatChip: nil, timeRow: nil,
             isMaster: false, isPlaying: false,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
         snap(deckBg(DeckHeader(side: .b, state: state)),
              width: 720, height: 108, named: "loading")
     }
@@ -123,7 +123,7 @@ final class PerformanceSnapshotTests: XCTestCase {
                 timeRow: .remainingOnly,
                 isMaster: true, isPlaying: true,
                 isPanicPlay: false, useTimecodeToggle: false,
-                gridLocked: false, gridDriftQuality: nil)
+                gridLocked: false)
         }
         let row = HStack(spacing: 1) {
             DeckHeader(side: .a, state: state("Bow Down", "Westside Connection", 92.9, "7A", -2.3))
@@ -184,7 +184,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             timeRow: .remainingOnly,
             isMaster: true, isPlaying: title != nil,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
         state.sourceControl = .timecode
         return DeckColumnHeader(state)
     }
@@ -252,7 +252,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             bpm: nil, key: nil, formatChip: nil, timeRow: nil,
             isMaster: true, isPlaying: false,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
         header.sourceControl = .thru
         header.thruTempo = tempo
         var state = columnState()
@@ -280,7 +280,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             timeRow: .remainingOnly,
             isMaster: true, isPlaying: true,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
         header.sourceControl = .timecode
         state.header = DeckColumnHeader(
             header,
@@ -348,7 +348,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             timecodeLockState: 1, key: "6A", formatChip: nil,
             timeRow: .remainingOnly, isMaster: true, isPlaying: true,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
         header.sourceControl = .timecode
         let track = "Baddadan (extended mix) (feat. IRah, Flowdan) · Chase & Status"
         state.header = DeckColumnHeader(header, suggestion: track)
@@ -378,6 +378,18 @@ final class PerformanceSnapshotTests: XCTestCase {
         snap(deckBg(columnFixture(Self.columnState())),
              width: DubLayout.performanceDeckColumnMinWidth, height: 424,
              named: "deck-column-floor")
+    }
+
+    /// MWM Phase stopped sending and the song went on, on INT: said in the
+    /// artist's row, so nothing under it moves, and whole at the column's
+    /// narrowest.
+    func test_deckColumn_phaseLost() {
+        var state = Self.columnState()
+        state.header.phaseLost = true
+        state.header.sourceControl = .internalPlay
+        snap(deckBg(columnFixture(state)),
+             width: DubLayout.performanceDeckColumnMinWidth, height: 424,
+             named: "deck-column-phase-lost")
     }
 
     /// Deck B with a track: the readouts on the left, the title and
@@ -610,7 +622,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             timeRow: .remainingOnly,
             isMaster: true, isPlaying: true,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
         snap(deckBg(DeckHeader(side: .a, state: state)),
              width: 720, height: 108, named: "with-source-control-timecode")
     }
@@ -634,7 +646,7 @@ final class PerformanceSnapshotTests: XCTestCase {
             timeRow: .remainingOnly,
             isMaster: true, isPlaying: true,
             isPanicPlay: false, useTimecodeToggle: false,
-            gridLocked: false, gridDriftQuality: nil)
+            gridLocked: false)
         snap(deckBg(DeckHeader(side: .a, state: state)),
              width: 720, height: 108, named: "with-source-control-thru")
     }

@@ -111,6 +111,9 @@ struct RipSplitMarkerOverlay: View {
 
     let markers: [RipMarkerUi]
     let durationSecs: Double
+    /// The name of the first track. It begins where the side does, which has
+    /// no marker to carry it.
+    var openingLabel: String = ""
     /// `nil` when nothing is trimmed — the whole capture is the side,
     /// which is what a manual rip and every pre-M26b session get. The
     /// overlay then renders exactly as it did before trims existed.
@@ -147,6 +150,7 @@ struct RipSplitMarkerOverlay: View {
     init(
         markers: [RipMarkerUi],
         durationSecs: Double,
+        openingLabel: String = "",
         trim: RipTrimUi? = nil,
         dropoutSecs: [Double] = [],
         callbacks: RipSplitOverlayCallbacks = RipSplitOverlayCallbacks(),
@@ -154,6 +158,7 @@ struct RipSplitMarkerOverlay: View {
     ) {
         self.markers = markers
         self.durationSecs = durationSecs
+        self.openingLabel = openingLabel
         self.trim = trim
         self.dropoutSecs = dropoutSecs
         self.callbacks = callbacks
@@ -193,15 +198,16 @@ struct RipSplitMarkerOverlay: View {
                         selected: selection == .split(marker.id),
                         height: geo.size.height)
                         .position(x: x, y: geo.size.height * 0.5)
-                        .overlay(alignment: .topLeading) {
-                            markerLabel(marker, x: x, width: geo.size.width)
-                        }
                         .contextMenu {
                             Button("Remove Split", role: .destructive) {
                                 callbacks.removeSplit(marker.id)
                                 if selection == .split(marker.id) { selection = nil }
                             }
                         }
+                }
+                ForEach(names, id: \.secs) { name in
+                    nameTag(name, width: geo.size.width)
+                        .frame(maxHeight: .infinity, alignment: .bottomLeading)
                 }
                 if let t = displayTrim {
                     RipTrimGlyph(edge: .start, selected: selection == .trimStart,
@@ -237,27 +243,43 @@ struct RipSplitMarkerOverlay: View {
         }
     }
 
-    /// The track name beside its marker, riding the line's top edge.
-    ///
-    /// It hangs to the *right* of the marker because a marker is where
-    /// that track begins, and it is clipped to what is left of the
-    /// band so a long name near the run-out cannot run off the end.
-    @ViewBuilder
-    private func markerLabel(_ marker: RipMarkerUi, x: CGFloat, width: CGFloat) -> some View {
-        if !marker.label.isEmpty {
-            Text(marker.label)
-                .font(DubFont.micro)
-                .foregroundStyle(DubColor.textSecondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 3)
-                .background(DubColor.surface0.opacity(0.75))
-                .clipShape(RoundedRectangle(cornerRadius: 2))
-                .frame(maxWidth: max(24, width - x - 6), alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .offset(x: x + 4, y: 2)
-                .allowsHitTesting(false)
+    private struct TrackName {
+        let text: String
+        let secs: Double
+        /// Where the next track begins, or the side ends.
+        let until: Double
+    }
+
+    /// Every named track, from where it begins to where the next does.
+    private var names: [TrackName] {
+        let start = displayTrim?.startSecs ?? 0
+        let end = displayTrim?.endSecs ?? durationSecs
+        let begins = [(openingLabel, start)] + displayMarkers.map { ($0.label, $0.secs) }
+        let sorted = begins.sorted { $0.1 < $1.1 }
+        return sorted.enumerated().compactMap { i, track in
+            guard !track.0.isEmpty else { return nil }
+            return TrackName(
+                text: track.0, secs: track.1,
+                until: i + 1 < sorted.count ? sorted[i + 1].1 : end)
         }
+    }
+
+    /// A track's name, to the right of where it begins and no further than
+    /// its end. Along the bottom: the minutes are along the top.
+    private func nameTag(_ name: TrackName, width: CGFloat) -> some View {
+        let x = xPosition(secs: name.secs, width: width)
+        return Text(name.text)
+            .font(DubFont.micro)
+            .foregroundStyle(DubColor.textSecondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.horizontal, 3)
+            .background(DubColor.surface0.opacity(0.75))
+            .clipShape(RoundedRectangle(cornerRadius: 2))
+            .frame(maxWidth: max(24, xPosition(secs: name.until, width: width) - x - 10), alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .offset(x: x + 4, y: -2)
+            .allowsHitTesting(false)
     }
 
     /// Markers with the in-flight drag echo substituted, so the
@@ -268,7 +290,7 @@ struct RipSplitMarkerOverlay: View {
             return markers
         }
         return markers.map { m in
-            m.id == id ? RipMarkerUi(id: m.id, secs: echo) : m
+            m.id == id ? RipMarkerUi(id: m.id, secs: echo, label: m.label) : m
         }
     }
 

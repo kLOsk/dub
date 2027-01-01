@@ -7,9 +7,13 @@
 //!
 //! So naming is the primary path, and it is cheap: AcoustID returns the
 //! recording's title and artist alongside the fingerprint match, which
-//! is all it takes to tag a file. No MusicBrainz call is involved, which
-//! keeps the common case clear of its one-request-a-second throttle and
-//! of its 503s.
+//! is all it takes to tag a file.
+//!
+//! The same answer says which albums the recording is on, and the side
+//! settles which of them it is (`choose_albums`, 2026-12-31): the one most
+//! of its tracks are on, a studio record before a compilation. One request
+//! to MusicBrainz then fetches that album's year and genres. It is often
+//! too busy to answer, so nothing waits on it and nothing fails with it.
 //!
 //! The release is **opt-in enrichment** — see
 //! [`Recognizer::with_release_lookup`]. When asked for, the segments
@@ -29,12 +33,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::acoustid::{self, Candidate};
+use crate::acoustid::{self, Album, Candidate};
 use crate::discogs::{self, DiscogsRelease};
 use crate::error::RecognizeError;
 use crate::fingerprint::{self, AcoustIdFingerprint};
 use crate::http::Http;
-use crate::musicbrainz::{self, Release};
+use crate::musicbrainz::{self, AlbumFacts, Release};
 
 /// One ripped segment's PCM.
 pub struct SegmentAudio<'a> {
@@ -55,6 +59,8 @@ pub struct SegmentMatch {
     /// matched the winning release, so a review UI can show the operator
     /// what was considered rather than an unexplained blank.
     pub candidates: Vec<Candidate>,
+    /// The albums the best matches are on, each once.
+    pub albums: Vec<Album>,
     /// What this segment will be tagged as, when it was identified.
     pub named: Option<NamedTrack>,
     /// Why there is no match, when there is none.
@@ -75,6 +81,8 @@ pub struct NamedTrack {
     pub recording_mbid: String,
     /// Printed vinyl track number ("A1"), from a release lookup only.
     pub number: Option<String>,
+    /// The album it is most likely off, given the rest of the side.
+    pub album: Option<Album>,
 }
 
 /// What recognition concluded about the side.
@@ -88,6 +96,10 @@ pub struct SideRecognition {
     pub segments: Vec<SegmentMatch>,
     /// How many segments were named — the number that matters.
     pub named: usize,
+    /// The album most of the side is off, if its tracks agree on one.
+    pub album: Option<Album>,
+    /// Year and genres of `album`, if MusicBrainz had time to answer.
+    pub album_facts: Option<AlbumFacts>,
     /// How many segments the winning release explained. Zero when no
     /// release lookup ran; naming does not depend on it.
     pub explained: usize,
@@ -189,7 +201,7 @@ impl<'a> Recognizer<'a> {
         // 1. Fingerprint and look up each segment.
         let mut per_segment: Vec<SegmentMatch> = Vec::with_capacity(segments.len());
         for (index, seg) in segments.iter().enumerate() {
-            let (candidates, note) = match self.candidates_for(seg) {
+            let (found, note) = match self.candidates_for(seg) {
                 Ok(c) if c.is_empty() => (Vec::new(), Some("no AcoustID match".to_string())),
                 Ok(c) => (c, None),
                 // A segment too short to fingerprint must not sink the
@@ -200,9 +212,16 @@ impl<'a> Recognizer<'a> {
                 ),
                 Err(e) => return Err(e),
             };
+            // The albums of every match that ties, also of those the vote
+            // below has no use for: the same song is in the database once
+            // for the album and again for each single and compilation.
+            let albums = albums_of(&found);
+            let mut candidates = found;
+            candidates.truncate(self.max_candidates);
             per_segment.push(SegmentMatch {
                 index,
                 candidates,
+                albums,
                 named: None,
                 note,
             });
@@ -218,10 +237,17 @@ impl<'a> Recognizer<'a> {
                     artist: c.artist.clone(),
                     recording_mbid: c.recording_mbid.clone(),
                     number: None,
+                    album: None,
                 });
                 seg.note = None;
             }
         }
+        let album = choose_albums(&mut per_segment);
+        // Best effort, like Discogs below: a year and a genre are not worth
+        // failing names over.
+        let album_facts = album
+            .as_ref()
+            .and_then(|a| musicbrainz::album_facts(self.http, &a.mbid).ok());
 
         if !self.release_lookup {
             return Ok(SideRecognition {
@@ -229,6 +255,8 @@ impl<'a> Recognizer<'a> {
                 side: None,
                 named: count_named(&per_segment),
                 segments: per_segment,
+                album,
+                album_facts,
                 explained: 0,
                 discogs: None,
                 unresolved: 0,
@@ -298,6 +326,8 @@ impl<'a> Recognizer<'a> {
                 side: None,
                 named: count_named(&per_segment),
                 segments: per_segment,
+                album,
+                album_facts,
                 explained: 0,
                 discogs: None,
                 unresolved,
@@ -355,6 +385,7 @@ impl<'a> Recognizer<'a> {
                         .or_else(|| release.artist.clone()),
                     recording_mbid: track.recording_mbid.clone(),
                     number: Some(track.number.clone()),
+                    album: seg.named.as_ref().and_then(|n| n.album.clone()),
                 });
                 seg.note = None;
                 explained += 1;
@@ -380,6 +411,8 @@ impl<'a> Recognizer<'a> {
             side,
             named: count_named(&per_segment),
             segments: per_segment,
+            album,
+            album_facts,
             explained,
             discogs,
             unresolved,
@@ -389,9 +422,7 @@ impl<'a> Recognizer<'a> {
     fn candidates_for(&self, seg: &SegmentAudio<'_>) -> Result<Vec<Candidate>, RecognizeError> {
         let fp: AcoustIdFingerprint =
             fingerprint::fingerprint(seg.samples, seg.sample_rate, seg.channels)?;
-        let mut c = acoustid::lookup(self.http, &self.acoustid_key, &fp)?;
-        c.truncate(self.max_candidates);
-        Ok(c)
+        acoustid::lookup(self.http, &self.acoustid_key, &fp)
     }
 }
 
@@ -418,6 +449,77 @@ fn artist_consensus(segments: &[SegmentMatch]) -> Option<String> {
         .filter(|&(_, n)| n > 1)
         .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
         .map(|(a, _)| a.to_string())
+}
+
+/// The albums of the matches that tie for best, each once.
+fn albums_of(found: &[Candidate]) -> Vec<Album> {
+    let best = found.iter().map(|c| c.score).fold(f32::MIN, f32::max);
+    let mut seen = HashSet::new();
+    found
+        .iter()
+        .filter(|c| c.score >= best - SCORE_TIE)
+        .flat_map(|c| &c.albums)
+        .filter(|a| seen.insert(a.mbid.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Settle which album each named segment is off, and the side with them.
+///
+/// The album most segments are on wins; when several are on as many, a
+/// studio record before an EP or single, those before a compilation or a
+/// live record, and one by the track's own artist before somebody else's.
+/// With more than half of the side on it, the rest is taken to be off it as
+/// well: a side is one record, and the database has gaps. Otherwise it is a
+/// row of songs off different records, and each keeps its own best.
+fn choose_albums(segments: &mut [SegmentMatch]) -> Option<Album> {
+    let named = count_named(segments);
+    let mut on: HashMap<&str, usize> = HashMap::new();
+    for a in segments
+        .iter()
+        .filter(|s| s.named.is_some())
+        .flat_map(|s| &s.albums)
+    {
+        *on.entry(a.mbid.as_str()).or_default() += 1;
+    }
+    let best = |segment: &SegmentMatch| -> Option<(usize, Album)> {
+        let artist = segment.named.as_ref()?.artist.as_deref();
+        segment
+            .albums
+            .iter()
+            .map(|a| (on.get(a.mbid.as_str()).copied().unwrap_or(0), a))
+            .max_by_key(|&(n, a)| {
+                let own = a.artist.is_none() || a.artist.as_deref() == artist;
+                (n, studio(a), own, std::cmp::Reverse(a.mbid.as_str()))
+            })
+            .map(|(n, a)| (n, a.clone()))
+    };
+    let own: Vec<Option<(usize, Album)>> = segments.iter().map(best).collect();
+    let side = own
+        .iter()
+        .flatten()
+        .max_by_key(|pair| {
+            let (n, a) = *pair;
+            (*n, studio(a), std::cmp::Reverse(a.mbid.as_str()))
+        })
+        .filter(|(n, _)| n * 2 > named)
+        .map(|(_, a)| a.clone());
+    for (segment, own) in segments.iter_mut().zip(own) {
+        if let Some(track) = segment.named.as_mut() {
+            track.album = side.clone().or(own.map(|(_, a)| a));
+        }
+    }
+    side
+}
+
+/// How much a release group looks like the record a song is from.
+fn studio(album: &Album) -> u8 {
+    match album.kind.as_deref() {
+        _ if !album.also.is_empty() => 0,
+        Some("Album") => 3,
+        Some("EP" | "Single") => 2,
+        _ => 1,
+    }
 }
 
 /// Choose the candidate a segment is named from.
@@ -503,6 +605,131 @@ mod tests {
             })
             .collect();
         format!(r#"{{"status":"ok","results":[{}]}}"#, rows.join(","))
+    }
+
+    /// An AcoustID answer with the albums the song is on, as
+    /// `(id, title, type, secondary type or "", artist)`.
+    fn hit_on(title: &str, artist: &str, albums: &[(&str, &str, &str, &str, &str)]) -> String {
+        let albums: Vec<String> = albums
+            .iter()
+            .map(|(id, name, kind, also, by)| {
+                let also = if also.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#","secondarytypes":["{also}"]"#)
+                };
+                format!(
+                    r#"{{"id":"{id}","title":"{name}","type":"{kind}"{also},
+                       "artists":[{{"name":"{by}"}}]}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"status":"ok","results":[{{"score":0.99,"recordings":[{{"id":"rec-{title}",
+               "title":"{title}","artists":[{{"name":"{artist}"}}],
+               "releasegroups":[{}]}}]}}]}}"#,
+            albums.join(",")
+        )
+    }
+
+    fn album_titles(side: &SideRecognition) -> Vec<Option<&str>> {
+        side.segments
+            .iter()
+            .map(|s| Some(s.named.as_ref()?.album.as_ref()?.title.as_str()))
+            .collect()
+    }
+
+    /// Four songs off one record, as ripped on the rig on 2026-12-31: named,
+    /// and album and genre left empty. The album is in the answer that names
+    /// them, and one track the database has only on a compilation is off the
+    /// record the others are off.
+    #[test]
+    fn a_side_is_off_the_album_most_of_it_is_on() {
+        let (a, b, c) = (tone(440.0), tone(523.25), tone(659.25));
+        let lp = ("rg-iv", "IV", "Album", "", "Cypress Hill");
+        let hits = (
+            "rg-0",
+            "Greatest Hits",
+            "Album",
+            "Compilation",
+            "Cypress Hill",
+        );
+        let http = StubHttp::new()
+            .on(&fp_key(&a), &hit_on("One", "Cypress Hill", &[hits, lp]))
+            .on(&fp_key(&b), &hit_on("Two", "Cypress Hill", &[lp, hits]))
+            .on(
+                &fp_key(&c),
+                &hit_on(
+                    "Three",
+                    "Cypress Hill",
+                    &[("rg-x", "Rap Now", "Album", "Compilation", "Various")],
+                ),
+            )
+            .on(
+                "/release-group/rg-iv",
+                r#"{"id":"rg-iv","first-release-date":"1998-10-06",
+                    "genres":[{"name":"hardcore hip hop","count":2},{"name":"hip hop","count":9}]}"#,
+            );
+        let got = Recognizer::new(&http, "key")
+            .recognize_side(&[audio(&a), audio(&b), audio(&c)])
+            .unwrap();
+        assert_eq!(album_titles(&got), [Some("IV"); 3]);
+        assert_eq!(got.album.as_ref().unwrap().mbid, "rg-iv");
+        let facts = got.album_facts.expect("MusicBrainz answered");
+        assert_eq!(facts.year, Some(1998));
+        assert_eq!(facts.genres, ["hip hop", "hardcore hip hop"]);
+    }
+
+    /// Songs lifted off different records have no album in common, and none
+    /// of them borrows another's.
+    #[test]
+    fn songs_off_different_records_keep_their_own_album() {
+        let (a, b, c) = (tone(440.0), tone(523.25), tone(659.25));
+        let http = StubHttp::new()
+            .on(
+                &fp_key(&a),
+                &hit_on("One", "A", &[("rg-1", "First", "Album", "", "A")]),
+            )
+            .on(
+                &fp_key(&b),
+                &hit_on("Two", "B", &[("rg-2", "Second", "Single", "", "B")]),
+            )
+            .on(&fp_key(&c), &hit_on("Three", "C", &[]));
+        let got = Recognizer::new(&http, "key")
+            .recognize_side(&[audio(&a), audio(&b), audio(&c)])
+            .unwrap();
+        assert_eq!(album_titles(&got), [Some("First"), Some("Second"), None]);
+        assert!(got.album.is_none());
+        assert!(got.album_facts.is_none(), "nobody to ask about");
+    }
+
+    /// One song: its own artist's studio record, not the single, the
+    /// compilation or somebody else's mix it is on as well. And MusicBrainz
+    /// being busy, as it was on the day this was built, takes nothing away.
+    #[test]
+    fn one_song_is_off_its_artists_own_record() {
+        let a = tone(440.0);
+        let http = StubHttp::new()
+            .on(
+                &fp_key(&a),
+                &hit_on(
+                    "One",
+                    "Sister Nancy",
+                    &[
+                        ("rg-1", "Reggae Mix", "Album", "", "DJ Somebody"),
+                        ("rg-2", "Best Of", "Album", "Compilation", "Sister Nancy"),
+                        ("rg-3", "Bam Bam", "Single", "", "Sister Nancy"),
+                        ("rg-4", "One, Two", "Album", "", "Sister Nancy"),
+                    ],
+                ),
+            )
+            .failing("/release-group/", 503, "busy");
+        let got = Recognizer::new(&http, "key")
+            .recognize_side(&[audio(&a)])
+            .unwrap();
+        assert_eq!(album_titles(&got), [Some("One, Two")]);
+        assert_eq!(got.named, 1);
+        assert!(got.album_facts.is_none());
     }
 
     /// Key an AcoustID rule on the segment's real fingerprint, so each

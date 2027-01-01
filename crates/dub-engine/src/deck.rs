@@ -176,6 +176,7 @@ pub struct DeckSharedState {
     tc_position_code: AtomicBool,
     tc_synthetic: AtomicBool,
     tc_counting: AtomicBool,
+    tc_phase_lost: AtomicBool,
     tc_detecting_vinyl: AtomicBool,
     tc_wiring: AtomicU8,
     /// Sticker-drift reading in milliseconds (see [`crate::drift`]);
@@ -369,9 +370,13 @@ pub struct TimecodeTelemetry {
     pub position_code: bool,
     /// Whether the carrier is synthesised — MWM Phase — not a record.
     pub synthetic: bool,
-    /// Whether the deck follows the counted carrier (Phase with
-    /// Preferences ▸ Beta ▸ MWM Phase on) rather than its speed.
+    /// Whether the deck follows the counted carrier (Phase, with
+    /// [`crate::TimecodeInputConfig::count_synthetic`]) rather than its speed.
     pub counting: bool,
+    /// Phase's signal went away while its record was playing, and has not
+    /// come back: the receiver's power, its cable or the remote's battery.
+    /// `false` through every stop a hand or the motor makes.
+    pub phase_lost: bool,
     /// Whether calibration is naming the record right now.
     pub detecting_vinyl: bool,
     /// What calibration found wrong with the cables, and put right: a
@@ -381,12 +386,13 @@ pub struct TimecodeTelemetry {
 
 /// What a timecode input reports beside the record it named, published
 /// together each block (see [`TimecodeTelemetry`]).
-#[allow(clippy::struct_excessive_bools)] // four independent facts, mirrored to the FFI
+#[allow(clippy::struct_excessive_bools)] // independent facts, mirrored to the FFI
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VinylFlags {
     pub(crate) position_code: bool,
     pub(crate) synthetic: bool,
     pub(crate) counting: bool,
+    pub(crate) phase_lost: bool,
     pub(crate) detecting: bool,
     pub(crate) wiring: crate::WiringReport,
 }
@@ -475,6 +481,7 @@ impl DeckSharedState {
             tc_position_code: AtomicBool::new(false),
             tc_synthetic: AtomicBool::new(false),
             tc_counting: AtomicBool::new(false),
+            tc_phase_lost: AtomicBool::new(false),
             tc_detecting_vinyl: AtomicBool::new(false),
             tc_wiring: AtomicU8::new(0),
             loop_active: AtomicBool::new(false),
@@ -610,6 +617,8 @@ impl DeckSharedState {
             .store(flags.position_code, Ordering::Relaxed);
         self.tc_synthetic.store(flags.synthetic, Ordering::Relaxed);
         self.tc_counting.store(flags.counting, Ordering::Relaxed);
+        self.tc_phase_lost
+            .store(flags.phase_lost, Ordering::Relaxed);
         self.tc_detecting_vinyl
             .store(flags.detecting, Ordering::Relaxed);
         self.tc_wiring.store(flags.wiring as u8, Ordering::Relaxed);
@@ -833,6 +842,7 @@ impl DeckSharedState {
             position_code: self.tc_position_code.load(Ordering::Relaxed),
             synthetic: self.tc_synthetic.load(Ordering::Relaxed),
             counting: self.tc_counting.load(Ordering::Relaxed),
+            phase_lost: self.tc_phase_lost.load(Ordering::Relaxed),
             detecting_vinyl: self.tc_detecting_vinyl.load(Ordering::Relaxed),
             wiring: self.tc_wiring.load(Ordering::Relaxed),
         }
