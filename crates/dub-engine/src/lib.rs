@@ -1615,16 +1615,19 @@ impl Engine {
                 // through, reusing the samples the input already drained this
                 // block. The deck's own transport is left untouched (no file
                 // advance). With no input attached the output stays silent.
-                let gain = self.decks[idx].gain();
+                //
+                // As loud as it comes in, whatever the deck's gain: that is the
+                // auto-gain of the song last loaded, and it made every record
+                // quieter by however much that song was too loud. The level of
+                // a record is set on the mixer.
                 let level = self.timecode_inputs[idx]
                     .as_ref()
                     // A controller's record is its signal and nothing else.
                     .filter(|_| self.stand_in.is_none())
                     .map_or_else(crate::timecode::PassthroughLevel::default, |input| {
-                        input.render_passthrough_into(out, gain, num_channels, first_us)
+                        input.render_passthrough_into(out, num_channels, first_us)
                     });
-                // The channel's meter (F-38 stage 3): post-trim, the way a
-                // desk's VU reads after the gain pot.
+                // The channel's meter (F-38 stage 3).
                 self.meter_live_input(idx, level, out.len() / num_channels, sr);
                 // A record on THRU feeds its tempo tracker and live waveform.
                 if let Some(input) = self.timecode_inputs[idx].as_mut() {
@@ -6893,11 +6896,13 @@ mod tests {
     fn thru_mode_passes_live_input_through() {
         // PRD §5.1.1 Thru. With the deck switched to Thru, the live
         // record's audio (the raw input the decoder drained this block)
-        // is passed straight through to the output at the deck's gain —
+        // is passed straight through to the output as loud as it came —
         // reusing the single timecode-input consumer, no second ring.
         let sr = 48_000.0_f32;
         let block = 256_usize;
         let (mut engine, mut tx) = engine_with_tc_deck0(sr, block);
+        // A loud song was on the deck, turned down by its auto-gain.
+        engine.deck_mut(0).set_gain(0.5);
         engine.apply_command(Command::DeckSetControlMode {
             idx: 0,
             mode: ControlMode::Thru,

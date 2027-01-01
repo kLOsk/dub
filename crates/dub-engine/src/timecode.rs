@@ -1702,7 +1702,7 @@ impl TimecodeInput {
     /// Render the live input as a Thru passthrough into `out` (PRD
     /// §5.1.1 Thru mode). Copies the raw stereo frames that the most
     /// recent [`Self::drive`] popped — the real record's audio — into
-    /// the deck's routed output pair, additively, at `gain`. `out` is
+    /// the deck's routed output pair, additively, as loud as it came in. `out` is
     /// interleaved `num_channels`-wide; the deck's stereo pair lands at
     /// channels `first, first + 1`.
     ///
@@ -1714,11 +1714,10 @@ impl TimecodeInput {
     /// behaviour of the dedicated [`crate::thru::ThruSource`] path.
     ///
     /// **RT-safety**: no allocation, no locks — a bounded additive copy.
-    /// Returns the block's level, post-gain, for the channel's meter.
+    /// Returns the block's level, as it goes out, for the channel's meter.
     pub(crate) fn render_passthrough_into(
         &self,
         out: &mut [f32],
-        gain: f32,
         num_channels: usize,
         first: usize,
     ) -> PassthroughLevel {
@@ -1727,7 +1726,7 @@ impl TimecodeInput {
             .chunks_exact_mut(num_channels)
             .zip(self.last_block().chunks_exact(2))
         {
-            let pair = [live[0] * gain, live[1] * gain];
+            let pair = [live[0], live[1]];
             frame[first] += pair[0];
             frame[first + 1] += pair[1];
             level.feed(pair);
