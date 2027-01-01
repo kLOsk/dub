@@ -188,7 +188,7 @@ vinyl on each turntable, and a mixer with line inputs.
 | **Traktor Audio 6** | Interface | Tested |
 | **Serato CV02** | Control vinyl | Tested |
 | **Traktor MK1** | Control vinyl | Tested |
-| **Traktor MK2** | Control vinyl, speed only | Built, not yet played with a real record |
+| **Traktor MK2** | Control vinyl; Dub reads its speed, not its position yet | Built, not yet played with a real record |
 | **MWM Phase Essential** | Wireless, through its RCA outputs | Tested |
 | **Traktor Kontrol X1** (first model), **F1** | Buttons, knobs and lights, straight over USB | Tested |
 | **AlphaTheta DDJ-FLX2** | Stands in for turntables and mixer | Tested |
