@@ -28,6 +28,8 @@ struct AudioPage: View {
         }
         TraktorAudioSection()
             .padding(.top, above)
+        RaneSL1Section()
+            .padding(.top, above)
         #if DEBUG
         DebugSection(model: model)
             .padding(.top, above)

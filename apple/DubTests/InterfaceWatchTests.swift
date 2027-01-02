@@ -172,6 +172,19 @@ final class InterfaceWatchTests: XCTestCase {
         XCTAssertFalse(watch.stalled(beat(2), now: 61), "it remembered the closed one")
     }
 
+    /// The SL 1 is none of CoreAudio's business, so this is all that tells
+    /// of one. What is there already is not news, and nor is another box.
+    @MainActor
+    func testTheUsbWatchKeepsQuietUntilSomethingChanges() {
+        let quiet = expectation(description: "nothing came or went")
+        quiet.isInverted = true
+        let watches = [UsbInterfaceWatch.sl1, (vendor: 0x13E5, product: 0x7FFE)].map {
+            UsbInterfaceWatch($0) { quiet.fulfill() }
+        }
+        XCTAssertTrue(watches.allSatisfy { $0 != nil }, "macOS will not tell")
+        wait(for: [quiet], timeout: 0.3)
+    }
+
     func testPlateGone() { picture(InterfaceLostPlate(name: "SL 3"), "gone") }
 
     func testPlateConnecting() {

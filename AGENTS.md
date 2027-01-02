@@ -53,7 +53,8 @@ crates/
   dub-engine/        Audio graph, transport, RT-safety types, ThruSource (M7). Hot path.
                      `stand_in.rs` is a controller in place of the rig: `platter.rs` turns and
                      writes a control record's signal, `desk.rs` is the mixer nobody sees.
-  dub-audio/         CoreAudio HAL input + output, ringbuf-buffered handoff.
+  dub-audio/         CoreAudio HAL input + output, ringbuf-buffered handoff. `sl1/` is the Rane SL 1,
+                     which has no driver: the same two over USB, on a thread of its own.
   dub-dsp/           The reader between samples every deck plays through (`sinc.rs`), filters, and the shipped FX: EchoOut (M15), the PT2399 dub echo,
                      the dub siren (`box_siren.rs`, the held sound-system box;
                      `dub_snare.rs` and `laser.rs` beside it) and the DUB FX boxes: BASS BIN (`bass_bin.rs`),

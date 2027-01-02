@@ -89,6 +89,18 @@ deck_a_first_channel = 3
 deck_b_first_channel = 5
 verified = true
 
+# Traktor Audio 10 (Native Instruments), 10 in / 10 out: Main on ch 1+2, then
+# the box's A to D on 3+4, 5+6, 7+8 and 9+10. The decks are on A and B, as
+# Daniel played it on 2027-01-01.
+[[interface]]
+name_pattern = "Audio 10"
+display_name = "Traktor Audio 10"
+manufacturer = "Native Instruments"
+output_channels = 10
+deck_a_first_channel = 3
+deck_b_first_channel = 5
+verified = true
+
 # -- Unverified interfaces ---------------------------------------------
 #
 # Driver-panel guesses we apply but cannot yet validate end-to-end against
@@ -107,6 +119,19 @@ name_pattern = "DJM-250MK2"
 display_name = "Pioneer DJM-250MK2"
 manufacturer = "Pioneer DJ"
 output_channels = 8
+deck_a_first_channel = 1
+deck_b_first_channel = 3
+verified = false
+
+# Serato SL 1 (Rane), 4 in / 4 out. No driver of it runs on a macOS Dub runs
+# on, so Dub talks to it over USB itself (`crates/dub-audio/src/sl1/`) and it
+# never shows up in CoreAudio. Deck A on the first pair, deck B on the second,
+# which is a guess until it has been played.
+[[interface]]
+name_pattern = "SL 1"
+display_name = "Serato SL 1"
+manufacturer = "Rane"
+output_channels = 4
 deck_a_first_channel = 1
 deck_b_first_channel = 3
 verified = false

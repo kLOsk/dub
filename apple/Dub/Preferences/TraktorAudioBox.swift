@@ -2,7 +2,7 @@
 //  TraktorAudioBox.swift
 //  Dub
 //
-//  The Traktor Audio 6 keeps two switches per deck inside the box:
+//  The Traktor Audio 6 and 10 keep two switches per deck inside the box:
 //  Direct Thru (input hardwired to output, the computer muted there) and
 //  Phono (turntable or line level on the input). Native Instruments'
 //  control panel is the only other way to reach them and is a 32-bit
@@ -12,8 +12,9 @@
 //  They are vendor requests on the device's control pipe, which macOS
 //  lets through while its own audio driver has the box. CoreAudio shows
 //  neither. The request numbers are the box's protocol as the Linux
-//  kernel's USB audio driver documents it; read back off Daniel's box
-//  the same day.
+//  kernel's USB audio driver documents it; read back off an Audio 6 the
+//  same day and off an Audio 10 on 2027-01-01, which has them for its
+//  channels C and D as well.
 //
 
 import Foundation
@@ -27,35 +28,56 @@ struct TraktorAudioSwitch: Hashable {
         case directThru, phono
     }
 
-    enum Channel: CaseIterable {
-        case a, b
+    /// The box's own letters. Main (1/2) has no switches.
+    enum Channel: Int, CaseIterable {
+        case a, b, c, d
 
-        var letter: String { self == .a ? "A" : "B" }
+        var letter: String { ["A", "B", "C", "D"][rawValue] }
+        /// Dub plays its two decks on A and B; C and D are only the box's.
+        var title: String { rawValue < 2 ? "Deck \(letter)" : "Channel \(letter)" }
+        /// The first channel of the pair, counted from one.
+        var first: Int { 3 + 2 * rawValue }
         /// As printed on the back of the box.
-        var pair: String { self == .a ? "3/4" : "5/6" }
+        var pair: String { "\(first)/\(first + 1)" }
     }
 
     let kind: Kind
     let channel: Channel
 
     var request: UInt8 { kind == .directThru ? 0x01 : 0x02 }
-    /// The first channel of the pair, counted from one.
-    var index: UInt16 { channel == .a ? 3 : 5 }
+    var index: UInt16 { UInt16(channel.first) }
 }
 
-/// The connected Traktor Audio 6, for as long as this value lives.
+/// The connected Traktor Audio box, for as long as this value lives.
 final class TraktorAudioBox {
+    /// The boxes that answer these requests, by their USB product number.
+    enum Model: Int32, CaseIterable {
+        case audio6 = 0x1011
+        case audio10 = 0x1021
+
+        var name: String { self == .audio6 ? "Traktor Audio 6" : "Traktor Audio 10" }
+
+        var channels: [TraktorAudioSwitch.Channel] { self == .audio6 ? [.a, .b] : [.a, .b, .c, .d] }
+    }
+
     static let vendorID: Int32 = 0x17CC
-    static let productID: Int32 = 0x1011
+
+    let model: Model
 
     private typealias Device = UnsafeMutablePointer<UnsafeMutablePointer<IOUSBDeviceInterface182>?>
     private let device: Device
 
-    /// Nil when no Traktor Audio 6 is plugged in.
-    init?() {
+    /// The first of these boxes that is plugged in, if there is one.
+    static func connected() -> TraktorAudioBox? {
+        Model.allCases.lazy.compactMap { TraktorAudioBox($0) }.first
+    }
+
+    /// Nil when no such box is plugged in.
+    init?(_ model: Model) {
+        self.model = model
         guard let matching = IOServiceMatching(kIOUSBDeviceClassName) as NSMutableDictionary? else { return nil }
         matching[kUSBVendorID] = Self.vendorID
-        matching[kUSBProductID] = Self.productID
+        matching[kUSBProductID] = model.rawValue
         let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
         guard service != 0 else { return nil }
         defer { IOObjectRelease(service) }

@@ -32,3 +32,6 @@ objc2-audio-toolbox = { workspace = true }
 # Version mirrors what coreaudio-rs 0.14.2 already pulls in transitively, so
 # we don't duplicate the crate in the lock.
 objc2-core-foundation = "0.3"
+
+[dev-dependencies]
+proptest = { workspace = true }

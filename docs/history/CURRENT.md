@@ -34,6 +34,17 @@ no switch and no Beta page, a deck that names Phase counts. The round is
 done since 2027-01-01, with the item it brought itself (`hands 20`): **PHASE LOST**, on
 Daniel's ask. That made it 1.0.0, with a download button and pictures of today's app in README
 and manual.
+**Traktor Audio 10** (2027-01-01, for 1.1, played by Daniel the same day, "all working"): in the list with
+deck A on 3+4 and deck B on 5+6 (A and B on the box), Direct Thru and Phono in
+Preferences for all four of its channels, A to D.
+Measured with silence out: 10 in and 10 out together for 7 s at 44.1, 48 and 96 kHz,
+blocks of 64 and 512, no gap. A box with early firmware (release 0.31) starts as
+`17cc:1020`, every interface class 255, and macOS gives it no sound device; one vendor
+request (0xAF, value 1) and a USB restart bring it back as `17cc:1021`, a plain USB Audio
+2.0 card. Linux sends that at every plug-in, and the box forgets it without power. Dub does not
+send it (Daniel: the box is only a test device). README, manual and website name the
+Audio 10 once 1.1 is out: 1.0 does not know it.
+
 Phase is silent while its platter stands, so silence says nothing; a hand takes the
 carrier down through every speed and a cut is there from one sample to the next
 (`dub-engine/src/connection.rs`: from half speed to a twentieth within 3 ms, silent
@@ -59,8 +70,23 @@ rounding to a whole number made the grids of vinyl recordings slide, so the anal
 the tempo by the drift it reads (`without_the_drift`, PRD-BEATS §5.3). Songs analysed before
 keep their grid until they are re-analysed. The other ⚠, for a grid that disagrees with
 Dub's reading, is no longer on **locked** grids (2027-01-01; 50 of Daniel's 67 were).
-**The SL 1 can be played without a driver** (1.1): all four inputs and outputs ran from user
-space on 2027-01-01, see [`SL1-OVER-USB.md`](../investigations/SL1-OVER-USB.md).
+**The SL 1 plays without a driver** (1.1, built 2027-01-01): Dub talks to it over USB itself
+and lists it like any interface, see [`SL1-OVER-USB.md`](../investigations/SL1-OVER-USB.md).
+Daniel played on it the same evening: decks the right way round, scratching, key lock. Found
+and mended with them: a constant crackle, Phono switched off, and real records with no bass
+(Dub adds the vinyl curve the box leaves out; Phono and Line are in Preferences ▸ Audio),
+and two more crackles on THRU. THRU, the plug pulled, sleep and waking are played and fine.
+Open: short gaps about a minute apart, perhaps a page in Chrome, so half an hour with and
+without it before the box is `verified`. README, manual and website name it once 1.1 is out.
+
+**Light is in 1.1, Kingston comes when DUB FX leaves alpha** (Daniel, 2027-01-01; M27).
+
+**On every interface, and in 1.0.1 as well** (out since the same night):
+a record on THRU was as much quieter as the auto-gain had turned down the song last on that
+deck, and now comes through as it is (an automatic level was tried and taken out, Daniel);
+and the fast graphics chip of a two-chip MacBook Pro silenced USB while it woke up, and is
+kept awake while an interface is open. In 1.1 only: Dub closes the interface when the Mac
+goes to sleep.
 **Interference is not answered by INT, and that is 1.1** (Daniel asked, the same evening:
 "when the signal breaks like too much interference it should switch to int itself"). The
 obvious sign, loud but unreadable, was tried both ways. Against false alarms it holds: in

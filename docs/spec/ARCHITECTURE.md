@@ -1436,6 +1436,13 @@ three layered changes:
    - **Traktor Audio 6** (verified 2026-11-21, as Daniel routed and
      played it): deck A 3+4, deck B 5+6, inputs on the same pairs. The
      guess it replaces had 1+2 and 3+4.
+   - **Traktor Audio 10** (verified 2027-01-01, played by Daniel): 10 in / 10 out, main on
+     1+2, deck A 3+4, deck B 5+6 (A and B on the box; C and D are free),
+     inputs on the same pairs.
+   - **SL 1** (played by Daniel 2027-01-01): 4 in / 4 out, deck A 1+2,
+     deck B 3+4, inputs on the same pairs. No CoreAudio device: `dub-audio/src/sl1/` runs it over USB on a
+     real-time thread of its own, behind the same `AudioInput` and
+     `AudioOutput` ([`SL1-OVER-USB.md`](../investigations/SL1-OVER-USB.md)).
 
 The CLI's resolution priority (in `timecode_deck.rs::resolve_output_routing`):
 

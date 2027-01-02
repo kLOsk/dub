@@ -32,6 +32,8 @@ mod devices;
 mod error;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod sl1;
 
 pub use devices::{
     classify, is_performance_interface, AudioDevice, DenyEntry, DeviceCategory, DeviceRegistry,
@@ -42,9 +44,11 @@ pub use error::AudioError;
 #[cfg(target_os = "macos")]
 pub use macos::{
     has_external_audio_interface, list_audio_devices, list_input_devices, list_output_devices,
-    query_default_input, query_default_output, query_output_latency, AudioInput, AudioOutput,
-    BufferFrameRange, InputDeviceInfo, InputOptions, OutputLatency, OutputOptions,
+    only_sample_rate, query_default_input, query_default_output, query_output_latency, AudioInput,
+    AudioOutput, BufferFrameRange, InputDeviceInfo, InputOptions, OutputLatency, OutputOptions,
 };
+#[cfg(target_os = "macos")]
+pub use sl1::set_sl1_phono;
 
 /// Library version reported by the crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

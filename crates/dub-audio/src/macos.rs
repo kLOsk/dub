@@ -57,7 +57,7 @@ use crate::devices::DeviceCategory;
 use crate::devices::{
     classify, classify_output, is_performance_interface, AudioDevice, DeviceRegistry, TransportKind,
 };
-use crate::{AudioError, DeviceInfo};
+use crate::{sl1, AudioError, DeviceInfo};
 
 /// Start an `AudioUnit`, retrying briefly on a transient start failure.
 ///
@@ -323,7 +323,10 @@ fn resolve_output_device(device: Option<&str>) -> Result<AudioObjectID, AudioErr
 /// Returns [`AudioError::Device`] if the named device is not found, or the
 /// device's sample rate / buffer size cannot be read.
 pub fn query_output_latency(device: Option<&str>) -> Result<OutputLatency, AudioError> {
-    let id = resolve_output_device(device)?;
+    let id = match resolve_output_device(device) {
+        Err(_) if device.is_some_and(names_sl1) => return Ok(sl1_output_latency()),
+        found => found?,
+    };
     let device_name = get_device_name(id).unwrap_or_else(|_| format!("<device {id}>"));
     #[allow(clippy::cast_possible_truncation)]
     let sample_rate = get_device_nominal_sample_rate(id)? as f32;
@@ -353,6 +356,27 @@ pub fn query_output_latency(device: Option<&str>) -> Result<OutputLatency, Audio
         device_latency_frames,
         stream_latency_frames,
     })
+}
+
+fn sl1_output_latency() -> OutputLatency {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few hundred
+    let ahead = (sl1::output_latency_secs() * f64::from(sl1::SAMPLE_RATE)).round() as u32;
+    OutputLatency {
+        device_name: sl1::NAME.to_owned(),
+        sample_rate: sl1::SAMPLE_RATE,
+        buffer_frames: sl1::BUFFER_FRAMES,
+        safety_offset_frames: Some(ahead.saturating_sub(sl1::BUFFER_FRAMES)),
+        device_latency_frames: None,
+        stream_latency_frames: None,
+    }
+}
+
+/// The one sample rate a device can be run at, for one that leaves no
+/// choice: an engine that is to play on it is built at this. `None` for
+/// every CoreAudio device; they are switched to the engine's.
+#[must_use]
+pub fn only_sample_rate(device_uid: &str) -> Option<f32> {
+    sl1::is_uid(device_uid).then_some(sl1::SAMPLE_RATE)
 }
 
 /// Read a `u32` HAL property, returning `None` when the device does not
@@ -435,7 +459,7 @@ fn first_output_stream(device: AudioObjectID) -> Option<AudioObjectID> {
 /// playback while it's running, send commands via a lock-free channel
 /// (TBD; lands with M2 transport).
 pub struct AudioOutput {
-    audio_unit: AudioUnit,
+    unit: OutputUnit,
     callback_count: Arc<AtomicU64>,
     /// See [`AudioOutput::lost_frames`].
     lost_frames: Arc<AtomicU64>,
@@ -453,6 +477,23 @@ pub struct AudioOutput {
     /// Where the engine comes back to when the unit is closed. Only on
     /// the multi-channel path; see [`AudioOutput::into_engine`].
     engine_back: Option<mpsc::Receiver<Box<Engine>>>,
+}
+
+/// What an [`AudioOutput`] plays on.
+enum OutputUnit {
+    CoreAudio(AudioUnit),
+    /// `None` once stopped.
+    Sl1(Option<sl1::Voice>),
+}
+
+impl OutputUnit {
+    fn stop(&mut self) -> Result<(), AudioError> {
+        match self {
+            Self::CoreAudio(unit) => unit.stop()?,
+            Self::Sl1(voice) => drop(voice.take()),
+        }
+        Ok(())
+    }
 }
 
 /// The engine while a render callback has it. The callback is freed with
@@ -680,7 +721,7 @@ impl AudioOutput {
         audio_unit.start()?;
 
         Ok(Self {
-            audio_unit,
+            unit: OutputUnit::CoreAudio(audio_unit),
             callback_count,
             lost_frames,
             sample_rate: engine_sr,
@@ -764,6 +805,9 @@ impl AudioOutput {
             }
         }
         let target_sr = opts.sample_rate.unwrap_or(engine_sr);
+        if is_on_sl1(opts) {
+            return Self::start_on_sl1(loan, target_sr, opts, routing);
+        }
         let OpenedOutput {
             mut audio_unit,
             device_name,
@@ -816,13 +860,72 @@ impl AudioOutput {
         start_audio_unit_with_retry(&mut audio_unit, "output")?;
 
         Ok(Self {
-            audio_unit,
+            unit: OutputUnit::CoreAudio(audio_unit),
             callback_count,
             lost_frames,
             sample_rate: target_sr,
             buffer_frames,
             channels: opts.channels,
             device_name,
+            engine_back: None,
+        })
+    }
+
+    /// The engine on an SL 1, which no CoreAudio device stands for.
+    fn start_on_sl1(
+        mut loan: EngineOnLoan,
+        target_sr: f32,
+        opts: &OutputOptions,
+        routing: dub_engine::OutputRouting,
+    ) -> Result<Self, AudioError> {
+        let channels = opts.channels as usize;
+        let mapping = MachToEngineMapping::capture();
+        let sr_hz = engine_sr_to_hz_u64(target_sr);
+        Self::open_sl1(target_sr, opts, move |buffer, ticks| {
+            let Some(engine) = loan.engine.as_mut() else {
+                return buffer.fill(0.0);
+            };
+            let frames = (buffer.len() / channels) as u64;
+            let starts = mapping.engine_ns_from_mach_ticks(ticks);
+            engine.set_block_output_host_ns(starts + frames * 1_000_000_000 / sr_hz);
+            // Made where it is used: it belongs to the thread it is on.
+            let mut rt = RealtimeContext::new();
+            engine.render_routed(&mut rt, buffer, channels, &routing);
+        })
+    }
+
+    /// `render(buffer, ticks)` as [`sl1::Voice::open`] has it.
+    fn open_sl1(
+        sample_rate: f32,
+        opts: &OutputOptions,
+        render: impl FnMut(&mut [f32], u64) + Send + 'static,
+    ) -> Result<Self, AudioError> {
+        if (sample_rate - sl1::SAMPLE_RATE).abs() > 0.5 {
+            return Err(AudioError::SampleRateMismatch {
+                engine_sr: sample_rate,
+                device_sr: sl1::SAMPLE_RATE,
+            });
+        }
+        if let Some(map) = &opts.channel_map {
+            check_channel_map(map, opts.channels)?;
+        }
+        let callback_count = Arc::new(AtomicU64::new(0));
+        let lost_frames = Arc::new(AtomicU64::new(0));
+        let voice = sl1::Voice::open(
+            opts.channels,
+            opts.channel_map.as_deref(),
+            Arc::clone(&callback_count),
+            Arc::clone(&lost_frames),
+            render,
+        )?;
+        Ok(Self {
+            unit: OutputUnit::Sl1(Some(voice)),
+            callback_count,
+            lost_frames,
+            sample_rate: sl1::SAMPLE_RATE,
+            buffer_frames: sl1::BUFFER_FRAMES,
+            channels: opts.channels,
+            device_name: sl1::NAME.to_owned(),
             engine_back: None,
         })
     }
@@ -852,6 +955,10 @@ impl AudioOutput {
     where
         F: FnMut(&mut [f32], usize) + Send + 'static,
     {
+        if is_on_sl1(opts) {
+            let channels = opts.channels as usize;
+            return Self::open_sl1(sample_rate, opts, move |buffer, _| render(buffer, channels));
+        }
         let OpenedOutput {
             mut audio_unit,
             device_name,
@@ -879,7 +986,7 @@ impl AudioOutput {
         start_audio_unit_with_retry(&mut audio_unit, "output")?;
 
         Ok(Self {
-            audio_unit,
+            unit: OutputUnit::CoreAudio(audio_unit),
             callback_count,
             lost_frames,
             sample_rate,
@@ -926,7 +1033,10 @@ impl AudioOutput {
     /// software.
     #[must_use]
     pub fn latency_seconds(&self) -> f64 {
-        f64::from(self.buffer_frames) / f64::from(self.sample_rate)
+        match self.unit {
+            OutputUnit::CoreAudio(_) => f64::from(self.buffer_frames) / f64::from(self.sample_rate),
+            OutputUnit::Sl1(_) => sl1::output_latency_secs(),
+        }
     }
 
     /// Number of times the render callback has fired since `start`.
@@ -950,7 +1060,13 @@ impl AudioOutput {
     /// callback, nothing on the audio thread.
     #[must_use]
     pub fn device_nominal_sample_rate(&self) -> Option<f32> {
-        let id = device_id_from_audio_unit(&self.audio_unit).ok()?;
+        let unit = match &self.unit {
+            OutputUnit::CoreAudio(unit) => unit,
+            OutputUnit::Sl1(voice) => {
+                return voice.as_ref()?.is_there().then_some(sl1::SAMPLE_RATE);
+            }
+        };
+        let id = device_id_from_audio_unit(unit).ok()?;
         #[allow(clippy::cast_possible_truncation)]
         get_device_nominal_sample_rate(id).ok().map(|sr| sr as f32)
     }
@@ -988,8 +1104,7 @@ impl AudioOutput {
     ///
     /// Returns [`AudioError::Device`] if CoreAudio refuses to stop.
     pub fn stop(&mut self) -> Result<(), AudioError> {
-        self.audio_unit.stop()?;
-        Ok(())
+        self.unit.stop()
     }
 }
 
@@ -998,7 +1113,7 @@ impl Drop for AudioOutput {
         // Best-effort stop. If CoreAudio errors here it's already on its
         // way out; there's no useful recovery action and we mustn't panic
         // in Drop.
-        let _ = self.audio_unit.stop();
+        let _ = self.unit.stop();
     }
 }
 
@@ -1114,14 +1229,7 @@ fn open_configured_output(
     // logical out N == physical out N+1 (1-based). Provided for
     // future quirky devices.
     if let Some(map) = &opts.channel_map {
-        if map.len() != opts.channels as usize {
-            return Err(AudioError::Device(format!(
-                "channel_map.len() = {} but opts.channels = {}; map must have one entry \
-                 per logical AU channel",
-                map.len(),
-                opts.channels
-            )));
-        }
+        check_channel_map(map, opts.channels)?;
         set_output_channel_map(&audio_unit, map)?;
     }
 
@@ -1152,6 +1260,39 @@ fn open_configured_output(
         device_name,
         buffer_frames,
     })
+}
+
+fn check_channel_map(map: &[i32], channels: u32) -> Result<(), AudioError> {
+    if map.len() == channels as usize {
+        return Ok(());
+    }
+    Err(AudioError::Device(format!(
+        "channel_map has {} entries but {channels} channels are open; it needs one for each",
+        map.len()
+    )))
+}
+
+/// Whether `query` means the SL 1 that is plugged in and has no driver: a
+/// Mac old enough for one has a CoreAudio device of that name, asked first.
+fn names_sl1(query: &str) -> bool {
+    let asked = query.trim().to_lowercase();
+    !asked.is_empty() && sl1::NAME.to_lowercase().contains(&asked) && sl1::plugged_in().is_some()
+}
+
+/// Whether these options mean the SL 1, in the order
+/// [`open_output_audio_unit`] goes by.
+fn is_on_sl1(opts: &OutputOptions) -> bool {
+    if let Some(uid) = opts.device_uid.as_deref() {
+        if sl1::is_uid(uid) {
+            return true;
+        }
+        if lookup_device_id_by_uid(uid).is_some() {
+            return false;
+        }
+    }
+    opts.device_name
+        .as_deref()
+        .is_some_and(|name| lookup_output_device_id_by_name(name).is_none() && names_sl1(name))
 }
 
 /// Build the output AudioUnit and resolve its bound device-id, honoring
@@ -1620,7 +1761,36 @@ pub fn list_input_devices() -> Result<Vec<InputDeviceInfo>, AudioError> {
             buffer_frame_range,
         });
     }
+    if out.iter().all(|d| d.name != sl1::NAME) && sl1::plugged_in().is_some() {
+        out.push(InputDeviceInfo {
+            name: sl1::NAME.to_owned(),
+            sample_rate: sl1::SAMPLE_RATE,
+            channels: sl1::CHANNELS,
+            buffer_frames: sl1::BUFFER_FRAMES,
+            buffer_frame_range: BufferFrameRange {
+                min: sl1::BUFFER_FRAMES,
+                max: sl1::BUFFER_FRAMES,
+            },
+        });
+    }
     Ok(out)
+}
+
+/// Add the SL 1 if one is plugged in and macOS does not have it itself.
+fn add_sl1(devices: &mut Vec<AudioDevice>, input_channels: u32) {
+    if devices.iter().any(|d| d.name == sl1::NAME) {
+        return;
+    }
+    if let Some(uid) = sl1::plugged_in() {
+        devices.push(AudioDevice {
+            uid,
+            name: sl1::NAME.to_owned(),
+            manufacturer: Some(sl1::MANUFACTURER.to_owned()),
+            input_channels,
+            output_channels: sl1::CHANNELS,
+            category: crate::DeviceCategory::PerformanceInterface,
+        });
+    }
 }
 
 /// Return `true` iff at least one **DJ-grade audio interface** is
@@ -1694,7 +1864,7 @@ pub fn has_external_audio_interface() -> bool {
             return true;
         }
     }
-    false
+    sl1::plugged_in().is_some()
 }
 
 /// Enumerate every CoreAudio device that classifies into one of the
@@ -1747,6 +1917,7 @@ pub fn list_audio_devices() -> Result<Vec<AudioDevice>, AudioError> {
             category,
         });
     }
+    add_sl1(&mut out, sl1::CHANNELS);
     Ok(out)
 }
 
@@ -1811,6 +1982,7 @@ pub fn list_output_devices() -> Result<Vec<AudioDevice>, AudioError> {
             category,
         });
     }
+    add_sl1(&mut out, 0);
     Ok(out)
 }
 
@@ -1928,6 +2100,26 @@ impl Default for InputOptions {
     }
 }
 
+/// What an [`AudioInput`] listens to.
+enum InputUnit {
+    CoreAudio(AudioUnit),
+    /// `None` once stopped.
+    Sl1(Option<sl1::Ears>),
+}
+
+impl InputUnit {
+    fn stop(&mut self) -> Result<(), coreaudio::Error> {
+        match self {
+            Self::CoreAudio(unit) => unit.stop()?,
+            Self::Sl1(ears) => drop(ears.take()),
+        }
+        Ok(())
+    }
+}
+
+/// The consumer ends of an input's rings, one per pair.
+type PairRings = Vec<Option<HeapCons<f32>>>;
+
 /// A live audio input: pulls samples from CoreAudio's input IOProc into
 /// a ringbuf consumed by [`AudioInput::read_into`]. Mirror of
 /// [`AudioOutput`] in design and lifetime semantics — dropping the
@@ -1937,7 +2129,7 @@ impl Default for InputOptions {
 /// into the ringbuf and increments two atomic counters. No allocation,
 /// no locks, no transcendentals.
 pub struct AudioInput {
-    audio_unit: AudioUnit,
+    unit: InputUnit,
     /// Per-pair consumer ends of the IOProc → consumer ringbufs. One
     /// stereo SPSC ring per `output_pairs` entry; the IOProc demuxes
     /// the interleaved-`channels` device stream into these rings.
@@ -1952,7 +2144,7 @@ pub struct AudioInput {
     /// has length 1; `rxs[0]` is the legacy stereo consumer and
     /// `take_consumer()` / `read_into()` / `available()` operate on
     /// it without the caller ever needing to know about pair indices.
-    rxs: Vec<Option<HeapCons<f32>>>,
+    rxs: PairRings,
     callback_count: Arc<AtomicU64>,
     overflow_count: Arc<AtomicU64>,
     /// See [`AudioInput::lost_frames`].
@@ -1988,6 +2180,13 @@ impl AudioInput {
     /// the requested format cannot be set, the buffer size cannot be
     /// applied, or the input callback cannot be installed.
     pub fn start_with_options(opts: &InputOptions) -> Result<Self, AudioError> {
+        let on_sl1 = opts
+            .device_name
+            .as_deref()
+            .is_some_and(|name| resolve_input_device(Some(name)).is_err() && names_sl1(name));
+        if on_sl1 {
+            return Self::open_sl1(opts);
+        }
         let mut openings = 1;
         loop {
             let started = Instant::now();
@@ -2136,49 +2335,8 @@ impl AudioInput {
         keep_buffer_small(device_id, opts.at_most_frames);
         let buffer_frames = get_buffer_frame_size(device_id)?;
 
-        // Resolve and validate the M5.6 output pairs. `None` and
-        // `Some(vec![(0, 1)])` are equivalent — both mean "one
-        // stereo pair from the first two channels" (the M5.2 / M5.3
-        // single-deck case). Both result in a 1-element `pairs`
-        // vector and the same RT behaviour.
-        let pairs: Vec<(u32, u32)> = match opts.output_pairs.as_ref() {
-            None => vec![(0, 1)],
-            Some(p) if p.is_empty() => {
-                return Err(AudioError::Device(
-                    "InputOptions.output_pairs is Some([]); use None for the default \
-                     single stereo pair, or pass at least one (l, r) pair"
-                        .to_string(),
-                ))
-            }
-            Some(p) => p.clone(),
-        };
-        for (idx, &(l, r)) in pairs.iter().enumerate() {
-            if l >= channels || r >= channels {
-                return Err(AudioError::Device(format!(
-                    "output_pairs[{idx}] = ({l}, {r}) but only {channels} channels are open"
-                )));
-            }
-            if l == r {
-                return Err(AudioError::Device(format!(
-                    "output_pairs[{idx}] = ({l}, {r}): L and R must be different channels \
-                     (a stereo pair from the same mono channel is almost always a bug)"
-                )));
-            }
-        }
-
-        // Per-pair audio→consumer ringbufs. Each ring holds stereo
-        // (capacity in samples = `ringbuf_frames * 2`), giving
-        // `ringbuf_frames` frames of headroom independent of the
-        // device's channel count or the number of pairs.
-        let rb_capacity_per_pair = opts.ringbuf_frames.saturating_mul(2).max(1);
-        let mut txs: Vec<ringbuf::HeapProd<f32>> = Vec::with_capacity(pairs.len());
-        let mut rxs: Vec<Option<HeapCons<f32>>> = Vec::with_capacity(pairs.len());
-        for _ in 0..pairs.len() {
-            let rb = HeapRb::<f32>::new(rb_capacity_per_pair);
-            let (tx, rx) = rb.split();
-            txs.push(tx);
-            rxs.push(Some(rx));
-        }
+        let pairs = output_pairs(opts, channels)?;
+        let (mut txs, rxs) = pair_rings(pairs.len(), opts.ringbuf_frames);
 
         let callback_count = Arc::new(AtomicU64::new(0));
         let overflow_count = Arc::new(AtomicU64::new(0));
@@ -2217,7 +2375,7 @@ impl AudioInput {
         start_audio_unit_with_retry(&mut audio_unit, "input")?;
 
         Ok(Self {
-            audio_unit,
+            unit: InputUnit::CoreAudio(audio_unit),
             rxs,
             callback_count,
             overflow_count,
@@ -2228,6 +2386,58 @@ impl AudioInput {
             channels,
             buffer_frames,
             device_name,
+        })
+    }
+
+    /// The same from an SL 1, which no CoreAudio device stands for. Its
+    /// buffer and its rate are what they are.
+    fn open_sl1(opts: &InputOptions) -> Result<Self, AudioError> {
+        if let Some(rate) = opts.sample_rate {
+            if (rate - sl1::SAMPLE_RATE).abs() > 0.5 {
+                return Err(AudioError::SampleRateMismatch {
+                    engine_sr: rate,
+                    device_sr: sl1::SAMPLE_RATE,
+                });
+            }
+        }
+        let channels = opts.channels.max(1);
+        if let Some(map) = &opts.channel_map {
+            check_channel_map(map, channels)?;
+        }
+        let socket = |channel: u32| match &opts.channel_map {
+            Some(map) => u32::try_from(map[channel as usize]).unwrap_or(u32::MAX),
+            None => channel,
+        };
+        let pairs: Vec<(u32, u32)> = output_pairs(opts, channels)?
+            .into_iter()
+            .map(|(l, r)| (socket(l), socket(r)))
+            .collect();
+        let (txs, rxs) = pair_rings(pairs.len(), opts.ringbuf_frames);
+        let callback_count = Arc::new(AtomicU64::new(0));
+        let overflow_count = Arc::new(AtomicU64::new(0));
+        let frames = Arc::new(AtomicU64::new(0));
+        let lost_frames = opts.lost_frames.clone().unwrap_or_default();
+        let ears = sl1::Ears::open(
+            pairs.into_iter().zip(txs).collect(),
+            sl1::InputCounts {
+                callbacks: Arc::clone(&callback_count),
+                frames: Arc::clone(&frames),
+                lost: Arc::clone(&lost_frames),
+                overflows: Arc::clone(&overflow_count),
+            },
+        )?;
+        Ok(Self {
+            unit: InputUnit::Sl1(Some(ears)),
+            rxs,
+            callback_count,
+            overflow_count,
+            lost_frames,
+            frames,
+            openings: 1,
+            sample_rate: sl1::SAMPLE_RATE,
+            channels,
+            buffer_frames: sl1::BUFFER_FRAMES,
+            device_name: sl1::NAME.to_owned(),
         })
     }
 
@@ -2369,17 +2579,59 @@ impl AudioInput {
     /// # Errors
     /// Returns [`AudioError::Device`] if CoreAudio refuses to stop.
     pub fn stop(&mut self) -> Result<(), AudioError> {
-        self.audio_unit
+        self.unit
             .stop()
-            .map_err(|e| AudioError::Device(format!("audio_unit.stop (input): {e}")))?;
-        Ok(())
+            .map_err(|e| AudioError::Device(format!("audio_unit.stop (input): {e}")))
     }
 }
 
 impl Drop for AudioInput {
     fn drop(&mut self) {
-        let _ = self.audio_unit.stop();
+        let _ = self.unit.stop();
     }
+}
+
+/// The stereo pairs an input hands out (M5.6). `None` and
+/// `Some(vec![(0, 1)])` are equivalent: one pair from the first two
+/// channels, the single-deck case.
+fn output_pairs(opts: &InputOptions, channels: u32) -> Result<Vec<(u32, u32)>, AudioError> {
+    let pairs: Vec<(u32, u32)> = match opts.output_pairs.as_ref() {
+        None => vec![(0, 1)],
+        Some(p) if p.is_empty() => {
+            return Err(AudioError::Device(
+                "InputOptions.output_pairs is Some([]); use None for the default \
+                 single stereo pair, or pass at least one (l, r) pair"
+                    .to_string(),
+            ))
+        }
+        Some(p) => p.clone(),
+    };
+    for (idx, &(l, r)) in pairs.iter().enumerate() {
+        if l >= channels || r >= channels {
+            return Err(AudioError::Device(format!(
+                "output_pairs[{idx}] = ({l}, {r}) but only {channels} channels are open"
+            )));
+        }
+        if l == r {
+            return Err(AudioError::Device(format!(
+                "output_pairs[{idx}] = ({l}, {r}): L and R must be different channels \
+                 (a stereo pair from the same mono channel is almost always a bug)"
+            )));
+        }
+    }
+    Ok(pairs)
+}
+
+/// A ring for each pair, from the audio thread to whoever reads. Each holds
+/// `frames` stereo frames, whatever the device's channel count.
+fn pair_rings(pairs: usize, frames: usize) -> (Vec<ringbuf::HeapProd<f32>>, PairRings) {
+    let capacity = frames.saturating_mul(2).max(1);
+    (0..pairs)
+        .map(|_| {
+            let (tx, rx) = HeapRb::<f32>::new(capacity).split();
+            (tx, Some(rx))
+        })
+        .unzip()
 }
 
 /// Resolve a user-supplied device specifier to an input-capable

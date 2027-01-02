@@ -615,6 +615,36 @@ mod tests {
         assert_eq!(a6.deck_b_zero_based(), 4);
     }
 
+    /// The Audio 6's big brother has the same two decks on the same pairs, and
+    /// "Audio 1" is not enough to tell them apart.
+    #[test]
+    fn audio10_has_its_decks_where_the_audio6_has_them() {
+        let r = DeviceRegistry::embedded();
+        let a10 = r
+            .match_interface("Traktor Audio 10")
+            .expect("matches Audio 10");
+        assert_eq!(a10.display_name, "Traktor Audio 10");
+        assert_eq!(a10.output_channels, 10);
+        assert_eq!(a10.deck_a_zero_based(), 2);
+        assert_eq!(a10.deck_b_zero_based(), 4);
+        assert!(a10.verified, "played on both decks, 2027-01-01");
+    }
+
+    /// Dub lists the SL 1 itself under this name, and the 3 after it is
+    /// another box with its decks elsewhere.
+    #[test]
+    fn the_sl1_has_its_decks_on_its_two_pairs() {
+        let r = DeviceRegistry::embedded();
+        let sl1 = r.match_interface("SL 1").expect("matches the SL 1");
+        assert_eq!(sl1.display_name, "Serato SL 1");
+        assert_eq!(sl1.output_channels, 4);
+        assert_eq!(sl1.deck_a_zero_based(), 0);
+        assert_eq!(sl1.deck_b_zero_based(), 2);
+        assert!(!sl1.verified, "not played yet");
+        let sl3 = r.match_interface("SL 3").expect("matches the SL 3");
+        assert_eq!(sl3.display_name, "Serato SL 3");
+    }
+
     /// The DJM-250MK2's driver device reads as Virtual: without its entry
     /// Dub offered no interface at all with the mixer plugged in
     /// (2026-11-28). Deck A on the mixer's CH1 (1+2), B on CH2 (3+4).

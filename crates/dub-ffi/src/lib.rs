@@ -729,7 +729,12 @@ pub use rip::{
 ///       engine then puts a playing deck on INT by itself.
 ///       [`DubLibrary::ripped_tracks`] lists what was recorded, and
 ///       [`RipResplittable`] says whose side it is (`artist`, `titles`).
-pub const FFI_VERSION: u32 = 114;
+///  115. **The Rane SL 1's Phono and Line.** [`set_sl1_phono`] sets the
+///       inputs of a box that has no switch for them.
+///  116. **The Mac goes to sleep quietly.** [`DubEngine::park_interface`]
+///       closes the interface and keeps the decks for
+///       [`DubEngine::reconnect_performance`].
+pub const FFI_VERSION: u32 = 116;
 
 /// Whether a loading track's grid may follow its band
 /// ([`DubEngine::set_following_grid`]). Process-wide: the load worker is
@@ -748,6 +753,17 @@ pub fn greeting() -> String {
 #[uniffi::export]
 pub fn engine_version() -> String {
     String::from(dub_engine::VERSION)
+}
+
+/// Set the inputs of a Rane SL 1 to PHONO or LINE: now if one is plugged in,
+/// and whenever Dub opens one from here on. The box has one setting for both
+/// turntables and no switch for it. On PHONO Dub adds the vinyl curve, which
+/// the box leaves out. Returns what the box says it is at, true for PHONO, or
+/// nothing with no box there. May take a second: not for the main thread.
+#[uniffi::export]
+#[must_use]
+pub fn set_sl1_phono(on: bool) -> Option<bool> {
+    dub_audio::set_sl1_phono(on)
 }
 
 /// Maximum Thru block size, in frames. Mirrors `dub-cli`'s
@@ -2978,6 +2994,29 @@ impl DubEngine {
             )
             .map(|(output, input)| (output, Some(input)))
         })
+    }
+
+    /// Close the interface and keep the decks as they stand, for
+    /// [`Self::reconnect_performance`] to go on with: the Mac is about to
+    /// sleep, and until it does a record on THRU would go on playing and end
+    /// in a crackle. Nothing happens without a session. Waits on the driver,
+    /// so not for the main thread. FFI 116.
+    pub fn park_interface(&self) {
+        let _gate = lock_gate(&self.start_gate);
+        let (output, input) = {
+            let mut state = lock_state(&self.state);
+            let EngineState::Running(running) = &mut *state else {
+                return;
+            };
+            (running.output.take(), running.input.take())
+        };
+        drop(input);
+        let Some(engine) = output.and_then(AudioOutput::into_engine) else {
+            return;
+        };
+        if let EngineState::Running(running) = &mut *lock_state(&self.state) {
+            running.parked_engine = Some(engine);
+        }
     }
 
     /// What `deck_idx`'s echo-out follows once its beat is in: the master
@@ -8384,14 +8423,14 @@ fn start_engine_inner(
     // let `AudioOutput::start_with_options` align the device to it.
     // If the device refuses, we surface AudioStartFailed.
     const DEFAULT_OUTPUT_SR: f32 = 48_000.0;
+    let sample_rate = output_device_uid
+        .and_then(dub_audio::only_sample_rate)
+        .unwrap_or(DEFAULT_OUTPUT_SR);
     for slot in deck_shared.iter() {
         slot.reset();
     }
-    let (engine, handle) = Engine::new_with_handle_using_shared(
-        DEFAULT_OUTPUT_SR,
-        ENGINE_BLOCK_FRAMES,
-        deck_shared.clone(),
-    );
+    let (engine, handle) =
+        Engine::new_with_handle_using_shared(sample_rate, ENGINE_BLOCK_FRAMES, deck_shared.clone());
 
     let output_opts = OutputOptions {
         channels: output_channels,
@@ -9074,7 +9113,7 @@ mod tests {
         // gains `album`, `genre` and `year`, `usual_genre_of`;
         // `set_phase_counting` and `vinyl_counted` gone, `phase_lost`;
         // `ripped_tracks`, `RipResplittable` gains `artist` and `titles`.
-        assert_eq!(FFI_VERSION, 114);
+        assert_eq!(FFI_VERSION, 116);
     }
 
     fn routing(a_in: u32, b_in: u32, a_out: u32, b_out: u32, outs: u32) -> PerformanceRouting {

@@ -2,7 +2,7 @@
 //  TraktorAudioSection.swift
 //  Dub
 //
-//  Preferences ▸ Audio, only while a Traktor Audio 6 is plugged in: the
+//  Preferences ▸ Audio, only while a Traktor Audio 6 or 10 is plugged in: the
 //  box's own Direct Thru and Phono switches per deck (`TraktorAudioBox`).
 //  The switches show what the box says, never a value Dub remembers —
 //  the box is the one that acts on it.
@@ -14,15 +14,15 @@ struct TraktorAudioSection: View {
     @StateObject private var panel = TraktorAudioPanel()
 
     var body: some View {
-        if panel.connected {
+        if let model = panel.model {
             VStack(alignment: .leading, spacing: DubSpacing.sm) {
-                Text("TRAKTOR AUDIO 6")
+                Text(model.name.uppercased())
                     .font(DubFont.caps)
                     .tracking(DubFont.capsTracking)
                     .foregroundStyle(DubColor.textSecondary)
-                table
+                table(model.channels)
                 Text(
-                    "These switches live in the box. Direct Thru wires a deck's input straight to its output and mutes Dub there, so leave it off to play from Dub or to use Dub's own THRU with effects. Phono is for a turntable plugged straight into the box; switch it off for a line-level source."
+                    "These switches live in the box. Direct Thru wires an input straight to its output and mutes Dub there, so leave it off to play from Dub or to use Dub's own THRU with effects. Phono is for a turntable plugged straight into the box; switch it off for a line-level source."
                 )
                 .font(DubFont.micro)
                 .foregroundStyle(DubColor.textTertiary)
@@ -31,13 +31,13 @@ struct TraktorAudioSection: View {
         }
     }
 
-    private var table: some View {
+    private func table(_ channels: [TraktorAudioSwitch.Channel]) -> some View {
         VStack(spacing: 0) {
-            ForEach(Array(TraktorAudioSwitch.Channel.allCases.enumerated()), id: \.element) { row, channel in
+            ForEach(Array(channels.enumerated()), id: \.element) { row, channel in
                 if row > 0 { Divider() }
                 HStack(spacing: DubSpacing.lg) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Deck \(channel.letter)")
+                        Text(channel.title)
                             .font(DubFont.body)
                             .foregroundStyle(DubColor.textPrimary)
                         Text("Channels \(channel.pair)")
@@ -73,7 +73,7 @@ struct TraktorAudioSection: View {
             .toggleStyle(.switch)
             .controlSize(.small)
             .disabled(panel.states[which] == nil)
-            .accessibilityLabel("\(title), deck \(which.channel.letter)")
+            .accessibilityLabel("\(title), \(which.channel.title)")
         }
     }
 }
@@ -81,7 +81,8 @@ struct TraktorAudioSection: View {
 /// Talks to the box off the main thread and publishes what it answers.
 @MainActor
 final class TraktorAudioPanel: ObservableObject {
-    @Published private(set) var connected = false
+    /// The box that is plugged in, if there is one.
+    @Published private(set) var model: TraktorAudioBox.Model?
     /// A switch the box did not answer for is absent.
     @Published private(set) var states: [TraktorAudioSwitch: Bool] = [:]
 
@@ -100,20 +101,20 @@ final class TraktorAudioPanel: ObservableObject {
     /// falls back to where the box really is.
     private func refresh(setting change: (TraktorAudioSwitch, Bool)? = nil) {
         queue.async { [weak self] in
-            let box = TraktorAudioBox()
+            let box = TraktorAudioBox.connected()
             if let (which, on) = change { box?.set(which, on: on) }
             var read: [TraktorAudioSwitch: Bool] = [:]
             if let box {
                 for kind in TraktorAudioSwitch.Kind.allCases {
-                    for channel in TraktorAudioSwitch.Channel.allCases {
+                    for channel in box.model.channels {
                         let which = TraktorAudioSwitch(kind: kind, channel: channel)
                         read[which] = box.read(which)
                     }
                 }
             }
-            let found = box != nil
+            let found = box?.model
             Task { @MainActor [weak self] in
-                self?.connected = found
+                self?.model = found
                 self?.states = read
             }
         }

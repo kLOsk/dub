@@ -113,6 +113,19 @@ pub const DEFAULT_STICKY_BLOCKS_TO_DISENGAGE: u32 = 4;
 /// CoreAudio quantum behaves identically to the 64-frame design point.
 const DECODE_CHUNK_FRAMES: usize = 64;
 
+/// The next chunk of a quantum with `left` frames to go: [`DECODE_CHUNK_FRAMES`],
+/// or what comes closest to it with no short one over. An SL 1 brings 88 at a
+/// time. Cut into 64 and 24, the 24 were half a wave of the carrier, and the
+/// speed read off them was noise 500 times a second.
+const fn decode_chunk(left: usize) -> usize {
+    let chunks = (left + DECODE_CHUNK_FRAMES / 2) / DECODE_CHUNK_FRAMES;
+    if chunks <= 1 {
+        left
+    } else {
+        left.div_ceil(chunks)
+    }
+}
+
 /// Speed band (|raw rate|) a chunk must be in to count toward the
 /// whitening calibration. The cartridge ellipse is only measured on a
 /// carrier the platter is turning — a stopped stylus decodes as a
@@ -1638,8 +1651,8 @@ impl TimecodeInput {
         // iterator borrow of `self.scratch` would forbid.
         let mut start = 0;
         while start < popped_even {
-            let end = (start + DECODE_CHUNK_FRAMES * 2).min(popped_even);
-            let chunk_frames = (end - start) / 2;
+            let chunk_frames = decode_chunk((popped_even - start) / 2);
+            let end = start + chunk_frames * 2;
             let mut out = self.decoder.process(&self.scratch[start..end]);
             #[allow(clippy::cast_precision_loss)]
             let dt_secs = chunk_frames as f64 / f64::from(self.input_sample_rate);
@@ -1702,7 +1715,7 @@ impl TimecodeInput {
     /// Render the live input as a Thru passthrough into `out` (PRD
     /// §5.1.1 Thru mode). Copies the raw stereo frames that the most
     /// recent [`Self::drive`] popped — the real record's audio — into
-    /// the deck's routed output pair, additively, at `gain`. `out` is
+    /// the deck's routed output pair, additively, as loud as it came in. `out` is
     /// interleaved `num_channels`-wide; the deck's stereo pair lands at
     /// channels `first, first + 1`.
     ///
@@ -1714,11 +1727,10 @@ impl TimecodeInput {
     /// behaviour of the dedicated [`crate::thru::ThruSource`] path.
     ///
     /// **RT-safety**: no allocation, no locks — a bounded additive copy.
-    /// Returns the block's level, post-gain, for the channel's meter.
+    /// Returns the block's level, as it goes out, for the channel's meter.
     pub(crate) fn render_passthrough_into(
         &self,
         out: &mut [f32],
-        gain: f32,
         num_channels: usize,
         first: usize,
     ) -> PassthroughLevel {
@@ -1727,7 +1739,7 @@ impl TimecodeInput {
             .chunks_exact_mut(num_channels)
             .zip(self.last_block().chunks_exact(2))
         {
-            let pair = [live[0] * gain, live[1] * gain];
+            let pair = [live[0], live[1]];
             frame[first] += pair[0];
             frame[first + 1] += pair[1];
             level.feed(pair);
@@ -1963,6 +1975,33 @@ mod policy_tests {
             confidence: 0.95,
             abs_position_frames: Some(abs_frames),
             abs_confidence: 1.0,
+        }
+    }
+
+    /// A quantum cut up as `drive` does it.
+    fn chunks_of(mut quantum: usize) -> Vec<usize> {
+        let mut cut = vec![];
+        while quantum > 0 {
+            cut.push(decode_chunk(quantum));
+            quantum -= decode_chunk(quantum);
+        }
+        cut
+    }
+
+    #[test]
+    fn a_quantum_is_decoded_in_even_chunks_with_no_stub_at_the_end() {
+        for quantum in [64, 128, 256, 512, 1024] {
+            assert!(chunks_of(quantum).iter().all(|&c| c == DECODE_CHUNK_FRAMES));
+        }
+        assert_eq!(chunks_of(88), [88]);
+        assert_eq!(chunks_of(89), [89]);
+        for quantum in 64..2048 {
+            let cut = chunks_of(quantum);
+            assert_eq!(cut.iter().sum::<usize>(), quantum);
+            let least = cut.iter().min().copied().unwrap_or(0);
+            let most = cut.iter().max().copied().unwrap_or(0);
+            assert!(least >= 43 && most <= 95, "{quantum}: {cut:?}");
+            assert!(most <= least + 1, "{quantum}: {cut:?}");
         }
     }
 

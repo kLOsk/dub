@@ -1927,6 +1927,7 @@ final class WaveformAppModel: ObservableObject {
         self.selectedOutputUID = storedOutputUID
         wireTapToGridControllers()
         libraryModel.movingGridsShown = followingGridEnabled
+        RaneSL1Inputs.setAsChosen()
         applyAutoDetect()
         // `refreshDevices()` is now TCC-safe in every mode (it goes
         // through `listOutputDevices()`, which never reads an
@@ -1936,6 +1937,7 @@ final class WaveformAppModel: ObservableObject {
         // when Performance mode actually opens input capture.
         refreshDevices()
         installDeviceChangeListener()
+        usbInterfaceWatch = UsbInterfaceWatch { [weak self] in self?.scheduleDeviceChangeReevaluation() }
         sleepListener = MacSleepListener(
             fallsAsleep: { [weak self] in self?.macFallsAsleep() },
             wakes: { [weak self] in self?.macWakes() })
@@ -1999,7 +2001,9 @@ final class WaveformAppModel: ObservableObject {
     ) {
         let ticket = engineStarts.begin(device: device)
         let engine = self.engine
+        let graphicsChip = self.graphicsChip
         deviceQueue.async {
+            graphicsChip.interfaceOpens()
             let result = Result<Void, Error> { try open(engine) }
             Task { @MainActor [weak self] in
                 guard let self, self.engineStarts.finish(ticket) else { return }
@@ -2157,6 +2161,7 @@ final class WaveformAppModel: ObservableObject {
         interfaceLost = nil
         stallWatch = AudioStallWatch()
         engine.stopEngine()
+        graphicsChip.interfaceClosed()
         midi.showRig { _ in [] }
         isRunning = false
         twoDeckMode = false
@@ -2369,6 +2374,8 @@ final class WaveformAppModel: ObservableObject {
     private var holeWatch = SoundHoleWatch()
     private var sleepWatch = SleepWatch()
     private var sleepListener: MacSleepListener?
+    private var usbInterfaceWatch: UsbInterfaceWatch?
+    private let graphicsChip = GraphicsChipAwake()
     private var interfaceAskedAt: TimeInterval = 0
     private var deviceProbesInFlight = 0
 
@@ -2382,7 +2389,12 @@ final class WaveformAppModel: ObservableObject {
 
     func macFallsAsleep() {
         sleepWatch.fallsAsleep(now: ProcessInfo.processInfo.systemUptime)
-        if engineMode == .timecode { holdDecks() }
+        guard engineMode == .timecode, openInterface != nil else { return }
+        holdDecks()
+        // macOS takes its time, 19 s on 2027-01-01, and a record on THRU
+        // crackled when it stopped the USB ports at the end of them.
+        let engine = self.engine
+        deviceQueue.async { engine.parkInterface() }
     }
 
     /// The interface is always opened again, however well it seems to run: an
