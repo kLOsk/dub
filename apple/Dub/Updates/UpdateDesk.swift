@@ -4,8 +4,9 @@
 //
 //  Says when there is a new Dub and puts it in on a click (PRD §12, M23).
 //  By itself it only asks which version is the newest, when Dub starts and
-//  once a day after that. Downloading and installing are the DJ's two
-//  clicks, and nothing is installed while there is music.
+//  once a day after that, and opens the page of a new one once. Downloading
+//  and installing are the DJ's two clicks, and nothing is installed while
+//  there is music.
 //
 
 import SwiftUI
@@ -47,6 +48,7 @@ final class UpdateDesk: ObservableObject {
 
     nonisolated static let byItselfKey = "dub.asksForUpdates"
     nonisolated static let skippedKey = "dub.updateSkipped"
+    nonisolated static let seenKey = "dub.updateSeen"
 
     init(
         running: DubVersion? = .ofThisBuild,
@@ -73,10 +75,25 @@ final class UpdateDesk: ObservableObject {
         return release
     }
 
+    /// Its page has not been on the screen yet, so it may open by itself
+    /// (Daniel overlooked the line in the strip, 2027-01-02). Once: a DJ who
+    /// says Later has the line.
+    var isNewToTheDJ: Bool {
+        guard step == .found, let offered else { return false }
+        return defaults.string(forKey: Self.seenKey) != offered.version.description
+    }
+
+    /// The page is on the screen.
+    func seen() {
+        guard let release else { return }
+        defaults.set(release.version.description, forKey: Self.seenKey)
+    }
+
     // MARK: - Asking
 
-    /// - Parameter firstAfter: a start is busy enough without this.
-    func start(hasMusic: @escaping () -> Bool, firstAfter: TimeInterval = 20) {
+    /// - Parameter firstAfter: the page is to come up before the DJ has
+    ///   begun with something, and not in the middle of it.
+    func start(hasMusic: @escaping () -> Bool, firstAfter: TimeInterval = 1) {
         self.hasMusic = hasMusic
         guard UpdateSource.asksByItself else { return }
         askEveryDay(firstAfter: firstAfter)

@@ -118,6 +118,42 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(next.offered?.version.description, "1.0.0-alpha.7")
     }
 
+    func testANewVersionOpensItsPageOnce() async throws {
+        let place = try Place()
+        let desk = place.desk()
+        XCTAssertFalse(desk.isNewToTheDJ, "nothing was asked yet")
+        place.offer("1.0.0-alpha.6")
+        await desk.askQuietly()
+        XCTAssertTrue(desk.isNewToTheDJ)
+        let later = place.desk()
+        await later.askQuietly()
+        XCTAssertTrue(later.isNewToTheDJ, "a page that had no room to open is still to come")
+
+        later.seen()
+        XCTAssertFalse(later.isNewToTheDJ)
+        XCTAssertNotNil(later.offered, "the line in the strip stays")
+        let next = place.desk()
+        await next.askQuietly()
+        XCTAssertFalse(next.isNewToTheDJ, "kept across starts")
+
+        place.offer("1.0.0-alpha.7")
+        await next.askQuietly()
+        XCTAssertTrue(next.isNewToTheDJ)
+        next.skip()
+        XCTAssertFalse(next.isNewToTheDJ)
+    }
+
+    func testAPageWithNothingNewMarksNothingAsSeen() async throws {
+        let place = try Place()
+        place.offer("1.0.0-alpha.5")
+        let desk = place.desk()
+        await desk.ask()
+        desk.seen()
+        place.offer("1.0.0-alpha.6")
+        await desk.askQuietly()
+        XCTAssertTrue(desk.isNewToTheDJ)
+    }
+
     func testNothingNewIsNoNews() async throws {
         let place = try Place()
         for version in ["1.0.0-alpha.5", "1.0.0-alpha.4"] {

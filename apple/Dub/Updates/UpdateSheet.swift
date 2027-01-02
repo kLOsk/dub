@@ -3,8 +3,8 @@
 //  Dub
 //
 //  Which Dub this is, which one is the newest, what is new in it, and the
-//  two clicks that put it in. From the line in the status strip and from
-//  Dub ▸ Check for Updates…
+//  two clicks that put it in. Opens once by itself for a new version, and
+//  from the line in the status strip and Dub ▸ Check for Updates…
 //
 
 import SwiftUI
@@ -34,6 +34,8 @@ struct UpdateSheet: View {
             hasMusic: model.hasMusic,
             asksByItself: $desk.asksByItself,
             act: act)
+            .onAppear(perform: desk.seen)
+            .onChange(of: desk.release) { _ in desk.seen() }
     }
 
     private func act(_ action: UpdatePage.Action) {

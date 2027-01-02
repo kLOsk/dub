@@ -87,6 +87,12 @@ deck, and now comes through as it is (an automatic level was tried and taken out
 and the fast graphics chip of a two-chip MacBook Pro silenced USB while it woke up, and is
 kept awake while an interface is open. In 1.1 only: Dub closes the interface when the Mac
 goes to sleep.
+**Found with the released 1.0** (Daniel, 2027-01-02): it finds 1.0.1 by itself, about 24 s
+after opening, and says so in the top bar (A NEW DUB IS HERE). Daniel overlooked that line, so
+in 1.1 the update window opens by itself: once for each version, right after the start, only
+with both decks empty. The real update from 1.0 to 1.0.1 worked. The About window still said
+"Pre-alpha · Phase A", in 1.0.1 too; the line is gone in 1.1.
+
 **Interference is not answered by INT, and that is 1.1** (Daniel asked, the same evening:
 "when the signal breaks like too much interference it should switch to int itself"). The
 obvious sign, loud but unreadable, was tried both ways. Against false alarms it holds: in

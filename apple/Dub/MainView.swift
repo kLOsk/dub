@@ -8090,6 +8090,9 @@ struct MainView: View {
             .sheet(isPresented: $showingUpdate) {
                 UpdateSheet(desk: updates, model: model)
             }
+            .onChange(of: updates.release) { _ in
+                if updates.isNewToTheDJ, hasRoomForNews { showingUpdate = true }
+            }
             .sheet(isPresented: $showingOnboarding) {
                 OnboardingSheet(model: model) {
                     hasCompletedOnboarding = true
@@ -8144,6 +8147,15 @@ struct MainView: View {
             }
     }
 
+    /// Nobody asked for the page of a new version, so it stays away from a
+    /// DJ with a record on a deck, and from any other page that is open. The
+    /// next start has room for it.
+    private var hasRoomForNews: Bool {
+        !model.hasMusic && !model.deckA.hasTrack && !model.deckB.hasTrack
+            && hasCompletedOnboarding && !showingOnboarding && !showingPreferences && !showingAbout
+            && crashShown == nil && interfaceShown == nil && !quitGuard.asking
+    }
+
     /// Cold-boot sequence: spin up engine + library, then let the launch
     /// screen come to its end.
     private func runColdBoot() async {
@@ -8153,10 +8165,12 @@ struct MainView: View {
             if !model.isRunning { model.applyConfig() }
             model.midi.start()
             crashes.start()
-            updates.start(hasMusic: { [model] in model.hasMusic })
         }
         model.openLibraryIfNeeded()
         await launch.opened()
+        if !QuitGuard.underTest {
+            updates.start(hasMusic: { [model] in model.hasMusic })
+        }
 
         // U-23 — first launch (or a reset flag): greet the user with
         // the onboarding guide once the splash has cleared.

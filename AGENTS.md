@@ -8,7 +8,7 @@
 ## What is Dub?
 
 Dub is a **timecode-vinyl DJ application** for scratch DJs and vinyl enthusiasts.
-Mac-first, Rust-cored, MIT OR Apache-2.0, pre-alpha.
+Mac-first, Rust-cored, MIT OR Apache-2.0, released (1.0 on 2027-01-01).
 
 The audience is the urban / sound-system / scratch DJ — hip hop, reggae, dnb,
 dubstep — playing in front of audiences of hundreds to thousands. Reliability is

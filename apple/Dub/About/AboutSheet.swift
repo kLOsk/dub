@@ -53,7 +53,7 @@ struct AboutSheet: View {
             record
             content
         }
-        .frame(width: 520, height: 600)
+        .frame(width: 520, height: 580)
         .background(DubColor.surface0)
     }
 
@@ -85,7 +85,6 @@ struct AboutSheet: View {
                 aboutRow("App", appVersionText)
                 aboutRow("Engine", engineVersion())
                 aboutRow("Bundle", bundleIdentifier)
-                aboutRow("Status", "Pre-alpha · Phase A")
                 aboutRow("Platform", "macOS 13+ · Apple Silicon + Intel")
                 aboutRow("License", "MIT OR Apache-2.0")
             }
